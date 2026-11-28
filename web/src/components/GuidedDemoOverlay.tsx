@@ -132,7 +132,7 @@ export function GuidedDemoOverlay() {
             <button
               type="button"
               onClick={() => goToStep(guidedDemoStep + 1)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-xs whitespace-nowrap"
             >
               <span>Next</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -141,7 +141,7 @@ export function GuidedDemoOverlay() {
             <button
               type="button"
               onClick={() => setGuidedDemoOpen(false)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-xs whitespace-nowrap"
             >
               <span>Finish</span>
             </button>

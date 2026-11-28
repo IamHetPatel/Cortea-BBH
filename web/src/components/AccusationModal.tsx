@@ -1,12 +1,42 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, CheckCircle2, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowRight, Check, CheckCircle2, CircleDashed, FileText, Hash, ShieldCheck, X } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import type { Doc, Person } from "@/api/types";
+import {
+  SLOT_IDS,
+  SLOT_META,
+  citedOf,
+  groupRoleRecords,
+  isClearedVerdict,
+  slotRows,
+  useHypothesis,
+  verdictLabel,
+} from "@/api/engine";
+import { SourceDocumentDialog, type SourceDocumentTarget } from "@/components/SourceDocument";
+import { InnocenceList } from "@/components/VerdictStrip";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const MIN_CHARS = 50;
 const MAX_CHARS = 4000;
 const HOLD_MS = 800;
+const MAX_ENTRIES = 100;
+const MAX_DOCS = 20;
+
+function CheckRow({ ok, children }: { ok: boolean; children: ReactNode }) {
+  return (
+    <li className="flex items-start gap-2.5 text-[var(--text-xs)]">
+      <span
+        className={`mt-0.5 inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-[var(--radius-chip)] border ${
+          ok ? "border-ok bg-ok-soft text-ok" : "border-rule-2 bg-paper-3 text-muted"
+        }`}
+        aria-hidden="true"
+      >
+        {ok ? <Check className="h-3 w-3" /> : <CircleDashed className="h-3 w-3" />}
+      </span>
+      <span className={`min-w-0 ${ok ? "text-ink" : "text-muted"}`}>{children}</span>
+    </li>
+  );
+}
 
 export function AccusationModal({
   open,
@@ -30,12 +60,14 @@ export function AccusationModal({
 
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
+  const isLiveMode = mode !== "fixture";
 
   const [consideredInnocent, setConsideredInnocent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [holdProgress, setHoldProgress] = useState(0);
+  const [doc, setDoc] = useState<SourceDocumentTarget | null>(null);
 
   const holdRafRef = useRef<number | null>(null);
   const holdStartRef = useRef<number | null>(null);
@@ -43,6 +75,12 @@ export function AccusationModal({
   // in a ref so the reset below runs only when the dialog opens, not on every background refetch.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const docOpenRef = useRef(false);
+  docOpenRef.current = doc !== null;
+
+  // Live engine: the case behind this person, read fresh so the gate reflects the engine, not the list row.
+  const hypothesisId = isLiveMode ? (person?.hypothesisId ?? null) : null;
+  const { data: h, isLoading: caseLoading, error: caseError } = useHypothesis(open ? hypothesisId : null);
 
   useEffect(() => {
     if (!open) return;
@@ -50,8 +88,9 @@ export function AccusationModal({
     setDoneMsg(null);
     setErrorMsg(null);
     setHoldProgress(0);
+    setDoc(null);
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onCloseRef.current();
+      if (e.key === "Escape" && !docOpenRef.current) onCloseRef.current();
     }
     window.addEventListener("keydown", onKey);
     return () => {
@@ -65,12 +104,27 @@ export function AccusationModal({
   const draft = reasoningDrafts[person.id] ?? "";
   const count = draft.length;
   const reasoningOk = count >= MIN_CHARS && count <= MAX_CHARS;
-  const hasEntry = citedEntries.length >= 1;
-  const hasDoc = documents.length >= 1;
-  const isLiveMode = mode !== "fixture";
+
+  // What would be cited: the engine case's lists in live mode, the caller's lists otherwise.
+  const engineCited = h ? citedOf(h) : null;
+  const entryList = isLiveMode && person.citedEntries.length > 0 ? person.citedEntries : citedEntries;
+  const docList =
+    isLiveMode && person.citedDocuments.length > 0
+      ? person.citedDocuments
+      : engineCited && engineCited.documents.length > 0
+        ? engineCited.documents
+        : documents.map((d) => d.id);
+  const hasEntry = entryList.length >= 1 && entryList.length <= MAX_ENTRIES;
+  const hasDoc = docList.length >= 1 && docList.length <= MAX_DOCS;
+
   // Live engine: only a hypothesis with all five proof slots filled and no veto may be accused.
-  const engineGateOpen = !isLiveMode || person.status === "ready";
+  const engineAccusable = h ? h.status === "accusable" : person.status === "ready";
+  const engineGateOpen = !isLiveMode || engineAccusable;
   const ready = hasEntry && hasDoc && reasoningOk && consideredInnocent && engineGateOpen;
+
+  const people = h ? groupRoleRecords(h.role_records, h.person?.id) : [];
+  const ruledOut = people.filter((p) => isClearedVerdict(p.verdict));
+  const stillOpen = people.filter((p) => !isClearedVerdict(p.verdict));
 
   const currentStep = !hasEntry || !hasDoc ? 2 : !reasoningOk ? 3 : 4;
   const progressRatio = (currentStep - 1) / 3;
@@ -84,8 +138,8 @@ export function AccusationModal({
         name: person.staffMatched ? person.name : person.id,
         employeeId: person.employeeId || person.id,
         personId: person.id,
-        transactionIds: citedEntries,
-        documentIds: documents.map((d) => d.id),
+        transactionIds: entryList,
+        documentIds: docList,
         reasoning: draft,
         hypothesisId: person.hypothesisId ?? null,
       });
@@ -146,7 +200,7 @@ export function AccusationModal({
       onClick={onClose}
     >
       <div
-        className="ac-modal overlay-surface w-full max-w-2xl overflow-hidden"
+        className="ac-modal overlay-surface flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with Editorial Serif Title */}
@@ -208,8 +262,144 @@ export function AccusationModal({
         </div>
 
         {/* Body */}
-        <div className="grid grid-cols-1 gap-5 p-6 md:grid-cols-12">
-          <div className="space-y-3 md:col-span-7">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-y-auto p-6 md:grid-cols-12">
+          {/* Pre-submit checklist (engine) */}
+          <section className="space-y-4 md:col-span-7" aria-labelledby="presubmit-heading">
+            <h3 id="presubmit-heading" className="text-[var(--text-sm)] font-medium text-ink">
+              Pre-submit checklist
+            </h3>
+
+            {isLiveMode && hypothesisId == null && (
+              <p className="console-well p-3 text-[var(--text-xs)] text-ink-2">
+                The engine has no case for this person, so there is nothing it would accuse.
+              </p>
+            )}
+            {isLiveMode && caseLoading && <div className="skeleton-block h-40 w-full" aria-busy="true" />}
+            {isLiveMode && caseError instanceof Error && (
+              <p role="alert" className="text-[var(--text-xs)] text-bad">{caseError.message}</p>
+            )}
+
+            {h && (
+              <ul className="space-y-2" aria-label="Proof slots">
+                {SLOT_IDS.map((s) => {
+                  const top = slotRows(h, s).find((r) => r.field_label) ?? slotRows(h, s)[0];
+                  return (
+                    <CheckRow key={s} ok={h.slots[s]}>
+                      <span className="font-medium">
+                        <span className="measured">{s}</span> {SLOT_META[s].short}
+                      </span>
+                      {h.slots[s] ? (
+                        top?.field_label ? (
+                          <span className="text-ink-2">
+                            : {top.field_label} <span className="measured text-ink">{top.field_value || "(blank)"}</span>
+                          </span>
+                        ) : (
+                          <span className="text-ink-2">
+                            :{" "}
+                            {s === "S4"
+                              ? "every check ran, none applies"
+                              : s === "S5"
+                                ? `${slotRows(h, s).filter((r) => r.document_id).length} documents held`
+                                : "filled"}
+                          </span>
+                        )
+                      ) : (
+                        <span>: empty, {SLOT_META[s].label.toLowerCase()} not shown yet</span>
+                      )}
+                    </CheckRow>
+                  );
+                })}
+                <CheckRow ok={h.vetoes === 0}>
+                  {h.vetoes === 0 ? "No veto: no innocent explanation applies" : `${h.vetoes} veto: an innocent explanation applies`}
+                </CheckRow>
+                <CheckRow ok={h.status === "accusable"}>
+                  Engine says <span className="font-medium">{h.status}</span>
+                  {h.status === "accusable" ? " (case " + h.id + ")" : ""}
+                </CheckRow>
+              </ul>
+            )}
+
+            {!isLiveMode && (
+              <ul className="space-y-2">
+                <CheckRow ok={Boolean(person.id)}>Person identified ({person.id})</CheckRow>
+              </ul>
+            )}
+
+            {/* Cited entries and documents */}
+            <div className="space-y-2">
+              <CheckRow ok={hasEntry}>
+                {entryList.length} ledger {entryList.length === 1 ? "entry" : "entries"} cited (1 to {MAX_ENTRIES})
+              </CheckRow>
+              {entryList.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pl-7">
+                  {entryList.slice(0, 12).map((e) => (
+                    <span key={e} className="citation-chip cursor-default">
+                      <Hash className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{e}</span>
+                    </span>
+                  ))}
+                  {entryList.length > 12 && <span className="text-[var(--text-xs)] text-muted">+{entryList.length - 12} more</span>}
+                </div>
+              )}
+              <CheckRow ok={hasDoc}>
+                {docList.length} held {docList.length === 1 ? "document" : "documents"} cited (1 to {MAX_DOCS})
+              </CheckRow>
+              {docList.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pl-7">
+                  {docList.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="citation-chip"
+                      onClick={() => (isLiveMode ? setDoc({ documentId: id, context: `Cited in the accusation of ${person.name}` }) : undefined)}
+                      title={isLiveMode ? "Open the document" : id}
+                    >
+                      <FileText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{id}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {!hasDoc && <p className="pl-7 text-[var(--text-xs)] text-muted">At least 1 received document ID is required before filing.</p>}
+            </div>
+
+            {/* Innocent explanations checked */}
+            {h && (
+              <div className="space-y-1.5">
+                <CheckRow ok={h.slots.S4}>Innocent explanations checked</CheckRow>
+                {h.slots.S4 && (
+                  <div className="pl-7">
+                    <InnocenceList rows={slotRows(h, "S4")} compact />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Ruled out */}
+            {h && (
+              <div className="console-well space-y-1.5 p-3 text-[var(--text-xs)]">
+                <p className="flex items-center gap-1.5 font-medium text-ink">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+                  <span>Ruled out ({ruledOut.length})</span>
+                </p>
+                {people.length === 0 && <p className="text-ink-2">Nobody else is named on this case's documents or entries.</p>}
+                {ruledOut.map((p) => (
+                  <p key={p.personId} className="text-ink-2">
+                    <span className="font-medium text-ink">{p.name ?? p.personId}</span> ({verdictLabel(p.verdict).toLowerCase()}):{" "}
+                    {p.reasons[0] ?? "routine duties"}
+                  </p>
+                ))}
+                {stillOpen.length > 0 && (
+                  <p className="text-muted">
+                    Still open, not accused here: {stillOpen.map((p) => p.name ?? p.personId).join(", ")}.
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Memo and confirm */}
+          <div className="space-y-3 md:col-span-5">
             <div className="flex items-center justify-between text-[var(--text-xs)]">
               <label htmlFor="accuse-reasoning" className="font-medium text-ink">
                 Plain-text reasoning memo
@@ -224,12 +414,18 @@ export function AccusationModal({
             </div>
             <textarea
               id="accuse-reasoning"
-              rows={6}
+              rows={7}
               value={draft}
               onChange={(e) => setReasoningDraft(person.id, e.target.value)}
               placeholder="Explain why this person is responsible, cite Entry numbers and received document IDs, and note why neighbouring colleagues are cleared (50 to 4,000 characters)..."
               className="console-input resize-y leading-relaxed"
             />
+            {isLiveMode && person.hypothesisId != null && (
+              <p className="text-[var(--text-xs)] text-muted">
+                The engine sends case {person.hypothesisId}: its cited entries, held documents and the reasoning it writes
+                from the evidence. This memo is your working copy.
+              </p>
+            )}
             <label className="flex cursor-pointer items-start gap-2.5 text-[var(--text-xs)] text-ink-2">
               <input
                 type="checkbox"
@@ -238,39 +434,9 @@ export function AccusationModal({
                 className="mt-0.5 h-4 w-4 shrink-0"
               />
               <span>
-                I considered innocent explanations and verified neighbouring colleagues are not blamed.
+                I read the checklist: the innocent explanations were tested and the people ruled out did their job.
               </span>
             </label>
-          </div>
-
-          <div className="space-y-3 md:col-span-5">
-            <div className="console-well p-3.5 space-y-2 text-[var(--text-xs)]">
-              <p className="font-medium text-ink">Cited evidence</p>
-              {isLiveMode && person.hypothesisId != null && (
-                <p className="text-muted">
-                  The engine sends hypothesis {person.hypothesisId}: its cited entries, held documents and the reasoning
-                  it writes from the evidence (the memo here is your working copy).
-                </p>
-              )}
-              <p className="text-ink-2">
-                Entries: <span className="num font-medium text-ink">{citedEntries.length}</span>,{" "}
-                Documents: <span className="num font-medium text-ink">{documents.length}</span>
-              </p>
-              {citedEntries.length > 0 && (
-                <p className="measured text-ink-2">
-                  {citedEntries.slice(0, 3).join(", ")}
-                </p>
-              )}
-              {documents.length === 0 ? (
-                <p className="text-muted">
-                  At least 1 received document ID is required before filing.
-                </p>
-              ) : (
-                <p className="measured text-cool">
-                  {documents.map((d) => d.id).join(", ")}
-                </p>
-              )}
-            </div>
 
             <button
               type="button"
@@ -280,7 +446,7 @@ export function AccusationModal({
               onPointerUp={isLiveMode ? cancelHold : undefined}
               onPointerLeave={isLiveMode ? cancelHold : undefined}
               onPointerCancel={isLiveMode ? cancelHold : undefined}
-              className="btn w-full whitespace-nowrap"
+              className="btn w-full min-w-0 text-center leading-tight"
               style={{
                 background: "var(--color-bad-fill)",
                 borderColor: "var(--color-bad-fill)",
@@ -314,14 +480,14 @@ export function AccusationModal({
                   />
                 </svg>
               )}
-              <span>
+              <span className="min-w-0">
                 {mode === "fixture"
                   ? "File accusation (Fixture)"
                   : holdProgress > 0
                     ? "Hold to confirm..."
                     : mode === "final-live"
-                      ? "Hold to file final accusation"
-                      : "Hold to file practice accusation"}
+                      ? "Hold to file (Final)"
+                      : "Hold to file (Practice)"}
               </span>
             </button>
 
@@ -329,15 +495,15 @@ export function AccusationModal({
               {mode === "fixture"
                 ? "Fixture: nothing is sent"
                 : mode === "final-live"
-                  ? "Final live: stands until withdrawn"
+                  ? "Final live: press and hold 0.8s; stands until withdrawn"
                   : "Practice live: press and hold 0.8s to submit"}
             </p>
 
             {isLiveMode && !engineGateOpen && (
               <p className="rounded-[var(--radius-chip)] border border-rule-2 bg-paper-3 px-3 py-2 text-[var(--text-xs)] text-ink-2">
-                Engine gate closed: proof {person.proofSlotsFilled ?? 0}/5
-                {person.nextEmptySlot ? `, next empty slot ${person.nextEmptySlot}` : ""}. Accusations are sent only for a
-                case with all five slots filled and no veto.
+                Engine gate closed{h ? `: ${SLOT_IDS.filter((s) => h.slots[s]).length}/5 slots` : `: proof ${person.proofSlotsFilled ?? 0}/5`}
+                {h?.next_empty_slot ? `, next empty slot ${h.next_empty_slot} ${SLOT_META[h.next_empty_slot].short}` : person.nextEmptySlot ? `, next empty slot ${person.nextEmptySlot}` : ""}
+                {h && h.vetoes > 0 ? ", vetoed" : ""}. Accusations are sent only for a case with all five slots filled and no veto.
               </p>
             )}
 
@@ -356,6 +522,7 @@ export function AccusationModal({
           </div>
         </div>
       </div>
+      <SourceDocumentDialog target={doc} onClose={() => setDoc(null)} />
     </div>
   );
 }

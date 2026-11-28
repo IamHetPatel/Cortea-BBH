@@ -1,10 +1,12 @@
 import { useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ChevronDown, ChevronRight, Printer, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, Presentation, Printer, ShieldCheck, X } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import type { Doc, Person } from "@/api/types";
 import { FixtureTag } from "@/components/FixtureTag";
+import { PeopleOnCase } from "@/components/PeopleOnCase";
+import { VerdictStrip } from "@/components/VerdictStrip";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 export function DockedDossierSidebar({
@@ -49,6 +51,7 @@ export function DockedDossierSidebar({
       : (person.sampleEntries ?? []).slice(0, 3);
   const topColleague = whyNotThem[0];
   const leadCase = data.cases?.[0];
+  const caseId = data.engineConnected ? (data.accusableHypothesisId ?? leadCase?.hypothesisId ?? null) : null;
 
   return (
     <aside
@@ -122,6 +125,12 @@ export function DockedDossierSidebar({
         <div className="px-6 py-5 space-y-5">
           {tab === "chain" ? (
             <>
+              {caseId != null && (
+                <div className="space-y-2 border-b border-rule pb-4">
+                  <p className="text-[var(--text-sm)] font-medium text-ink">Proof</p>
+                  <VerdictStrip key={caseId} hypothesisId={caseId} compact />
+                </div>
+              )}
               <p className="text-[var(--text-sm)] font-medium text-ink">
                 Evidence chain
               </p>
@@ -237,6 +246,8 @@ export function DockedDossierSidebar({
                 </div>
               )}
             </>
+          ) : caseId != null ? (
+            <PeopleOnCase key={caseId} hypothesisId={caseId} suspectId={person.id} neighbours={whyNotThem} />
           ) : (
             <div className="space-y-3">
               <p className="text-[var(--text-xs)] text-muted">
@@ -276,18 +287,34 @@ export function DockedDossierSidebar({
 
       {/* Pinned footer: ONE near-black primary button + cost note */}
       <div className="border-t border-rule px-6 py-4 space-y-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (data.engineConnected && data.reasoningDraft && !reasoningDrafts[person.id]) {
-              setReasoningDraft(person.id, data.reasoningDraft);
-            }
-            onPrepareAccusation(person, citedEntries, documents);
-          }}
-          className="btn btn-primary w-full whitespace-nowrap"
-        >
-          Prepare accusation
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (data.engineConnected && data.reasoningDraft && !reasoningDrafts[person.id]) {
+                setReasoningDraft(person.id, data.reasoningDraft);
+              }
+              onPrepareAccusation(
+                caseId != null ? { ...person, hypothesisId: caseId } : person,
+                citedEntries,
+                documents,
+              );
+            }}
+            className="btn btn-primary min-w-0 flex-1 whitespace-nowrap"
+          >
+            Prepare accusation
+          </button>
+          {caseId != null && (
+            <Link
+              to={`/present?case=${caseId}`}
+              className="btn shrink-0 px-2.5 no-underline"
+              title="Present this case from conclusion to source"
+              aria-label="Present this case"
+            >
+              <Presentation className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          )}
+        </div>
         <p className="text-center text-[var(--text-xs)] text-muted">
           {leadCase
             ? `Proof ${leadCase.proofSlotsFilled}/5${leadCase.nextEmptySlot ? `, next ${leadCase.nextEmptySlot}` : ""}, exposure ${leadCase.exposure.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} over ${leadCase.exposure.entryCount} entries`

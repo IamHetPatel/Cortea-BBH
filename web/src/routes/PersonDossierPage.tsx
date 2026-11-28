@@ -13,6 +13,7 @@ import {
   FlaskConical,
   Gavel,
   Hash,
+  Presentation,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -20,8 +21,11 @@ import {
   Users,
 } from "lucide-react";
 import { getAdapter } from "@/api/client";
+import { AccusationModal } from "@/components/AccusationModal";
 import { CitationChip } from "@/components/CitationChip";
 import { FixtureTag } from "@/components/FixtureTag";
+import { PeopleOnCase } from "@/components/PeopleOnCase";
+import { VerdictStrip } from "@/components/VerdictStrip";
 import { SeverityMeter } from "@/components/SeverityMeter";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useWorkspaceStore } from "@/store/workspaceStore";
@@ -39,7 +43,6 @@ export function PersonDossierPage() {
     reasoningDrafts,
     setReasoningDraft,
     sessionAccusations,
-    recordSessionAccusation,
     withdrawSessionAccusation,
     setMode,
   } = useWorkspaceStore();
@@ -48,7 +51,7 @@ export function PersonDossierPage() {
   const adapter = getAdapter(mode);
 
   const [signOffOpen, setSignOffOpen] = useState(false);
-  const [consideredInnocent, setConsideredInnocent] = useState(false);
+  const [proofCaseId, setProofCaseId] = useState<number | null>(null);
   const [submitPending, setSubmitPending] = useState(false);
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [selectedCitation, setSelectedCitation] = useState<string | null>(null);
@@ -138,58 +141,14 @@ export function PersonDossierPage() {
   const citedEntries = person.citedEntries.length > 0
     ? person.citedEntries
     : (person.sampleEntries ?? []).slice(0, 3);
-  const citedDocs = documents.map((d) => d.id);
-
   const leadCase = data.cases?.[0];
-  const engineGate = !data.engineConnected || person.status === "ready";
-  const checklist = {
-    engineGate,
-    personIdentified: Boolean(person.id && (person.staffMatched ? person.name : person.id)),
-    hasEntry: citedEntries.length >= 1,
-    hasDocument: citedDocs.length >= 1,
-    reasoningValid,
-    consideredInnocent,
-  };
-
-  const canConfirm =
-    checklist.engineGate &&
-    checklist.personIdentified &&
-    checklist.hasEntry &&
-    checklist.hasDocument &&
-    checklist.reasoningValid &&
-    checklist.consideredInnocent;
-
-  async function handleConfirmSignOff() {
-    if (!canConfirm) return;
-    setSubmitPending(true);
-    setSubmitMessage(null);
-    try {
-      const result = await adapter.submitAccusation(dataset, {
-        name: person.staffMatched ? person.name : person.id,
-        employeeId: person.employeeId || person.id,
-        personId: person.id,
-        transactionIds: citedEntries,
-        documentIds: citedDocs,
-        reasoning: draft,
-        hypothesisId: data?.accusableHypothesisId ?? person.hypothesisId ?? null,
-      });
-      recordSessionAccusation(result.accusation);
-      setSubmitMessage(
-        result.dryRun
-          ? "Fixture dry-run recorded locally. Nothing was sent to the Cortea API."
-          : mode === "final-live"
-            ? "Final accusation submitted. It stands on the Final leaderboard until withdrawn."
-            : "Practice accusation submitted.",
-      );
-      setSignOffOpen(false);
-    } catch (err) {
-      setSubmitMessage(
-        err instanceof Error ? err.message : "Failed to submit accusation.",
-      );
-    } finally {
-      setSubmitPending(false);
-    }
-  }
+  // Live engine: the case the proof strip shows (the accusable one first) and the one an accusation would send.
+  const accusableId = data.accusableHypothesisId ?? null;
+  const shownCaseId = proofCaseId ?? accusableId ?? leadCase?.hypothesisId ?? null;
+  const shownCase = data.cases?.find((c) => c.hypothesisId === shownCaseId) ?? leadCase;
+  const accusePerson = data.engineConnected
+    ? { ...person, hypothesisId: accusableId ?? person.hypothesisId ?? null }
+    : person;
 
   async function handleWithdraw() {
     if (!standingAccusation) return;
@@ -244,10 +203,19 @@ export function PersonDossierPage() {
             <Printer className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Export case file</span>
           </button>
+          {data.engineConnected && shownCaseId != null && (
+            <Link
+              to={`/present?case=${shownCaseId}`}
+              className="btn whitespace-nowrap no-underline"
+              title="Walk through this case from conclusion to source documents"
+            >
+              <Presentation className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Present case</span>
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => {
-              setConsideredInnocent(false);
               setSignOffOpen(true);
             }}
             className="btn btn-primary whitespace-nowrap"
@@ -384,6 +352,36 @@ export function PersonDossierPage() {
           </div>
         </div>
       </section>
+
+      {/* Verdict strip: the five proof slots of the engine case, each opening what fills it */}
+      {data.engineConnected && shownCaseId != null && (
+        <section className="console-panel p-5" aria-labelledby="proof-heading">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 id="proof-heading">Proof</h2>
+            {(data.cases?.length ?? 0) > 1 && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="proof-case" className="text-[var(--text-xs)] text-muted">
+                  Case
+                </label>
+                <select
+                  id="proof-case"
+                  value={shownCaseId}
+                  onChange={(e) => setProofCaseId(Number(e.target.value))}
+                  className="console-input min-h-[2rem] w-72 py-1 text-[var(--text-xs)]"
+                >
+                  {data.cases?.map((c) => (
+                    <option key={c.hypothesisId} value={c.hypothesisId}>
+                      Case {c.hypothesisId}: {c.act}
+                      {c.party ? ` × ${c.party}` : ""} · {c.status} · {c.proofSlotsFilled}/5
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <VerdictStrip key={shownCaseId} hypothesisId={shownCaseId} />
+        </section>
+      )}
 
       {/* Main 2-column Dossier grid */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
@@ -645,11 +643,22 @@ export function PersonDossierPage() {
                 <h2 id="why-not-them-heading">Why not them?</h2>
               </div>
               <span className="text-[var(--text-xs)] text-muted">
-                Neighbouring colleagues on shared entries
+                {data.engineConnected && shownCase
+                  ? `Everyone else on case ${shownCase.hypothesisId}, with the engine's verdict`
+                  : "Neighbouring colleagues on shared entries"}
               </span>
             </div>
 
-            {whyNotThem.length === 0 ? (
+            {data.engineConnected && shownCase ? (
+              <div className="mt-3.5">
+                <PeopleOnCase
+                  key={shownCase.hypothesisId}
+                  hypothesisId={shownCase.hypothesisId}
+                  suspectId={person.id}
+                  neighbours={whyNotThem}
+                />
+              </div>
+            ) : whyNotThem.length === 0 ? (
               <p className="mt-3 text-[var(--text-xs)] text-muted">
                 No co-appearing preparers or approvers recorded on this person’s ledger entries.
               </p>
@@ -753,7 +762,6 @@ export function PersonDossierPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setConsideredInnocent(false);
                   setSignOffOpen(true);
                 }}
                 className="btn min-h-[2rem] px-3 text-[var(--text-xs)] whitespace-nowrap"
@@ -765,146 +773,14 @@ export function PersonDossierPage() {
         </div>
       </div>
 
-      {/* Sign-off Dialog */}
-      {signOffOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="signoff-dialog-title"
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
-          style={{ background: "var(--color-scrim)" }}
-        >
-          <div className="overlay-surface w-full max-w-lg p-5">
-            <h2 id="signoff-dialog-title" className="text-[var(--text-lg)] text-ink">
-              Accusation sign-off checklist
-            </h2>
-            <p className="mt-1 text-[var(--text-xs)] text-muted">
-              Every gate condition must pass before submitting an accusation.
-            </p>
-
-            {/* Evidence summary */}
-            <div className="console-well mt-4 grid grid-cols-3 gap-3 p-3 text-[var(--text-xs)]">
-              <div>
-                <p className="text-muted">Person</p>
-                <p className="mt-0.5 font-medium text-ink">
-                  {person.staffMatched ? person.name : "ID only"}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted">Cited entries</p>
-                <p className="num mt-0.5 font-medium text-ink">{citedEntries.length}</p>
-              </div>
-              <div>
-                <p className="text-muted">Held docs</p>
-                <p className="num mt-0.5 font-medium text-ink">{citedDocs.length}</p>
-              </div>
-            </div>
-
-            {/* Checklist items */}
-            <ul className="mt-4 space-y-2 text-[var(--text-sm)]">
-              {[
-                ...(data.engineConnected
-                  ? [
-                      {
-                        ok: checklist.engineGate,
-                        label: `Engine proof gate: all five slots filled, no veto (proof ${person.proofSlotsFilled ?? 0}/5${person.nextEmptySlot ? `, next ${person.nextEmptySlot}` : ""})`,
-                      },
-                    ]
-                  : []),
-                {
-                  ok: checklist.personIdentified,
-                  label: `Person identified (${person.id})`,
-                },
-                {
-                  ok: checklist.hasEntry,
-                  label: "At least 1 ledger Entry number cited (1 to 100)",
-                },
-                {
-                  ok: checklist.hasDocument,
-                  label: "At least 1 received document ID cited (1 to 20)",
-                },
-                {
-                  ok: checklist.reasoningValid,
-                  label: `Reasoning between 50 and 4,000 characters (currently ${charCount})`,
-                },
-              ].map((item) => (
-                <li
-                  key={item.label}
-                  className="flex items-center gap-2.5 text-[var(--text-sm)]"
-                >
-                  <span
-                    className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-chip)] border ${
-                      item.ok
-                        ? "border-ok bg-ok-soft text-ok"
-                        : "border-rule-2 bg-paper-3 text-muted"
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {item.ok && <Check className="h-3.5 w-3.5" />}
-                  </span>
-                  <span className={item.ok ? "text-ink" : "text-muted"}>
-                    {item.label}
-                  </span>
-                </li>
-              ))}
-            </ul>
-
-            {/* Innocent explanations deliberate check */}
-            <label className="console-well mt-4 flex cursor-pointer items-start gap-2.5 p-3 text-[var(--text-sm)] text-ink">
-              <input
-                type="checkbox"
-                checked={consideredInnocent}
-                onChange={(e) => setConsideredInnocent(e.target.checked)}
-                className="mt-1 h-4 w-4 shrink-0"
-              />
-              <span>
-                I considered innocent explanations (honest mistakes, reversals, role duties) and verified neighbouring colleagues are not blamed.
-              </span>
-            </label>
-
-            {/* Mode-accurate warning */}
-            <div
-              className={`mt-4 rounded-[var(--radius-pill)] border px-3 py-2 text-[var(--text-xs)] font-medium ${
-                mode === "final-live"
-                  ? "border-bad bg-bad-soft text-bad"
-                  : mode === "practice-live"
-                    ? "border-accent bg-accent-soft text-accent"
-                    : "border-rule-2 bg-paper-3 text-ink-2"
-              }`}
-            >
-              {mode === "fixture"
-                ? "Fixture mode: confirming records a local dry-run only. Nothing is sent to the Cortea API."
-                : mode === "final-live"
-                  ? "Final-live mode: this accusation stands on the Final leaderboard until withdrawn. Wrong accusations cost points."
-                  : "Practice-live mode: submits to the practice endpoint for instant feedback (does not count toward Final)."}
-            </div>
-
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSignOffOpen(false)}
-                className="btn"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!canConfirm || submitPending}
-                onClick={handleConfirmSignOff}
-                className={`btn whitespace-nowrap ${
-                  mode === "final-live" ? "btn-destructive" : "btn-primary"
-                }`}
-              >
-                {mode === "fixture"
-                  ? "Confirm dry-run (nothing sent)"
-                  : mode === "final-live"
-                    ? "Submit Final accusation"
-                    : "Submit Practice accusation"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Sign-off: the shared accusation dialog (engine checklist, ruled-out list, press-and-hold) */}
+      <AccusationModal
+        open={signOffOpen}
+        person={accusePerson}
+        citedEntries={citedEntries}
+        documents={documents}
+        onClose={() => setSignOffOpen(false)}
+      />
     </div>
   );
 }

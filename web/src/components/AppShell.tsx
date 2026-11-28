@@ -13,6 +13,7 @@ import {
   Moon,
   MoreHorizontal,
   Palette,
+  Presentation,
   Search,
   ShieldAlert,
   Sun,
@@ -295,7 +296,15 @@ export function AppShell({
                       className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
                     >
                       <GitFork className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Relationship Graph</span>
+                      <span>Entity Graph</span>
+                    </Link>
+                    <Link
+                      to="/present"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <Presentation className="h-4 w-4 text-accent" aria-hidden="true" />
+                      <span>Present a case</span>
                     </Link>
                     {import.meta.env.DEV && (
                       <Link
@@ -402,7 +411,9 @@ export function AppShell({
         className={
           isHomeWorkspace
             ? "mx-auto max-w-[82rem]"
-            : "mx-auto max-w-[74rem] px-4 py-8 sm:px-6"
+            : location.pathname === "/graph"
+              ? "mx-auto max-w-[92rem] px-4 py-8 sm:px-6"
+              : "mx-auto max-w-[74rem] px-4 py-8 sm:px-6"
         }
       >
         {children}

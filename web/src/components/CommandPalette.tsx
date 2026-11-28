@@ -12,6 +12,7 @@ import {
   Moon,
   Palette,
   Play,
+  Presentation,
   Search,
   Sun,
   Trophy,
@@ -28,7 +29,8 @@ const ROUTES = [
   { label: "Evidence Viewer and Ledger Explorer", path: "/evidence", shortcut: "g e", icon: FileSearch },
   { label: "Request Planner", path: "/requests", shortcut: "g r", icon: ListChecks },
   { label: "Scoreboard and Replay", path: "/scoreboard", shortcut: "g s", icon: Trophy },
-  { label: "Relationship Graph", path: "/graph", shortcut: "g g", icon: GitFork },
+  { label: "Entity Graph", path: "/graph", shortcut: "g g", icon: GitFork },
+  { label: "Present a case (conclusion to source)", path: "/present", shortcut: "g v", icon: Presentation },
   { label: "Design System", path: "/design", shortcut: "g d", icon: Palette },
 ];
 
@@ -111,6 +113,7 @@ export function CommandPalette() {
         else if (k === "r") navigate("/requests");
         else if (k === "s") navigate("/scoreboard");
         else if (k === "g") navigate("/graph");
+        else if (k === "v") navigate("/present");
         else if (k === "d") navigate("/design");
       }
     }

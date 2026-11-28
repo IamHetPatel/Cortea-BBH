@@ -65,6 +65,17 @@ function readInitialColorMode(): ColorMode {
   return "light";
 }
 
+const MODE_KEY = "cortea-workspace-mode";
+
+/** Practice live survives a reload in the same tab; Final live never does (it needs the typed confirmation). */
+function readInitialMode(): WorkspaceMode {
+  try {
+    return sessionStorage.getItem(MODE_KEY) === "practice-live" ? "practice-live" : "fixture";
+  } catch {
+    return "fixture";
+  }
+}
+
 function readInitialPresentation(): boolean {
   if (typeof document !== "undefined") {
     return document.documentElement.dataset.presentation === "true";
@@ -73,7 +84,7 @@ function readInitialPresentation(): boolean {
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
-  mode: "fixture",
+  mode: readInitialMode(),
   colorMode: readInitialColorMode(),
   presentationMode: readInitialPresentation(),
   includeSampleFixture: false,
@@ -89,7 +100,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   requestQueue: [],
   cachedEntryIds: ["FIXTURE-0001"],
 
-  setMode: (mode) => set({ mode }),
+  setMode: (mode) => {
+    try {
+      sessionStorage.setItem(MODE_KEY, mode === "practice-live" ? "practice-live" : "fixture");
+    } catch {
+      // private contexts: the mode simply resets on reload
+    }
+    set({ mode });
+  },
 
   setColorMode: (colorMode) => {
     if (typeof document !== "undefined") {

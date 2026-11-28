@@ -7,6 +7,7 @@ import { DesignSystemPage } from "@/routes/DesignSystemPage";
 import { EvidenceLedgerPage } from "@/routes/EvidenceLedgerPage";
 import { PeoplePage } from "@/routes/PeoplePage";
 import { PersonDossierPage } from "@/routes/PersonDossierPage";
+import { PresentationPage } from "@/routes/PresentationPage";
 import { RelationshipGraphPage } from "@/routes/RelationshipGraphPage";
 import { RequestPlannerPage } from "@/routes/RequestPlannerPage";
 import { ScoreboardPage } from "@/routes/ScoreboardPage";
@@ -48,7 +49,11 @@ function WorkspaceRouter() {
 export function App() {
   return (
     <BrowserRouter>
-      <WorkspaceRouter />
+      <Routes>
+        {/* Presentation mode: full screen, outside the workspace shell, reads the engine directly. */}
+        <Route path="/present" element={<PresentationPage />} />
+        <Route path="*" element={<WorkspaceRouter />} />
+      </Routes>
     </BrowserRouter>
   );
 }

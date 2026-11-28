@@ -3,9 +3,13 @@
  * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · v2.0.0 */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, kept dense tables responsive via mobile stacked rows and sticky-id scroll containers */
 
+/* Cascade order: base.css sits in its own layer after Tailwind's preflight and before components and
+ * utilities. Unlayered, its element rules (p margin, button font, h1-h3 size, a colour) beat every
+ * utility class, so classes such as mt-1 on a <p> or text-cool on a link silently did nothing. */
+@layer theme, base, app-base, components, utilities;
 @import url("./fonts.css");
 @import url("./tokens.css");
-@import url("./base.css");
+@import url("./base.css") layer(app-base);
 @import url("./motion.css");
 @import "tailwindcss";
 
@@ -37,6 +41,19 @@
   --radius-card: var(--radius-card);
   --radius-pill: var(--radius-pill);
   --radius-chip: var(--radius-chip);
+}
+
+/* Tailwind v4 reads `text-[var(--text-*)]` as a colour (it cannot infer the type of a var()), so those
+ * classes never set a size and all secondary text rendered at 16px. Give the type-scale token classes
+ * the font size design.md specifies. */
+@layer utilities {
+  .text-\[var\(--text-xs\)\] { font-size: var(--text-xs); }
+  .text-\[var\(--text-sm\)\] { font-size: var(--text-sm); }
+  .text-\[var\(--text-md\)\] { font-size: var(--text-md); }
+  .text-\[var\(--text-lg\)\] { font-size: var(--text-lg); }
+  .text-\[var\(--text-xl\)\] { font-size: var(--text-xl); }
+  .text-\[var\(--text-2xl\)\] { font-size: var(--text-2xl); }
+  .text-\[var\(--text-3xl\)\] { font-size: var(--text-3xl); }
 }
 
 .editorial-serif {

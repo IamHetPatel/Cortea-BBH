@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, Send, X } from "lucide-react";
 import { getAdapter } from "@/api/client";
+import { RecommendedRequest } from "@/components/RecommendedRequest";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 export function RequestTray({
@@ -12,6 +13,7 @@ export function RequestTray({
 }: {
   selectedEntries: string[];
   totalLedgerEntries: number;
+  /** Adds an entry when it is not selected, removes it when it is (the caller caps the batch at 3). */
   onToggleEntry: (entryId: string) => void;
   onClear: () => void;
 }) {
@@ -135,6 +137,16 @@ export function RequestTray({
             </button>
           </div>
         </div>
+
+        {mode !== "fixture" && !doneMsg && (
+          <RecommendedRequest
+            variant="inline"
+            selected={capped}
+            onSelect={(id) => {
+              if (!capped.includes(id)) onToggleEntry(id);
+            }}
+          />
+        )}
 
         {errorMsg && (
           <p role="alert" className="text-[var(--text-xs)] text-bad">

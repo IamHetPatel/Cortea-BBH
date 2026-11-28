@@ -13,6 +13,7 @@ import {
 import { getAdapter } from "@/api/client";
 import type { RequestQueueItem } from "@/api/types";
 import { FixtureTag } from "@/components/FixtureTag";
+import { RecommendedRequest } from "@/components/RecommendedRequest";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const MAX_BATCH = 3;
@@ -111,6 +112,15 @@ export function RequestPlannerPage() {
     });
   }
 
+  // The planner's recommendation only selects; the auditor still presses Request batch.
+  function selectRecommended(entryNumber: string) {
+    if (cachedEntryIds.includes(entryNumber)) return;
+    setSelectedIds((prev) => {
+      if (prev.includes(entryNumber) || prev.length >= MAX_BATCH) return prev;
+      return [...prev, entryNumber];
+    });
+  }
+
   const cachedInView = allItems.filter(
     (i) => i.status === "cached" || cachedEntryIds.includes(i.entryNumber),
   ).length;
@@ -204,6 +214,8 @@ export function RequestPlannerPage() {
           {plan?.planNote && <p>{plan.planNote}</p>}
         </div>
       )}
+
+      {isLive && <RecommendedRequest selected={selectedIds} onSelect={selectRecommended} />}
 
       <section className="console-panel overflow-hidden" aria-label="Request candidates">
         {allItems.length === 0 ? (
@@ -321,7 +333,7 @@ export function RequestPlannerPage() {
                 type="button"
                 disabled={submitting}
                 onClick={handleSubmitBatch}
-                className="btn btn-primary min-h-[2.125rem] px-4 text-[var(--text-xs)] whitespace-nowrap"
+                className="btn btn-primary min-h-[2.125rem] px-4 text-xs whitespace-nowrap"
               >
                 <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>

@@ -448,7 +448,7 @@ export function CaseDossierDrawer({
                         type="button"
                         onClick={handleWithdraw}
                         disabled={submitting}
-                        className="btn btn-destructive min-h-[2rem] px-2.5 text-[var(--text-xs)]"
+                        className="btn btn-destructive min-h-[2rem] px-2.5 text-xs"
                       >
                         Withdraw
                       </button>
