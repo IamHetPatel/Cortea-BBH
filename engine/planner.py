@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import math
 import sqlite3
 import sys
 from collections import Counter
@@ -56,6 +57,9 @@ CONFIG: Dict[str, object] = {
     "max_placeholder_hypotheses": 5,  # leads with no person yet (counterparty, employee record): the best few are
                                       # planned to find out who acted; the rest are refused
     "placeholder_units": 1,          # units per such lead: one request shows who requested, keyed or changed it
+    "placeholders_per_expected_culprit": 1.0,  # the window grows with the expected culprit count (evidence.CONFIG
+                                      # culprits_by_dataset: 6 practice, 20 final): max_placeholder_hypotheses is the
+                                      # floor, 0 turns discovery off. Practice found 3 of 6 culprits this way.
     "min_share": 0.5,                # an entry type "returns" a kind when at least this share of its requests did
     "explore_score": 0.05,           # one exploratory request per never-requested entry type: low but non-zero
     "explore_linked_score": 0.10,    # same, when the exploratory entry is also linked to an open hypothesis
@@ -135,7 +139,7 @@ NO_PARTY = "the other side of the entries"   # used in a reason when the hypothe
 EXPLORE = "explore"                          # slot name of an exploratory row
 STOPPED = frozenset({"accusable", "vetoed", "accused", "dropped"})   # stop rule: no more requests
 # Refusal reasons a test or a caller may look up.
-REFUSE_PLACEHOLDER = ("lead with no person yet, beyond the best max_placeholder_hypotheses or at its unit"
+REFUSE_PLACEHOLDER = ("lead with no person yet, beyond the placeholder window or at its unit"
                       " (it can never be accused itself)")
 REFUSE_OWN_HELD = "the person's own records of the kinds it returns are already held"
 REFUSE_OWN_ONCE = "one own-record request per person per plan"
@@ -704,7 +708,7 @@ def _open_hypotheses(con: sqlite3.Connection, plan: Plan, cap: int) -> _Window:
     ph_units = int(CONFIG["placeholder_units"])  # type: ignore[arg-type]
     unknown = [r for r in open_hyps if r.person_id not in plan.names]
     usable = [r for r in unknown if spent_hyp0.get(r.hypothesis_id, 0) < ph_units]
-    keep_ph = {r.hypothesis_id for r in usable[:int(CONFIG["max_placeholder_hypotheses"])]}  # type: ignore[arg-type]
+    keep_ph = {r.hypothesis_id for r in usable[:placeholder_window(con)]}
     if len(unknown) > len(keep_ph):
         first = next(r for r in unknown if r.hypothesis_id not in keep_ph)
         plan.refuse(REFUSE_PLACEHOLDER, f"hypothesis {first.hypothesis_id} ({first.person_id})",
@@ -774,6 +778,15 @@ def _select(plan: Plan, rows: Iterable[PlanRow], room: Dict[int, int], person_le
             per_person[row.person] += 1
             own[row.person] += own_row
     return out
+
+
+def placeholder_window(con: sqlite3.Connection) -> int:
+    """How many no-person leads get their discovery unit: max(floor, ratio x expected culprits); 0 stays 0."""
+    floor = int(CONFIG["max_placeholder_hypotheses"])  # type: ignore[arg-type]
+    if floor <= 0:
+        return 0
+    ratio = float(CONFIG["placeholders_per_expected_culprit"])  # type: ignore[arg-type]
+    return max(floor, math.ceil(ratio * evidence.expected_culprits(con)))
 
 
 def build(con: sqlite3.Connection, *, budget: Optional[int] = None,

@@ -388,6 +388,15 @@ class PlaceholderTest(unittest.TestCase):
         self.lead = ev.get_or_create_hypothesis(self.con, f"party:{PARTY}", "payables", PARTY)
         ev.add_evidence(self.con, self.lead, "strong", "free:dup", source="free", weight_db=7, entry_number="E-INV-5")
 
+    def test_placeholder_window_grows_with_the_expected_culprit_count(self):
+        with mock.patch.object(ev, "expected_culprits", return_value=20):
+            self.assertEqual(planner.placeholder_window(self.con), 20)            # the Final: 20 culprits
+        with mock.patch.object(ev, "expected_culprits", return_value=2):
+            self.assertEqual(planner.placeholder_window(self.con), 5)             # never below the floor
+        with mock.patch.dict(planner.CONFIG, {"max_placeholder_hypotheses": 0}), \
+                mock.patch.object(ev, "expected_culprits", return_value=20):
+            self.assertEqual(planner.placeholder_window(self.con), 0)             # 0 turns discovery off
+
     def test_best_placeholders_are_planned_once_to_discover_who_acted(self):
         rows = [r for r in planner.plan(self.con, 5) if r.hypothesis_id == self.lead]
         self.assertEqual(len(rows), 1)
