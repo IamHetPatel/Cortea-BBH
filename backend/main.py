@@ -372,6 +372,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         smoking_guns.extend(analyzer._check_payee_address_mismatch(entry_id, docs, home_idx))
 
     traps = analyzer.evaluate_transaction_traps(entry_id, docs)
+    person_attributions = analyzer.compute_person_attribution(detail, docs, smoking_guns)
 
     for rel in detail["related_entries"]:
         rel["pbc_cached"] = rel["entry_id"] in cached_tx
@@ -384,6 +385,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         "unavailable": unavailable,
         "smoking_guns": smoking_guns,
         "trap_warnings": traps,
+        "person_attributions": person_attributions,
     }
 
 

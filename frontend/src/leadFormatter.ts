@@ -36,6 +36,8 @@ export const CATEGORY_LABELS: Record<string, string> = {
   expense_capitalization: 'Expense Capitalization',
   unknown_vendor: 'Unlisted Supplier',
   off_schedule_payment: 'Off-Schedule Payment Run',
+  mdl_account_surprise: 'Rare Account Combination',
+  covenant_motive: 'Loan Covenant Pressure',
 };
 
 const fmtMoney = (n: number) =>

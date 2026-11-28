@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,56 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 def is_llm_configured() -> bool:
     return bool(getattr(settings, "gemini_api_key", ""))
+
+
+def verify_quote_in_text(quote: str, source_text: str) -> tuple[bool, int, int]:
+    """Verify an LLM-returned quote exists verbatim in source_text (with whitespace-normalized fallback)."""
+    q = (quote or "").strip().strip('"').strip("'").strip("“”")
+    if len(q) < 6 or not source_text:
+        return False, -1, -1
+
+    # 1. Exact substring match
+    idx = source_text.find(q)
+    if idx != -1:
+        return True, idx, idx + len(q)
+
+    # 2. Case-insensitive exact match
+    idx_ci = source_text.lower().find(q.lower())
+    if idx_ci != -1:
+        return True, idx_ci, idx_ci + len(q)
+
+    # 3. Whitespace-normalized match mapped back to character offsets in source_text
+    tokens = [re.escape(t) for t in q.split() if t]
+    if not tokens:
+        return False, -1, -1
+    pat = re.compile(r"\s+".join(tokens), re.I)
+    m = pat.search(source_text)
+    if m:
+        return True, m.start(), m.end()
+
+    return False, -1, -1
+
+
+def ground_ai_analysis(ai_res: dict[str, Any], source_text: str) -> dict[str, Any]:
+    """Enforce zero-hallucination quote grounding: discard any signal whose quote cannot be mapped to source offsets."""
+    discarded = 0
+    for field in ("suspicious_signals", "innocent_context"):
+        raw_items = ai_res.get(field) or []
+        kept = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            ok, start, end = verify_quote_in_text(str(item.get("quote", "")), source_text)
+            if ok:
+                item["verified_offset"] = [start, end]
+                item["quote_verified"] = True
+                kept.append(item)
+            else:
+                discarded += 1
+        ai_res[field] = kept
+    ai_res["discarded_ungrounded_count"] = discarded
+    ai_res["grounding_verified"] = True
+    return ai_res
 
 
 def _call_gemini_json(
@@ -144,5 +195,6 @@ def analyze_correspondence_semantic(filename: str, text: str) -> dict[str, Any] 
     res = _call_gemini_json([{"text": prompt}])
     if not res or "_error" in res:
         return res
+    res = ground_ai_analysis(res, cleaned)
     res["model"] = getattr(settings, "gemini_model", "gemini-3.8-flash")
     return res

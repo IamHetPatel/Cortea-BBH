@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from difflib import SequenceMatcher
 from typing import Any
 
 from backend.dataset_loader import DatasetStore
@@ -11,6 +12,94 @@ from backend.pbc_client import AuditClueClient
 RE_ACCT = re.compile(r"\bACCT-\d{6,16}\b")
 RE_PID = re.compile(r"\bp-\d{4,6}\b")
 RE_GJ = re.compile(r"\bGJ-\d{4}-\d{6,8}\b")
+
+STREET_ABBREV = {
+    "st": "street",
+    "str": "street",
+    "rd": "road",
+    "ave": "avenue",
+    "av": "avenue",
+    "ln": "lane",
+    "dr": "drive",
+    "ct": "court",
+    "pl": "place",
+    "blvd": "boulevard",
+    "ter": "terrace",
+    "sq": "square",
+    "pkwy": "parkway",
+}
+
+
+def _normalize_address(addr: str) -> str:
+    tokens = re.sub(r"[^a-z0-9]+", " ", (addr or "").lower()).split()
+    expanded = [STREET_ABBREV.get(t, t) for t in tokens]
+    return " ".join(expanded).strip()
+
+
+def extract_address_components(addr: str) -> dict[str, str]:
+    """Parse street number, normalized street name, and city/postal key (survives OCR & formatting noise)."""
+    raw = (addr or "").strip()
+    parts = [p.strip() for p in re.split(r"[;,]", raw) if p.strip()]
+    street_part = parts[0] if parts else raw
+    city_part = parts[-1] if len(parts) >= 2 else ""
+
+    m_num = re.match(r"^\s*(\d+[a-z]?)\b\s*(.*)$", street_part, re.I)
+    street_num = m_num.group(1).lower() if m_num else ""
+    street_name = _normalize_address(m_num.group(2) if m_num else street_part)
+    city_norm = _normalize_address(city_part)
+    postal_m = re.search(r"\b\d{4,6}\b", city_part)
+    postal = postal_m.group(0) if postal_m else ""
+    return {
+        "raw": raw,
+        "norm": _normalize_address(raw),
+        "street_num": street_num,
+        "street_name": street_name,
+        "city": city_norm,
+        "postal": postal,
+    }
+
+
+def score_address_match(addr_a: str, addr_b: str) -> dict[str, Any]:
+    """Fellegi-Sunter-style weighted address comparison with per-field transparent match weights."""
+    ca = extract_address_components(addr_a)
+    cb = extract_address_components(addr_b)
+    if not ca["norm"] or not cb["norm"]:
+        return {"is_match": False, "weight": 0.0, "components": {}}
+
+    weights: dict[str, float] = {}
+    # Exact normalized match shortcut
+    if ca["norm"] == cb["norm"]:
+        return {
+            "is_match": True,
+            "weight": 11.5,
+            "components": {"street_number": 5.0, "city_or_postal": 3.5, "street_name": 3.0},
+        }
+
+    # Field 1: Street number (strongest discriminator; survives OCR street-name typos)
+    if ca["street_num"] and cb["street_num"]:
+        weights["street_number"] = 5.0 if ca["street_num"] == cb["street_num"] else -4.0
+    else:
+        weights["street_number"] = 0.0
+
+    # Field 2: City / postal code
+    if ca["postal"] and cb["postal"]:
+        weights["city_or_postal"] = 3.5 if ca["postal"] == cb["postal"] else -2.5
+    elif ca["city"] and cb["city"]:
+        city_sim = SequenceMatcher(None, ca["city"], cb["city"]).ratio()
+        weights["city_or_postal"] = round(3.5 if city_sim >= 0.85 else (-2.0 if city_sim < 0.5 else 0.0), 2)
+    else:
+        weights["city_or_postal"] = 0.0
+
+    # Field 3: Street name fuzzy similarity (handles "Stat1on St" vs "Station Street")
+    if ca["street_name"] and cb["street_name"]:
+        st_sim = SequenceMatcher(None, ca["street_name"], cb["street_name"]).ratio()
+        weights["street_name"] = round(3.0 * st_sim if st_sim >= 0.72 else -1.5, 2)
+    else:
+        weights["street_name"] = 0.0
+
+    total = round(sum(weights.values()), 2)
+    # Require positive total >= 7.0 (e.g. matching street_num + city OR matching street_num + fuzzy street_name)
+    return {"is_match": total >= 7.0, "weight": total, "components": weights}
 
 RED_FLAG_RULES = [
     (
@@ -64,12 +153,8 @@ RED_FLAG_RULES = [
 ]
 
 
-def _normalize_address(addr: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (addr or "").lower()).strip()
-
-
 class EvidenceAnalyzer:
-    """Builds cross-document links, automated smoking-gun cross-checks, trap analysis, and entity graphs."""
+    """Builds cross-document links, automated smoking-gun cross-checks, per-person attribution, and entity graphs."""
 
     def __init__(self, store: DatasetStore, client: AuditClueClient):
         self.store = store
@@ -89,6 +174,10 @@ class EvidenceAnalyzer:
             for r in rows
         }
         self._staff_by_empno = {v["employee_no"]: v for v in self._staff_by_pid.values() if v["employee_no"]}
+        self._rights_by_title: dict[str, set[str]] = defaultdict(set)
+        for r in self.store.fetchall("SELECT title, right_name FROM access_rights"):
+            if r[0] and r[1]:
+                self._rights_by_title[r[0].lower()].add(r[1])
         self._disclosures_by_supplier: dict[str, list[dict[str, str]]] = defaultdict(list)
         self._disclosures_by_person: dict[str, list[dict[str, str]]] = defaultdict(list)
         for r in self.store.fetchall(
@@ -297,10 +386,20 @@ class EvidenceAnalyzer:
             if not addr_norm or addr_norm == "none recorded":
                 continue
 
-            # 4a. Check if supplier bank address matches an employee's home address (and payee isn't that employee's own payroll/expense!)
-            matched_emp = home_addr_index.get(addr_norm)
+            # 4a. Weighted Fellegi-Sunter match against all cached employee home addresses (survives OCR & St/Street!)
+            matched_emp = None
+            best_match_info: dict[str, Any] = {"is_match": False, "weight": 0.0, "components": {}}
+            if addr_norm in home_addr_index:
+                matched_emp = home_addr_index[addr_norm]
+                best_match_info = {"is_match": True, "weight": 11.5, "components": {"street_number": 5.0, "city_or_postal": 3.5, "street_name": 3.0}}
+            else:
+                for emp_rec in home_addr_index.values():
+                    sc = score_address_match(pr["addr"], emp_rec.get("home_address", ""))
+                    if sc["is_match"] and sc["weight"] > best_match_info["weight"]:
+                        best_match_info = sc
+                        matched_emp = emp_rec
+
             if matched_emp and matched_emp["name"].lower() not in pr["name"].lower():
-                # Ignore legitimate payroll/expense reimbursement to employee's own household/spouse only if registry is absent AND tx is Payroll/Expense
                 entry_row = self.store.fetchone("SELECT source FROM entries WHERE entry_id = ?", [tx_id])
                 src = entry_row[0] if entry_row else ""
                 if src not in ("Payroll", "Expense Claims") or reg_addr:
@@ -311,19 +410,22 @@ class EvidenceAnalyzer:
                             {
                                 "code": "employee_home_address_match",
                                 "severity": "smoking_gun",
-                                "label": f"PAYEE BANK ADDRESS MATCHES EMPLOYEE HOME: {pr['acct']} -> {matched_emp['name']} ({matched_emp['person_id']})",
+                                "label": f"PAYEE BANK ADDRESS MATCHES EMPLOYEE HOME: {pr['acct']} -> {matched_emp['name']} ({matched_emp['person_id']}, match weight {best_match_info['weight']})",
                                 "detail": (
                                     f"Account {pr['acct']} ('{pr['name']}', setup from '{pr['setup_from'] or 'file'}') uses address "
-                                    f"'{pr['addr']}', which is an EXACT match to {matched_emp['name']}'s personal home address in personnel_file-{matched_emp['person_id']}!"
+                                    f"'{pr['addr']}', matching {matched_emp['name']}'s personal home address ('{matched_emp.get('home_address', '')}') "
+                                    f"in personnel_file-{matched_emp['person_id']} (weighted score {best_match_info['weight']}: {best_match_info['components']})."
                                 ),
                                 "linked_person": matched_emp,
+                                "match_weight": best_match_info["weight"],
+                                "match_components": best_match_info["components"],
                                 "document_id": pr["doc_id"],
                                 "filename": pr["filename"],
                             }
                         )
 
             # 4b. Check if AP supplier bank account address disagrees with its corporate registry_extract address!
-            if reg_norm and addr_norm != reg_norm:
+            if reg_norm and not score_address_match(pr["addr"], reg_addr)["is_match"]:
                 key = ("addr_mismatch", pr["acct"])
                 if key not in seen_keys:
                     seen_keys.add(key)
@@ -451,6 +553,200 @@ class EvidenceAnalyzer:
                     }
                 )
         return traps
+
+    def compute_person_attribution(
+        self,
+        entry_detail: dict[str, Any],
+        docs: list[dict[str, Any]],
+        smoking_guns: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Per-person forensic attribution separating Benefit + Knowledge + Opportunity vs. Keyer-Only clerks."""
+        entry = entry_detail["entry"]
+        doa = entry_detail["doa_check"]
+        people: dict[str, dict[str, Any]] = {}
+
+        def ensure_person(pid: str, ledger_role: str = "") -> dict[str, Any] | None:
+            if not pid or pid not in self._staff_by_pid:
+                return None
+            if pid not in people:
+                st = self._staff_by_pid[pid]
+                people[pid] = {
+                    "person_id": pid,
+                    "employee_no": st["employee_no"],
+                    "name": st["name"],
+                    "title": st["title"],
+                    "department": st["department"],
+                    "ledger_roles": [],
+                    "benefit": [],
+                    "knowledge": [],
+                    "opportunity": [],
+                    "doc_types_implicating": set(),
+                }
+            if ledger_role and ledger_role not in people[pid]["ledger_roles"]:
+                people[pid]["ledger_roles"].append(ledger_role)
+            return people[pid]
+
+        if entry.get("preparer_id"):
+            p = ensure_person(entry["preparer_id"], "Preparer")
+            if p and doa.get("self_approved") and not doa.get("active_delegations"):
+                p["knowledge"].append("Prepared and self-approved entry outside any active written delegation")
+                p["opportunity"].append("Bypassed workflow approval segregation")
+                p["doc_types_implicating"].add("ledger_doa")
+        if entry.get("approver_id"):
+            p = ensure_person(entry["approver_id"], "Approver")
+            if p and doa.get("over_limit") and not doa.get("active_delegations"):
+                p["opportunity"].append("Approved amount exceeding role authority limit without delegation")
+
+        # 1. Attribute smoking guns directly to Benefit
+        for sg in smoking_guns:
+            lp = sg.get("linked_person")
+            if lp and lp.get("person_id"):
+                p = ensure_person(lp["person_id"])
+                if p:
+                    p["benefit"].append(sg["label"])
+                    p["doc_types_implicating"].add(sg.get("code", "smoking_gun"))
+
+        # 2. Attribute document-level instigation/knowledge actions
+        for d in docs:
+            fn = d["filename"]
+            txt = (d.get("parsed") or {}).get("text", "")
+            doc_prefix = fn.split("-")[0]
+
+            for pid in set(RE_PID.findall(txt)):
+                ensure_person(pid)
+
+            # Change history: bank_notice, record creation, approval override, vendor onboarding request
+            if fn.startswith("entry_change_history-"):
+                for m in re.finditer(r"[^\n]*\((p-\d+)\)[^\n]*(bank_notice|people,record,-,created|approval route,override|created at request of (p-\d+))", txt, re.I):
+                    actor = m.group(3) or m.group(1)
+                    action = m.group(2).lower()
+                    p = ensure_person(actor)
+                    if not p:
+                        continue
+                    if "bank_notice" in action:
+                        p["knowledge"].append("Filed supplier bank detail change notice (bank_notice)")
+                        p["benefit"].append("Redirected supplier remittance bank account")
+                        p["doc_types_implicating"].add("change_history")
+                    elif "people,record,-,created" in action:
+                        p["knowledge"].append("Created new employee record in HR system")
+                        p["doc_types_implicating"].add("change_history")
+                    elif "approval route,override" in action:
+                        p["knowledge"].append("Overrode journal approval route outside normal workflow")
+                        p["doc_types_implicating"].add("change_history")
+                    elif "created at request of" in action:
+                        p["knowledge"].append("Requested onboarding of this supplier")
+                        p["doc_types_implicating"].add("change_history")
+
+            # Goods receipt signed with NO stores log entry
+            if fn.startswith("goods_receipt-") and "Stores log entry" in txt and "None recorded" in txt:
+                m_gr = re.search(r"\bgoods\s*\n\s*([^\n]+?)\s*\((p-\d+)\)", txt, re.I)
+                if m_gr:
+                    p = ensure_person(m_gr.group(2))
+                    if p:
+                        p["knowledge"].append("Personally signed goods receipt with no warehouse stores log entry")
+                        p["doc_types_implicating"].add("goods_receipt")
+
+            # Correspondence rush pressure or verbatim-grounded Gemini suspicious signals
+            if fn.startswith("entry_correspondence-"):
+                ai = (d.get("parsed") or {}).get("ai_analysis") or {}
+                for sig in ai.get("suspicious_signals") or []:
+                    for pid in sig.get("person_ids") or []:
+                        p = ensure_person(pid)
+                        if p:
+                            p["knowledge"].append(f"{sig.get('label', 'Suspicious correspondence')}: “{sig.get('quote', '')[:90]}”")
+                            p["doc_types_implicating"].add("correspondence")
+                # Deterministic fallback if AI hasn't been run yet on this email
+                if not ai:
+                    for m_em in re.finditer(r"([A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+)\s*\((p-\d+)\)\s*202\d-[^\n]+\n[^\n]+\n[^\n]+\n([^\n]+)", txt):
+                        body = m_em.group(3)
+                        if re.search(r"prioritise|pay today|quick payment|delivered direct to the line|signed the receipts myself", body, re.I):
+                            p = ensure_person(m_em.group(2))
+                            if p:
+                                p["knowledge"].append(f"Sent email pressuring payment or bypassing stores: “{body[:90]}”")
+                                p["doc_types_implicating"].add("correspondence")
+
+            # Expense claimant
+            if fn.startswith("claim_form-"):
+                mpid = re.search(r"Person ID\s*\|\s*(p-\d+)", txt)
+                if mpid and any(sg.get("code") == "receipt_overstatement" for sg in smoking_guns):
+                    p = ensure_person(mpid.group(1))
+                    if p:
+                        p["knowledge"].append("Submitted expense claim exceeding supporting receipt total")
+                        p["doc_types_implicating"].add("claim_form")
+
+            # Populate Opportunity from ERP access rights
+            for pid, prec in people.items():
+                rights = self._rights_by_title.get(prec["title"].lower(), set())
+                if rights and not prec["opportunity"]:
+                    relevant = sorted(
+                        rights.intersection(
+                            {
+                                "file supplier bank notice",
+                                "create employee record",
+                                "edit payroll bank details",
+                                "set journal approval outside workflow",
+                                "accept goods and services",
+                                "request supplier onboarding",
+                                "edit payment bank details",
+                                "release billing hold",
+                                "override duplicate check",
+                            }
+                        )
+                    )
+                    if relevant:
+                        prec["opportunity"].append(f"Role holds system rights: {', '.join(relevant[:3])}")
+
+        # 3. Compute final transparent attribution classification for every involved person
+        CLERK_TITLES = ("accounts payable specialist", "accounts receivable specialist", "accounts payable supervisor")
+        results = []
+        for pid, p in people.items():
+            has_benefit = len(p["benefit"]) > 0
+            has_knowledge = len(p["knowledge"]) > 0
+            indep_docs = len(p["doc_types_implicating"])
+            is_clerk = any(ct in p["title"].lower() for ct in CLERK_TITLES)
+
+            # Log-likelihood style transparent point breakdown
+            score = (
+                (50 if has_benefit else 0)
+                + (35 if has_knowledge else 0)
+                + min(15, indep_docs * 5)
+            )
+            if has_benefit and has_knowledge:
+                classification = "strong_suspect"
+                label = "Strong Suspect (Benefit + Knowledge)"
+            elif has_benefit or (has_knowledge and indep_docs >= 2):
+                classification = "suspect"
+                label = "Suspect — Verify Supporting Documents"
+            elif has_knowledge:
+                classification = "investigate"
+                label = "Investigate Further (No Proven Gain Yet)"
+            elif is_clerk or p["ledger_roles"]:
+                classification = "keyer_only"
+                label = "Keyer Only — Likely Innocent"
+            else:
+                classification = "referenced"
+                label = "Referenced in Records"
+
+            results.append(
+                {
+                    "person_id": pid,
+                    "employee_no": p["employee_no"],
+                    "name": p["name"],
+                    "title": p["title"],
+                    "department": p["department"],
+                    "ledger_roles": p["ledger_roles"],
+                    "classification": classification,
+                    "classification_label": label,
+                    "attribution_score": score,
+                    "independent_doc_types": indep_docs,
+                    "benefit": list(dict.fromkeys(p["benefit"])),
+                    "knowledge": list(dict.fromkeys(p["knowledge"])),
+                    "opportunity": list(dict.fromkeys(p["opportunity"])),
+                }
+            )
+
+        results.sort(key=lambda x: (-x["attribution_score"], x["name"]))
+        return results
 
     def build_evidence_graph(self, tx_filter: list[str] | None = None) -> dict[str, Any]:
         """Build an interactive entity-link graph across all cached PBC docs + related ledger entries."""

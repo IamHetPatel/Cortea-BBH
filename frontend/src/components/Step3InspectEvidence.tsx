@@ -441,16 +441,34 @@ export const Step3InspectEvidence: React.FC<Props> = ({
 
             <div className="space-y-2.5">
               {involvedPeople.map((p) => {
+                const attr = detail.person_attributions?.find((a) => a.person_id === p.person_id);
                 const cur = assessments[p.person_id] || {
                   ...p,
                   status: 'unreviewed' as const,
                   note: '',
                 };
                 return (
-                  <div key={p.person_id} className="rounded-lg border border-stone-200 bg-stone-50/50 p-2.5 space-y-2">
+                  <div key={p.person_id} className="rounded-lg border border-stone-200 bg-stone-50/50 p-3 space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-stone-900">{p.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-stone-900">{p.name}</span>
+                          {attr && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                                attr.classification === 'strong_suspect'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : attr.classification === 'suspect'
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : attr.classification === 'keyer_only'
+                                      ? 'bg-emerald-50 text-emerald-800'
+                                      : 'bg-stone-200/70 text-stone-700'
+                              }`}
+                            >
+                              {attr.classification_label}
+                            </span>
+                          )}
+                        </div>
                         <div className="truncate text-xs text-stone-500">
                           <span className="font-mono">{p.person_id}</span> · {p.roleHint}
                         </div>
@@ -490,6 +508,20 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                         </button>
                       </div>
                     </div>
+                    {attr && (attr.benefit.length > 0 || attr.knowledge.length > 0) && (
+                      <div className="space-y-1 border-t border-stone-200/70 pt-2 text-xs text-stone-700">
+                        {attr.benefit.length > 0 && (
+                          <div>
+                            <strong className="text-rose-800">Personal benefit:</strong> {attr.benefit[0]}
+                          </div>
+                        )}
+                        {attr.knowledge.length > 0 && (
+                          <div>
+                            <strong className="text-stone-900">Knowledge / action:</strong> {attr.knowledge[0]}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {cur.status !== 'unreviewed' && (
                       <input
                         value={cur.note}
@@ -499,7 +531,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                             ? 'Why not to blame (e.g. just keyed invoice as AP clerk)...'
                             : 'How documents tie this person to the fraud...'
                         }
-                        className="w-full rounded border border-stone-200 bg-white px-2 py-1 text-sm text-stone-800 placeholder-stone-400 focus:border-stone-900 focus:outline-none"
+                        className="w-full rounded border border-stone-200 bg-white px-2.5 py-1.5 text-sm text-stone-800 placeholder-stone-400 focus:border-stone-900 focus:outline-none"
                       />
                     )}
                   </div>

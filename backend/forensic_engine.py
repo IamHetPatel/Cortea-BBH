@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from pathlib import Path
 from typing import Any
 
 from backend.dataset_loader import DatasetStore
+from backend.doc_parser import extract_document_content
 
 
 def _lead_id(category: str, key: str) -> str:
@@ -23,7 +25,49 @@ class ForensicEngine:
         self._disclosures_by_person: dict[str, list[dict[str, str]]] = {}
         self._staff_by_empno: dict[str, dict[str, str]] = {}
         self._staff_by_pid: dict[str, dict[str, str]] = {}
+        self._policy_thresholds: dict[str, float] = {
+            "expense_second_approval": 500.0,
+            "expense_receipt_limit": 60.0,
+            "goods_auto_match_limit": 25000.0,
+        }
         self._load_lookups()
+        self._parse_policy_thresholds()
+
+    def _parse_policy_thresholds(self) -> None:
+        """Dynamically parse policy thresholds from records/policy/POL-*.html and authority_matrix."""
+        pol_exp = self.store.records_dir / "policy" / "POL-EXP.html"
+        if pol_exp.exists():
+            txt = extract_document_content(pol_exp, run_ai_semantic=False).get("text", "")
+            m_sec = re.search(r"Second approval from\s*[\n|:]+\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt, re.I)
+            m_rec = re.search(r"Receipt required from\s*[\n|:]+\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt, re.I)
+            if m_sec:
+                self._policy_thresholds["expense_second_approval"] = float(m_sec.group(1).replace(",", ""))
+            if m_rec:
+                self._policy_thresholds["expense_receipt_limit"] = float(m_rec.group(1).replace(",", ""))
+
+        # Empirically infer the ERP's exact goods 3-way auto-match ceiling directly from auto-matched AP entries!
+        auto_max = self.con.execute(
+            """
+            SELECT MAX(e.total_debit)
+            FROM entries e
+            JOIN suppliers s ON LOWER(TRIM(REGEXP_EXTRACT(e.memo, '^(.*?)\\s+inv\\s+', 1))) = LOWER(s.name)
+            WHERE e.source = 'Accounts Payable' AND e.approver = '' AND LOWER(COALESCE(s.category, '')) = 'goods'
+            """
+        ).fetchone()
+        if auto_max and auto_max[0]:
+            # Round up to nearest $5,000 tier (e.g. 24,987 -> 25,000)
+            inferred = float(int((float(auto_max[0]) + 4999) // 5000) * 5000)
+            if inferred >= 5000:
+                self._policy_thresholds["goods_auto_match_limit"] = inferred
+
+        lims = [
+            float(r[0])
+            for r in self.con.execute(
+                "SELECT DISTINCT approval_limit FROM authority_matrix WHERE approval_limit > 0 AND approval_limit < 1e12 ORDER BY 1"
+            ).fetchall()
+        ]
+        if lims:
+            self._policy_thresholds["authority_tiers"] = lims[:6]  # type: ignore[assignment]
 
     def _load_lookups(self) -> None:
         for row in self.con.execute(
@@ -79,6 +123,8 @@ class ForensicEngine:
             self._detect_doa_and_delegation_violations,
             self._detect_unusual_manual_journals_and_wires,
             self._detect_price_drift_suppliers,
+            self._detect_mdl_account_pair_surprise,
+            self._detect_covenant_pressure_and_distance,
         ]
         with self.store.lock:
             for det in detectors:
@@ -102,15 +148,83 @@ class ForensicEngine:
                         }
                     )
 
+            # Value-of-Information (VoI) Diagnosticity Entry Picker:
+            # Ensure recommended_pbc_ids[0] is the most informative entry (linked payment, override, or tweaked suffix!)
+            self._apply_voi_diagnosticity_picker(leads)
+
         leads.sort(key=lambda x: (-x["score"], -x["materiality"]))
         return leads
+
+    def _apply_voi_diagnosticity_picker(self, leads: list[dict[str, Any]]) -> None:
+        """Greedy Value-of-Information picker: prefer the entry whose 1-unit PBC bundle settles the most hypotheses."""
+        all_candidates = list(
+            {
+                eid
+                for l in leads
+                for eid in (l.get("recommended_pbc_ids") or [])[:3] + (l.get("all_transaction_ids") or [])[:6]
+                if eid
+            }
+        )
+        if not all_candidates:
+            return
+        # Batch-load entry metadata once from DuckDB
+        placeholders = ",".join("?" for _ in all_candidates)
+        meta_rows = self.con.execute(
+            f"""
+            SELECT entry_id, posting_date, source, doc_num, memo, total_debit, preparer_id, approver_id
+            FROM entries WHERE entry_id IN ({placeholders})
+            """,
+            all_candidates,
+        ).fetchall()
+        meta = {r[0]: r for r in meta_rows}
+
+        # Check which doc_nums have a linked Cash Disbursement payment entry
+        doc_nums = list({r[3] for r in meta_rows if r[3]})
+        paid_docs: set[str] = set()
+        if doc_nums:
+            paid_rows = self.con.execute(
+                """
+                SELECT TRIM(REGEXP_EXTRACT(memo, '\\sinv\\s+(\\S+)', 1)) AS inv_num
+                FROM entries WHERE source = 'Cash Disbursements' AND memo LIKE 'AP pymt - % inv %'
+                """
+            ).fetchall()
+            paid_docs = {r[0] for r in paid_rows if r[0]}
+
+        for lead in leads:
+            cands = list(dict.fromkeys((lead.get("recommended_pbc_ids") or []) + (lead.get("all_transaction_ids") or [])[:6]))
+            if len(cands) <= 1:
+                continue
+
+            def voi_score(eid: str) -> tuple[float, float]:
+                r = meta.get(eid)
+                if not r:
+                    return (0.0, 0.0)
+                _, dt, src, doc_num, memo, amt, pid, aid = r
+                s = 0.0
+                if eid in (lead.get("recommended_pbc_ids") or []):
+                    s += 1.5  # respect detector-specific primary pick unless another is clearly more diagnostic
+                if doc_num and doc_num in paid_docs:
+                    s += 3.0  # linked invoice + disbursement resolves payment trail in 1 pull!
+                if pid and pid == aid:
+                    s += 3.0  # self-approval override
+                if doc_num and any(doc_num.endswith(suf) for suf in ("R", "-1", "-A", "/2")):
+                    s += 2.5  # tweaked-suffix duplicate invoice
+                if src == "Accounts Payable" and aid and amt < self._policy_thresholds["goods_auto_match_limit"]:
+                    s += 2.0  # manual approval on <$25k invoice (3-way match failure!)
+                if src == "General" and (memo or "").startswith("Wire payment -"):
+                    s += 2.0  # direct wire carries wire_instruction + payee_setup + bank_statement
+                return (s, float(amt or 0.0))
+
+            ranked = sorted(cands, key=voi_score, reverse=True)
+            lead["recommended_pbc_ids"] = ranked[: max(1, len(lead.get("recommended_pbc_ids") or [1]))]
 
     # ------------------------------------------------------------------
     # 0a. Goods 3-Way Match Failures (<$25k Goods AP Requiring Manual Approval + Fast Payment!)
     # ------------------------------------------------------------------
     def _detect_goods_three_way_match_failures(self) -> list[dict[str, Any]]:
+        limit = self._policy_thresholds["goods_auto_match_limit"]
         rows = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     e.entry_id,
@@ -122,7 +236,7 @@ class ForensicEngine:
                 FROM entries e
                 WHERE e.source = 'Accounts Payable'
                   AND e.memo LIKE '% inv %'
-                  AND e.total_debit < 25000
+                  AND e.total_debit < {limit}
                   AND e.approver != ''
                   AND e.doc_num NOT LIKE '%R'
                   AND e.doc_num NOT LIKE '%-1'
@@ -928,8 +1042,12 @@ class ForensicEngine:
     def _detect_expense_claim_anomalies(self) -> list[dict[str, Any]]:
         leads = []
         # 7a. Per-employee outlier spend, high frequency just under $60 or $500, or duplicate amounts
+        sec_lim = self._policy_thresholds["expense_second_approval"]
+        rec_lim = self._policy_thresholds["expense_receipt_limit"]
+        sec_low = round(sec_lim * 0.90, 2)
+        rec_low = round(rec_lim * 0.83, 2)
         rows = self.con.execute(
-            """
+            f"""
             WITH ec AS (
                 SELECT
                     entry_id,
@@ -950,12 +1068,12 @@ class ForensicEngine:
                     ROUND(SUM(amount), 2) AS total_amt,
                     ROUND(AVG(amount), 2) AS avg_amt,
                     ROUND(MAX(amount), 2) AS max_amt,
-                    SUM(CASE WHEN amount BETWEEN 50.00 AND 59.99 AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_60_cnt,
-                    SUM(CASE WHEN amount BETWEEN 450.00 AND 499.99 AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_500_cnt,
+                    SUM(CASE WHEN amount >= {rec_low} AND amount < {rec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_60_cnt,
+                    SUM(CASE WHEN amount >= {sec_low} AND amount < {sec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_500_cnt,
                     SUM(CASE WHEN preparer_id != '' AND preparer_id = approver_id THEN 1 ELSE 0 END) AS self_appr_cnt,
                     COUNT(CASE WHEN amount != FLOOR(amount) THEN 1 END) - COUNT(DISTINCT CASE WHEN amount != FLOOR(amount) THEN ROUND(amount, 2) END) AS dup_amt_cnt,
                     LIST(entry_id ORDER BY amount DESC) AS top_eids,
-                    LIST(entry_id ORDER BY CASE WHEN amount BETWEEN 450 AND 499.99 AND amount != FLOOR(amount) THEN 0 WHEN amount BETWEEN 50 AND 59.99 AND amount != FLOOR(amount) THEN 1 ELSE 2 END, amount DESC) AS thresh_eids
+                    LIST(entry_id ORDER BY CASE WHEN amount >= {sec_low} AND amount < {sec_lim} AND amount != FLOOR(amount) THEN 0 WHEN amount >= {rec_low} AND amount < {rec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 2 END, amount DESC) AS thresh_eids
                 FROM ec
                 GROUP BY emp_no
             ),
@@ -1669,6 +1787,184 @@ class ForensicEngine:
                     "recommended_pbc_ids": [asc_ids[0], desc_ids[0]],
                     "all_transaction_ids": (asc_ids[:10] + desc_ids[:10])[:20],
                     "free_records_refs": ["company/supplier-list.csv", "item_master/list.csv"],
+                }
+            )
+        return leads
+
+    # ------------------------------------------------------------------
+    # 18. MDL-Lite Account-Pair & Unseen Contra-Account Surprise (-log2 P)
+    # ------------------------------------------------------------------
+    def _detect_mdl_account_pair_surprise(self) -> list[dict[str, Any]]:
+        """Information-theoretic detector catching UNKNOWN fraud patterns with rare double-entry account pairs."""
+        rows = self.con.execute(
+            """
+            WITH ep AS (
+                SELECT entry_id, source, posting_date, preparer, preparer_id, approver,
+                       ROUND(total_debit, 2) AS amt, memo, accounts_summary
+                FROM entries
+                WHERE memo NOT ILIKE 'Opening balances%'
+                  AND memo NOT ILIKE 'Correction of keying error%'
+                  AND memo NOT ILIKE 'Repayment of overclaimed%'
+                  AND memo NOT ILIKE 'Reclass % per account review'
+                  AND memo NOT ILIKE 'Stock count adjustment%'
+                  AND memo NOT ILIKE 'Refund - % duplicate%'
+                  AND memo NOT ILIKE '%relocation allowance%'
+            ),
+            src_tot AS (SELECT source, COUNT(*) AS n_src FROM ep GROUP BY source),
+            pat_cnt AS (SELECT source, accounts_summary, COUNT(*) AS n_pat FROM ep GROUP BY 1, 2)
+            SELECT
+                e.source,
+                e.accounts_summary,
+                p.n_pat,
+                s.n_src,
+                ROUND(-LOG2(p.n_pat * 1.0 / s.n_src), 2) AS bits_surprise,
+                ROUND(SUM(e.amt), 2) AS tot_amt,
+                LIST(e.entry_id ORDER BY e.amt DESC) AS eids,
+                LIST(DISTINCT e.preparer) AS preps,
+                MIN(e.memo) AS sample_memo
+            FROM ep e
+            JOIN pat_cnt p ON e.source = p.source AND e.accounts_summary = p.accounts_summary
+            JOIN src_tot s ON e.source = s.source
+            WHERE p.n_pat <= 4
+              AND s.n_src >= 50
+              AND -LOG2(p.n_pat * 1.0 / s.n_src) >= 9.0
+              AND e.amt >= 1000
+            GROUP BY 1, 2, 3, 4, 5
+            ORDER BY bits_surprise DESC, tot_amt DESC
+            LIMIT 8
+            """
+        ).fetchall()
+
+        leads = []
+        for src, accts, n_pat, n_src, bits, tot_amt, eids, preps, memo in rows:
+            if "credit note" in (memo or "").lower() or "expense claim" in (memo or "").lower():
+                continue
+            pct = round((n_pat / max(n_src, 1)) * 100, 3)
+            leads.append(
+                {
+                    "lead_id": _lead_id("mdl_surprise", f"{src}:{accts}"),
+                    "category": "mdl_account_surprise",
+                    "title": f"Rare double-entry account pattern in {src} ({bits} bits surprise): {accts[:60]}",
+                    "severity": "high" if bits >= 11.0 or tot_amt >= 25000 else "medium",
+                    "score": min(92, int(74 + bits)),
+                    "materiality": float(tot_amt or 0),
+                    "description": (
+                        f"Account combination '{accts}' appeared in only {n_pat} out of {n_src:,} {src} entries "
+                        f"({pct}%, {bits} bits of information-theoretic surprise; total ${tot_amt:,.2f}). "
+                        f"Sample entry {eids[0]} ('{memo}'), preparer(s): {', '.join(preps)}. "
+                        f"Catches unknown contra-account schemes (improper capitalization, round-tripping, or disguised postings)."
+                    ),
+                    "involved_entities": {"source": src, "accounts": accts, "preparers": preps},
+                    "declared_disclosure": None,
+                    "recommended_pbc_ids": [eids[0]],
+                    "all_transaction_ids": eids[:20],
+                    "free_records_refs": ["policy/POL-DOA.html", "trial_balance/2025-12.csv"],
+                }
+            )
+        return leads
+
+    # ------------------------------------------------------------------
+    # 19. Covenant Headroom & Distance Motive Detector (0-cost financial statement fraud detector!)
+    # ------------------------------------------------------------------
+    def _detect_covenant_pressure_and_distance(self) -> list[dict[str, Any]]:
+        """Parse covenant certificates and test whether late-period capitalization/cutoff entries flipped compliance."""
+        cov_dir = self.store.records_dir / "covenant_certificate"
+        if not cov_dir.exists():
+            return []
+
+        leads = []
+        for f in sorted(cov_dir.glob("*")):
+            if not f.is_file():
+                continue
+            txt = extract_document_content(f, run_ai_semantic=False).get("text", "")
+            m_fac = re.search(r"Facility\s*(?:\||:|\n)\s*([A-Z0-9-]+)", txt)
+            m_cert = re.search(r"Certified by\s*(?:\||:|\n)\s*([^\n|]+?)\s*\((p-\d+)\)", txt)
+            fac = m_fac.group(1).strip() if m_fac else f.stem
+            cert_name = m_cert.group(1).strip() if m_cert else "Certifying Officer"
+            cert_pid = m_cert.group(2).strip() if m_cert else ""
+
+            # Parse rows like: Leverage | at most 3.5 | 2.57  or  Interest cover | at least 4.0 | 7.51
+            tight_covenants = []
+            for m in re.finditer(
+                r"(Leverage|Interest cover|Current ratio|Debt[^|\n]*)\s*\|\s*(at most|at least|max|min|<=|>=)\s*([\d.]+)\s*\|\s*([\d.]+)",
+                txt,
+                re.I,
+            ):
+                metric, direction, req_s, rep_s = m.group(1).strip(), m.group(2).lower(), m.group(3), m.group(4)
+                req, rep = float(req_s), float(rep_s)
+                if req <= 0:
+                    continue
+                is_max = direction in ("at most", "max", "<=")
+                headroom_pct = ((req - rep) / req * 100.0) if is_max else ((rep - req) / req * 100.0)
+                if headroom_pct <= 12.0:
+                    tight_covenants.append(
+                        {
+                            "metric": metric,
+                            "direction": direction,
+                            "required": req,
+                            "reported": rep,
+                            "headroom_pct": round(headroom_pct, 1),
+                        }
+                    )
+
+            if not tight_covenants:
+                continue
+
+            # Measure late-Q4 capitalization & late-Dec manual revenue that could have pushed EBITDA over the line
+            capex_row = self.con.execute(
+                """
+                SELECT COUNT(*), ROUND(COALESCE(SUM(debit), 0), 2), LIST(entry_id ORDER BY debit DESC)
+                FROM ledger
+                WHERE account_clean LIKE 'FIXED ASSET%'
+                  AND debit > 0
+                  AND posting_date >= DATE '2025-10-01'
+                  AND memo NOT ILIKE 'Opening balances%'
+                  AND (source = 'General' OR memo ILIKE '%reclass%' OR memo ILIKE '%repair%' OR memo ILIKE '%maint%' OR memo ILIKE '%capital%')
+                """
+            ).fetchone()
+            late_rev_row = self.con.execute(
+                """
+                SELECT COUNT(DISTINCT entry_id), ROUND(COALESCE(SUM(credit - debit), 0), 2),
+                       LIST(DISTINCT entry_id)
+                FROM ledger
+                WHERE source = 'Sales'
+                  AND account_clean LIKE '%REVENUE%'
+                  AND posting_date BETWEEN DATE '2025-12-20' AND DATE '2025-12-31'
+                  AND preparer != 'SYSTEM'
+                """
+            ).fetchone()
+
+            susp_cap_amt = float(capex_row[1] or 0) if capex_row else 0.0
+            susp_rev_amt = float(late_rev_row[1] or 0) if late_rev_row else 0.0
+            cand_eids = ((capex_row[2] or [])[:10] + (late_rev_row[2] or [])[:10])[:20]
+
+            tight_summary = "; ".join(
+                f"{c['metric']}: reported {c['reported']} vs {c['direction']} {c['required']} ({c['headroom_pct']}% headroom)"
+                for c in tight_covenants
+            )
+            leads.append(
+                {
+                    "lead_id": _lead_id("covenant_motive", f"{fac}:{f.stem}"),
+                    "category": "covenant_motive",
+                    "title": f"Razor-thin loan covenant compliance on {fac} ({tight_covenants[0]['headroom_pct']}% headroom)",
+                    "severity": "critical" if tight_covenants[0]["headroom_pct"] <= 5.0 else "high",
+                    "score": 94 if tight_covenants[0]["headroom_pct"] <= 5.0 else 86,
+                    "materiality": round(susp_cap_amt + susp_rev_amt, 2),
+                    "description": (
+                        f"Covenant certificate {f.name} (certified by {cert_name} {cert_pid}) passed with minimal headroom: {tight_summary}. "
+                        f"Q4 suspicious capitalization totals ${susp_cap_amt:,.2f} and late-December manual sales total ${susp_rev_amt:,.2f} — "
+                        f"removing these entries risks breaching the loan covenant (classic target-driven financial statement manipulation motive)."
+                    ),
+                    "involved_entities": {
+                        "person_id": cert_pid,
+                        "name": cert_name,
+                        "facility": fac,
+                        "tight_covenants": tight_covenants,
+                    },
+                    "declared_disclosure": self._disclosures_by_person.get(cert_pid),
+                    "recommended_pbc_ids": cand_eids[:2],
+                    "all_transaction_ids": cand_eids,
+                    "free_records_refs": [f"covenant_certificate/{f.name}", f"loan_agreement/{fac}.html"],
                 }
             )
         return leads

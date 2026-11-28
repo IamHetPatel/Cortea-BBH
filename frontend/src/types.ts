@@ -156,6 +156,22 @@ export interface PBCDocument {
   };
 }
 
+export interface PersonAttribution {
+  person_id: string;
+  employee_no: string;
+  name: string;
+  title: string;
+  department: string;
+  ledger_roles: string[];
+  classification: 'strong_suspect' | 'suspect' | 'investigate' | 'keyer_only' | 'referenced';
+  classification_label: string;
+  attribution_score: number;
+  independent_doc_types: number;
+  benefit: string[];
+  knowledge: string[];
+  opportunity: string[];
+}
+
 export interface EntryDetail {
   entry: LedgerEntry;
   lines: {
@@ -193,6 +209,7 @@ export interface EntryDetail {
   unavailable: { transaction_id: string; reason?: string; item?: string }[];
   smoking_guns: SmokingGun[];
   trap_warnings: { type: string; code: string; label: string; detail: string }[];
+  person_attributions?: PersonAttribution[];
 }
 
 export interface GraphNode {
