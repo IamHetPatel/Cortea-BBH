@@ -16,6 +16,15 @@ def make_db(persons: int = 350) -> sqlite3.Connection:
     return con
 
 
+def hold(con: sqlite3.Connection, document_id: str, entry_number: str = "") -> None:
+    """Mark a document as held, and as covering `entry_number` when one is given."""
+    con.execute("INSERT OR IGNORE INTO document (document_id, kind, filename) VALUES (?, 'test', ?)",
+                (document_id, document_id + ".html"))
+    if entry_number:
+        con.execute("INSERT OR IGNORE INTO entry_document (entry_number, document_id) VALUES (?, ?)",
+                    (entry_number, document_id))
+
+
 def sum_counted(result: ev.Replay) -> float:
     """Total counted evidence weight of a replay."""
     return sum(b.counted_db for b in result.breakdown)
@@ -29,6 +38,8 @@ class WorkedExampleTest(unittest.TestCase):
         self.addCleanup(self.con.close)
         self.h = ev.get_or_create_hypothesis(self.con, "p-00197", "self_approved_wire", "Lormont Planning")
         entry, voucher = "GJ-2025-0001475", "doc-voucher1"
+        for document_id in (voucher, "doc-hist1", "doc-payee1"):
+            hold(self.con, document_id, entry)
         add = lambda kind, group, **kw: ev.add_evidence(self.con, self.h, kind, group, **kw)
         add("self_approved_non_supplier_wire", "free:wires:Lormont Planning", source="free",
             note="10 self-approved wires to a payee not in the supplier list, ~106k")
@@ -174,11 +185,156 @@ class CapTest(unittest.TestCase):
         self.assertIn("claim ignored", result.breakdown[0].reason)
 
 
+class ReviewRegressionTest(unittest.TestCase):
+    """Triggering inputs of the correctness review, findings 1 to 6."""
+
+    def setUp(self) -> None:
+        self.con = make_db(350)
+        self.addCleanup(self.con.close)
+        self.h = ev.get_or_create_hypothesis(self.con, "p-00001", "act")
+
+    def add(self, kind: str, group: str, **kw) -> bool:
+        return ev.add_evidence(self.con, self.h, kind, group, **kw)
+
+    def reasons(self, result: ev.Replay) -> dict:
+        return {b.kind + ":" + b.slot: b.reason or "" for b in result.breakdown}
+
+    # 1. documents and entries that do not exist
+    def test_gate_rejects_documents_not_held(self) -> None:
+        for slot, kind in (("S1", "dup_check_override"), ("S2", "account_holder_match"), ("S3", "stores_log_empty")):
+            self.add(kind, slot, slot=slot, document_id="nonexistent-doc")
+        ev.add_innocence_checked(self.con, self.h)
+        self.add("citation", "c", slot="S5", source="free", entry_number="NOPE", document_id="nonexistent-doc")
+        result = ev.replay(self.con, self.h)
+        self.assertEqual([s for s in ev.SLOTS if result.slots[s].filled], ["S4"])
+        self.assertEqual(result.status, "open")
+        self.assertEqual(ev.sync_status(self.con, self.h), "open")
+        self.assertEqual(sum(1 for b in result.breakdown if b.reason and ev.SLOT_IGNORED in b.reason), 4)
+        self.assertIn("not held", self.reasons(result)["dup_check_override:S1"])
+        self.assertEqual(ev.rank(self.con)[0].status, "open")   # rank uses the same check
+
+    def test_s5_needs_doc_source_and_entry_document_pair(self) -> None:
+        hold(self.con, "doc-1", "E-1")
+        hold(self.con, "doc-2")
+        self.add("citation", "free", slot="S5", source="free", entry_number="E-1", document_id="doc-1")
+        self.add("citation", "other_entry", slot="S5", entry_number="E-2", document_id="doc-1")
+        self.add("citation", "unlinked_doc", slot="S5", entry_number="E-1", document_id="doc-2")
+        result = ev.replay(self.con, self.h)
+        self.assertFalse(result.slots["S5"].filled)
+        self.assertIn("not linked", result.breakdown[1].reason)
+        ev.add_citation(self.con, self.h, "E-1", "doc-1")
+        self.assertTrue(ev.replay(self.con, self.h).slots["S5"].filled)
+
+    def test_implicit_s5_also_needs_a_held_pair(self) -> None:
+        hold(self.con, "doc-1", "E-1")
+        self.addCleanup(ev.CONFIG.__setitem__, "s5_implicit", ev.CONFIG["s5_implicit"])
+        ev.CONFIG["s5_implicit"] = True
+        self.add("strong", "g1", entry_number="NOPE", document_id="nonexistent-doc")
+        self.assertFalse(ev.replay(self.con, self.h).slots["S5"].filled)
+        self.add("strong", "g2", entry_number="E-1", document_id="doc-1")
+        self.assertTrue(ev.replay(self.con, self.h).slots["S5"].filled)
+
+    # 2. kinds that can never fill a slot
+    def test_role_bound_kind_never_fills_s1(self) -> None:
+        hold(self.con, "d")
+        for kind in sorted(ev.ROLE_BOUND_KINDS):
+            self.add(kind, kind, slot="S1", document_id="d")
+        result = ev.replay(self.con, self.h)
+        self.assertFalse(result.slots["S1"].filled)
+        self.assertIn("never fills S1", result.breakdown[0].reason)
+
+    def test_innocence_checked_needs_slot_s4(self) -> None:
+        self.add("innocence_checked", "a", slot="S1")
+        self.add("innocence_checked", "b", slot="none")
+        result = ev.replay(self.con, self.h)
+        self.assertFalse(result.slots["S4"].filled)
+        self.assertFalse(result.slots["S1"].filled)
+        self.assertTrue(all(ev.SLOT_IGNORED in b.reason for b in result.breakdown))
+        self.add("innocence_checked", "c", slot="S4")
+        self.assertTrue(ev.replay(self.con, self.h).slots["S4"].filled)
+
+    # 3. mixed signs in one group
+    def test_group_keeps_one_winner_per_sign(self) -> None:
+        self.add("approval_override_self", "GJ-1")
+        self.add("delegation_exists", "GJ-1")
+        self.assertAlmostEqual(sum_counted(ev.replay(self.con, self.h)), 7 - 3)
+        self.add("exculpating_strong", "GJ-1")
+        result = ev.replay(self.con, self.h)
+        self.assertEqual([b.counted_db for b in result.breakdown], [7, 0, -8])
+        self.assertIn("same event as evidence 3", result.breakdown[1].reason)
+
+    # 4. group rule and repeat cap together
+    def test_capped_group_winner_lets_the_next_row_count(self) -> None:
+        self.add("dup_check_override", "x1")
+        self.add("dup_check_override", "x2")
+        self.add("dup_check_override", "ev3")
+        self.add("beneficiary_keyed_manually", "ev3")
+        result = ev.replay(self.con, self.h)
+        self.assertEqual([b.counted_db for b in result.breakdown], [7, 7, 0, 5])
+        self.assertAlmostEqual(sum_counted(result), 19)
+
+    def test_group_loser_does_not_use_up_the_repeat_cap(self) -> None:
+        self.add("weak", "g1")
+        self.add("strong", "g1")
+        self.add("weak", "g2")
+        self.add("weak", "g3")
+        self.assertAlmostEqual(sum_counted(ev.replay(self.con, self.h)), 7 + 3 + 3)
+
+    # 5. a single row is never clipped
+    def test_single_row_with_explicit_weight_is_not_clipped(self) -> None:
+        self.add("weak", "g1", weight_db=7)
+        result = ev.replay(self.con, self.h)
+        self.assertEqual(result.breakdown[0].counted_db, 7)
+        self.assertIsNone(result.breakdown[0].reason)
+        self.add("weak", "g2", weight_db=7)
+        self.add("weak", "g3", weight_db=7)
+        self.assertAlmostEqual(sum_counted(ev.replay(self.con, self.h)), 14)   # cap is 2 x the largest seen
+
+    # 6. veto rows carry no weight
+    def test_veto_row_carries_no_weight(self) -> None:
+        self.add("strong", "v", slot="veto")
+        self.add("strong", "v2", slot="veto", weight_db=9)
+        self.assertEqual([r[0] for r in self.con.execute("SELECT weight_db FROM evidence")], [0.0, 0.0])
+        self.con.execute("INSERT INTO evidence (hypothesis_id, kind, slot, weight_db, group_key, source)"
+                         " VALUES (?, 'strong', 'veto', 7, 'raw', 'doc')", (self.h,))   # written past add_evidence
+        result = ev.replay(self.con, self.h)
+        self.assertEqual(result.status, "vetoed")
+        self.assertAlmostEqual(sum_counted(result), 0)
+        self.assertIn("no weight", result.breakdown[2].reason)
+
+    def test_cli_summary_counts_ignored_slot_claims(self) -> None:
+        self.add("dup_check_override", "g", slot="S1", document_id="nonexistent-doc")
+        real = (db.db_path, db.connect)
+        self.addCleanup(lambda: setattr(db, "db_path", real[0]) or setattr(db, "connect", real[1]))
+
+        class _Exists:
+            def exists(self) -> bool:
+                return True
+
+        class _KeepOpen:   # main() closes its connection; the test database must survive that
+            def __init__(self, con: sqlite3.Connection) -> None:
+                self._con = con
+
+            def __getattr__(self, name: str):
+                return getattr(self._con, name)
+
+            def close(self) -> None:
+                pass
+
+        db.db_path = lambda dataset: _Exists()
+        db.connect = lambda dataset: _KeepOpen(self.con)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ev.main(["any_dataset"]), 0)
+        self.assertIn("WARNING: 1 slot claims ignored", out.getvalue())
+
+
 class GateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.con = make_db(350)
         self.addCleanup(self.con.close)
         self.h = ev.get_or_create_hypothesis(self.con, "p-00001", "act", "Party")
+        hold(self.con, "doc-1", "E-1")
         for slot, kind in (("S1", "dup_check_override"), ("S2", "account_holder_match"), ("S3", "stores_log_empty")):
             ev.add_evidence(self.con, self.h, kind, slot, slot=slot, entry_number="E-1", document_id="doc-1")
 

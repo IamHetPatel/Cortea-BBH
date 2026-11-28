@@ -2,6 +2,19 @@
 
 Implements docs/33_engine_confidence.md sections 3 to 6. Scores and slots are never
 stored: `replay` recomputes them from the append-only `evidence` table.
+
+What one evidence row is (detectors must follow this, the caps depend on it):
+- A free-data PATTERN (for example ten wires to one payee) is ONE evidence row whose
+  group_key names the pattern (for example "free:wires:<payee>"), never one row per entry.
+  Written this way it counts its weight once, as in docs/33 section 7. If a detector does
+  write one row per entry, the repeat cap still limits the kind to repeat_cap_factor x its
+  single weight, which is twice the section 7 figure.
+- A per-entry document fact (one field of one held document) is its own row. Facts that
+  are the same event seen twice share a group_key and count once per sign: the largest
+  incriminating and the most exculpating fact of a group both count.
+- A slot claim (S1..S3, S5) only holds when its document is in the `document` table; S5
+  also needs source='doc' and its (entry_number, document_id) pair in `entry_document`.
+  An ignored claim is kept as a row, shown with its reason, and counted in the CLI summary.
 Standard library only, no network. Run: python3 -m engine.evidence <dataset> [--explain ID]
 """
 from __future__ import annotations
@@ -12,7 +25,7 @@ import pathlib
 import sqlite3
 import sys
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence
+from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from engine import db
 
@@ -25,8 +38,8 @@ CONFIG: Dict[str, object] = {
     "culprits_by_dataset": {"practice": 6, "final": 20},  # expected culprit count per dataset folder
     "repeat_cap_factor": 2.0,     # one kind across many groups counts at most this x its single weight
     "role_bound_cap_db": 3.0,     # total positive free-data evidence of role-bound kinds per hypothesis
-    "slots_need_document": True,  # S1..S3 need source='doc' and a document_id (a cited document field)
-    "s5_implicit": False,         # True: any doc row with document_id + entry_number also fills S5
+    "slots_need_document": True,  # S1..S3 need source='doc' and a document_id held in the document table
+    "s5_implicit": False,         # True: any doc row whose (entry, document) pair is held also fills S5
 }
 
 # Fixed weight per evidence kind, in decibans. Weak +3, medium +5, strong +7, exculpating -3..-8.
@@ -138,7 +151,7 @@ def add_evidence(con: sqlite3.Connection, hypothesis_id: int, kind: str, group_k
         raise ValueError(f"invalid source {source!r}")
     if not group_key:
         raise ValueError("group_key is required")
-    weight = _resolve_weight(kind, weight_db)
+    weight = 0.0 if slot == "veto" else _resolve_weight(kind, weight_db)   # a veto blocks, it never adds
     cur = con.execute(
         "INSERT OR IGNORE INTO evidence (hypothesis_id, kind, slot, weight_db, group_key, entry_number,"
         " document_id, field_label, field_value, source, note) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -226,26 +239,10 @@ _EVIDENCE_COLS = ("id, hypothesis_id, kind, slot, weight_db, group_key, entry_nu
                   " field_label, field_value, source, note")
 
 
-def _apply_group_rule(rows: Sequence[tuple], counted: Dict[int, float], reason: Dict[int, str]) -> None:
-    """Rule 1: rows sharing a group_key are one event; only the largest abs weight counts."""
-    winner: Dict[str, tuple] = {}
-    for r in rows:
-        best = winner.get(r[5])
-        if best is None or abs(r[4]) > abs(best[4]):
-            winner[r[5]] = r
-    for r in rows:
-        best = winner[r[5]]
-        if best[0] != r[0]:
-            counted[r[0]] = 0.0
-            if r[4]:
-                reason[r[0]] = f"same event as evidence {best[0]} (group {r[5]})"
-
-
 def _single_weight(kind: str, rows: Iterable[tuple]) -> float:
-    """Abs single weight of a kind: the configured one, else the largest seen."""
-    if WEIGHTS.get(kind):
-        return abs(float(WEIGHTS[kind]))
-    return max((abs(r[4]) for r in rows), default=0.0)
+    """Abs single weight of a kind: the larger of the configured one and the largest seen."""
+    configured = abs(float(WEIGHTS.get(kind) or 0.0))
+    return max(configured, max((abs(r[4]) for r in rows), default=0.0))
 
 
 def _take(amount: float, room: float) -> float:
@@ -253,25 +250,34 @@ def _take(amount: float, room: float) -> float:
     return max(0.0, min(amount, room))
 
 
-def _apply_repeat_cap(rows: Sequence[tuple], counted: Dict[int, float], reason: Dict[int, str]) -> None:
-    """Rule 2: one kind across many groups counts at most repeat_cap_factor x its single weight."""
+def _apply_group_and_repeat_cap(rows: Sequence[tuple], counted: Dict[int, float], reason: Dict[int, str]) -> None:
+    """Rules 1 and 2 together, so a row capped to 0 cannot also silence its group.
+
+    Rule 1: rows sharing a group_key are one event; one row counts per (group_key, sign).
+    Rule 2: one kind across many groups counts at most repeat_cap_factor x its single weight.
+    Groups are taken in order of their first row; in each, the row that still counts most wins.
+    """
     factor = float(CONFIG["repeat_cap_factor"])  # type: ignore[arg-type]
     by_kind: Dict[str, List[tuple]] = {}
+    events: Dict[Tuple[str, int], List[tuple]] = {}
     for r in rows:
         by_kind.setdefault(r[2], []).append(r)
-    for kind, kind_rows in by_kind.items():
-        cap = factor * _single_weight(kind, kind_rows)
-        used = {1: 0.0, -1: 0.0}
-        for r in kind_rows:
-            value = counted[r[0]]
-            if not value:
+        if counted[r[0]]:
+            events.setdefault((r[5], 1 if counted[r[0]] > 0 else -1), []).append(r)
+    cap = {kind: factor * _single_weight(kind, kind_rows) for kind, kind_rows in by_kind.items()}
+    used: Dict[Tuple[str, int], float] = {}
+    for (group, sign), members in events.items():
+        kept = {r[0]: _take(abs(counted[r[0]]), cap[r[2]] - used.get((r[2], sign), 0.0)) for r in members}
+        best = max(members, key=lambda r: (kept[r[0]], abs(counted[r[0]]), -r[0]))
+        for r in members:
+            if r[0] == best[0]:
                 continue
-            sign = 1 if value > 0 else -1
-            kept = _take(abs(value), cap - used[sign])
-            used[sign] += kept
-            if kept < abs(value):
-                counted[r[0]] = sign * kept
-                reason[r[0]] = f"repeat cap: {kind} counts at most {sign * cap:+g} dB in total"
+            counted[r[0]] = 0.0
+            reason[r[0]] = f"same event as evidence {best[0]} (group {group})"
+        used[(best[2], sign)] = used.get((best[2], sign), 0.0) + kept[best[0]]
+        if kept[best[0]] < abs(counted[best[0]]):
+            counted[best[0]] = sign * kept[best[0]]
+            reason[best[0]] = f"repeat cap: {best[2]} counts at most {sign * cap[best[2]]:+g} dB in total"
 
 
 def _apply_role_bound_cap(rows: Sequence[tuple], counted: Dict[int, float], reason: Dict[int, str]) -> None:
@@ -289,38 +295,66 @@ def _apply_role_bound_cap(rows: Sequence[tuple], counted: Dict[int, float], reas
             reason[r[0]] = f"role-bound cap: free evidence from the person's routine role is capped at +{cap:g} dB"
 
 
-def _slot_claim(r: tuple) -> Optional[str]:
-    """Slot this row validly fills, or None; S4 and S5 have their own strict rules."""
-    slot, has_doc = r[3], bool(r[7])
-    if r[2] == INNOCENCE_KIND:
-        return "S4"
-    if slot in ("S1", "S2", "S3"):
-        if CONFIG["slots_need_document"] and (r[10] != "doc" or not has_doc):
-            return None
-        return slot
-    if slot == "S5" and has_doc and r[6]:
-        return "S5"
+Held = Tuple[FrozenSet[str], FrozenSet[Tuple[str, str]]]   # (document ids held, (entry_number, document_id) links)
+SLOT_IGNORED = "claim ignored"   # marker in a breakdown reason; the CLI counts it
+
+
+def _held(con: sqlite3.Connection) -> Held:
+    """Documents we hold and the entries they cover, from `document` and `entry_document`."""
+    docs = frozenset(r[0] for r in con.execute("SELECT document_id FROM document"))
+    pairs = frozenset((r[0], r[1]) for r in con.execute("SELECT entry_number, document_id FROM entry_document"))
+    return docs, pairs
+
+
+def _s5_covered(r: tuple, held: Held) -> Optional[str]:
+    """None when the row cites an entry covered by a held document, else why not."""
+    if r[10] != "doc" or not r[7] or not r[6]:
+        return "needs source='doc', a document_id and an entry_number"
+    if r[7] not in held[0]:
+        return f"document {r[7]} is not held (no row in document)"
+    if (r[6], r[7]) not in held[1]:
+        return f"entry {r[6]} is not linked to document {r[7]} in entry_document"
     return None
 
 
-def _implicit_s5(r: tuple) -> bool:
-    """Optional rule: a doc row citing both a document and an entry also fills S5."""
-    return bool(CONFIG["s5_implicit"]) and r[10] == "doc" and bool(r[7]) and bool(r[6]) and r[3] != "veto"
+def _slot_claim(r: tuple, held: Held) -> Tuple[Optional[str], Optional[str]]:
+    """(slot this row validly fills or None, why a claim was ignored or None)."""
+    kind, slot = r[2], r[3]
+    if kind == INNOCENCE_KIND and slot != "S4":
+        return None, f"kind {INNOCENCE_KIND} fills S4 only when its slot is 'S4'"
+    if slot not in SLOTS:
+        return None, None
+    if slot == "S4":
+        return ("S4", None) if kind == INNOCENCE_KIND else (None, f"only kind {INNOCENCE_KIND} fills S4")
+    if slot == "S5":
+        why = _s5_covered(r, held)
+        return (None, why) if why else ("S5", None)
+    if slot == "S1" and kind in ROLE_BOUND_KINDS:
+        return None, "a role-bound kind (ledger preparer or approver) never fills S1"
+    if CONFIG["slots_need_document"]:
+        if r[10] != "doc" or not r[7]:
+            return None, "needs source='doc' and a document_id"
+        if r[7] not in held[0]:
+            return None, f"document {r[7]} is not held (no row in document)"
+    return slot, None
 
 
-def _fill_slots(rows: Sequence[tuple], reason: Dict[int, str]) -> Dict[str, SlotState]:
+def _implicit_s5(r: tuple, held: Held) -> bool:
+    """Optional rule: a doc row citing an entry covered by a held document also fills S5."""
+    return bool(CONFIG["s5_implicit"]) and r[3] != "veto" and _s5_covered(r, held) is None
+
+
+def _fill_slots(rows: Sequence[tuple], reason: Dict[int, str], held: Held) -> Dict[str, SlotState]:
     """Fill S1..S5 from valid slot claims; repetition and weight play no part."""
     slots = {s: SlotState() for s in SLOTS}
     for r in rows:
-        claim = _slot_claim(r)
+        claim, why = _slot_claim(r, held)
         if claim:
             slots[claim].evidence_ids.append(r[0])
-        elif r[3] in SLOTS:
-            reason.setdefault(r[0], f"slot {r[3]} claim ignored: " + (
-                f"only kind {INNOCENCE_KIND} fills S4" if r[3] == "S4"
-                else "needs document_id and entry_number" if r[3] == "S5"
-                else "needs source='doc' and a document_id"))
-        if _implicit_s5(r) and r[0] not in slots["S5"].evidence_ids:
+        elif why:
+            text = f"slot {r[3]} {SLOT_IGNORED}: {why}"
+            reason[r[0]] = f"{reason[r[0]]}; {text}" if r[0] in reason else text
+        if _implicit_s5(r, held) and r[0] not in slots["S5"].evidence_ids:
             slots["S5"].evidence_ids.append(r[0])
     for state in slots.values():
         state.filled = bool(state.evidence_ids)
@@ -334,14 +368,17 @@ def _status(slots: Dict[str, SlotState], vetoes: Sequence[int]) -> str:
     return "accusable" if all(slots[s].filled for s in SLOTS) else "open"
 
 
-def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float) -> Replay:
+def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float, held: Held) -> Replay:
     """Pure replay of one hypothesis from its evidence rows (ordered by id)."""
     counted = {r[0]: float(r[4]) for r in rows}
     reason: Dict[int, str] = {}
-    _apply_group_rule(rows, counted, reason)
-    _apply_repeat_cap(rows, counted, reason)
+    for r in rows:   # a veto blocks, it never adds: also for rows not written through add_evidence
+        if r[3] == "veto" and counted[r[0]]:
+            counted[r[0]] = 0.0
+            reason[r[0]] = "a veto row carries no weight"
+    _apply_group_and_repeat_cap(rows, counted, reason)
     _apply_role_bound_cap(rows, counted, reason)
-    slots = _fill_slots(rows, reason)
+    slots = _fill_slots(rows, reason, held)
     vetoes = [r[0] for r in rows if r[3] == "veto"]
     if vetoes:   # an applicable veto means innocence was tested and the test failed
         slots["S4"] = SlotState(False, [])
@@ -362,7 +399,7 @@ def replay(con: sqlite3.Connection, hypothesis_id: int, culprits: Optional[int] 
         raise KeyError(f"no hypothesis {hypothesis_id}")
     rows = [tuple(r) for r in con.execute(
         f"SELECT {_EVIDENCE_COLS} FROM evidence WHERE hypothesis_id = ? ORDER BY id", (hypothesis_id,))]
-    return _replay_rows(tuple(hyp), rows, prior_db(con, culprits))
+    return _replay_rows(tuple(hyp), rows, prior_db(con, culprits), _held(con))
 
 
 def rank(con: sqlite3.Connection, culprits: Optional[int] = None) -> List[Replay]:
@@ -374,7 +411,8 @@ def rank(con: sqlite3.Connection, culprits: Optional[int] = None) -> List[Replay
     by_hyp: Dict[int, List[tuple]] = {}
     for r in con.execute(f"SELECT {_EVIDENCE_COLS} FROM evidence ORDER BY id"):
         by_hyp.setdefault(r[1], []).append(tuple(r))
-    results = [_replay_rows(h, by_hyp.get(h[0], []), prior) for h in hyps]
+    held = _held(con)
+    results = [_replay_rows(h, by_hyp.get(h[0], []), prior, held) for h in hyps]
     results.sort(key=lambda x: (-x.score_db, x.hypothesis_id))
     return results
 
@@ -472,6 +510,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         counts = {s: sum(1 for r in results if r.status == s) for s in ("accusable", "open", "vetoed")}
         print(f"dataset {args.dataset}: prior {results[0].prior_db:+.1f} dB, {len(results)} hypotheses, "
               f"{counts['accusable']} accusable, {counts['open']} open, {counts['vetoed']} vetoed")
+        ignored = sum(1 for r in results for b in r.breakdown if b.reason and SLOT_IGNORED in b.reason)
+        if ignored:
+            print(f"WARNING: {ignored} slot claims ignored (document not held, entry not linked, or wrong kind"
+                  f" for the slot): see --explain ID")
         print(format_ranked(con, results, args.limit))
         return 0
     except (KeyError, ValueError) as exc:
