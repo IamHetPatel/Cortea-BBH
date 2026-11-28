@@ -27,6 +27,12 @@ export function HypothesisSidebar({
     enabled: tab === "graph",
   });
 
+  const { data: kgData } = useQuery({
+    queryKey: ["hypothesis-kg", hypothesisId],
+    queryFn: () => engineApi.getKg(hypothesisId),
+    enabled: tab === "graph",
+  });
+
   if (isLoading) {
     return (
       <aside className="border-t border-rule bg-paper-2 p-6 space-y-4 lg:border-l lg:border-t-0">
@@ -247,6 +253,18 @@ export function HypothesisSidebar({
             </>
           ) : (
             <div className="space-y-3">
+              {kgData?.collisions && kgData.collisions.length > 0 && (
+                <div className="rounded-[var(--radius-chip)] border border-bad/40 bg-bad-soft p-3 space-y-1.5 text-[var(--text-xs)]">
+                  <p className="font-medium text-bad">
+                    Knowledge graph collision ({kgData.collisions.length})
+                  </p>
+                  {kgData.collisions.map((c, idx) => (
+                    <p key={idx} className="text-ink leading-relaxed">
+                      {c.summary}
+                    </p>
+                  ))}
+                </div>
+              )}
               {!graph || graph.nodes.length === 0 ? (
                 <p className="text-[var(--text-xs)] text-muted">
                   No graph nodes available for this hypothesis yet.

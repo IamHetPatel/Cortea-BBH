@@ -94,9 +94,10 @@ def execute_pbc(dataset: str, con: sqlite3.Connection, tx_ids: List[str], live: 
                 docs_out.extend(resp.get("documents", []))
             con.commit()
             try:
-                from engine import detect_docs, docparse
+                from engine import detect_docs, docparse, kg
                 docparse.load(con, cortea_client.cache_dir(dataset))
                 detect_docs.run(con)
+                kg.build(con)
                 con.commit()
             except Exception:
                 pass

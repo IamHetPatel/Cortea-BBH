@@ -699,6 +699,8 @@ ROUTES: Tuple[Tuple[str, "re.Pattern[str]", Callable[..., Any], bool], ...] = tu
         ("GET", f"/documents/{_SEG}/raw", document_raw, False),
         ("GET", "/plan", plan, False),
         ("GET", "/graph", graph, False),
+        ("GET", "/kg", lambda s, con, q: _optional("engine.kg", "api_graph")(s, con, q), False),
+        ("GET", "/kg/collisions", lambda s, con, q: _optional("engine.kg", "api_collisions")(s, con, q), False),
         ("GET", "/accuse", accusations_list, False),
         ("POST", f"/hypotheses/{_SEG}/reasoning", reasoning, True),   # the writer may cache its text
         ("POST", "/pbc", pbc_request, True),

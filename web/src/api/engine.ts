@@ -259,6 +259,35 @@ export const GraphResponseSchema = z.object({
   ),
 });
 
+export const KgCollisionSchema = z.object({
+  kind: z.string(),
+  strength: z.string(),
+  score: z.number(),
+  summary: z.string(),
+  entries: z.array(z.string()),
+  documents: z.array(z.string()),
+});
+
+export const KgSubgraphSchema = z.object({
+  nodes: z.array(
+    z.object({
+      id: z.string(),
+      type: z.string(),
+      label: z.string(),
+    }),
+  ),
+  edges: z.array(
+    z.object({
+      src: z.string(),
+      dst: z.string(),
+      type: z.string(),
+      source: z.string(),
+      collision: z.boolean().optional(),
+    }),
+  ),
+  collisions: z.array(KgCollisionSchema).optional(),
+});
+
 export const ReasoningResponseSchema = z.object({
   hypothesis_id: z.number(),
   draft: z.boolean(),
@@ -300,6 +329,8 @@ export const engineApi = {
   getHypothesis: (id: number) => fetchJson(`/hypotheses/${id}`, HypothesisDetailSchema),
   getGraph: (hypothesisId: number) =>
     fetchJson(`/graph?hypothesis=${hypothesisId}`, GraphResponseSchema),
+  getKg: (hypothesisId: number) =>
+    fetchJson(`/kg?hypothesis=${hypothesisId}&hops=2`, KgSubgraphSchema),
   getEntries: (params: {
     page?: number;
     limit?: number;
