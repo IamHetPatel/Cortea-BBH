@@ -5,9 +5,7 @@ import { AppShell } from "@/components/AppShell";
 import { CommandCenterPage } from "@/routes/CommandCenterPage";
 import { DesignSystemPage } from "@/routes/DesignSystemPage";
 import { EvidenceLedgerPage } from "@/routes/EvidenceLedgerPage";
-import { PeoplePage } from "@/routes/PeoplePage";
 import { PersonDossierPage } from "@/routes/PersonDossierPage";
-import { RelationshipGraphPage } from "@/routes/RelationshipGraphPage";
 import { RequestPlannerPage } from "@/routes/RequestPlannerPage";
 import { ScoreboardPage } from "@/routes/ScoreboardPage";
 import { useWorkspaceStore } from "@/store/workspaceStore";
@@ -33,12 +31,11 @@ function WorkspaceRouter() {
     <AppShell usage={data?.usage} standingAccusations={standingAccusations}>
       <Routes>
         <Route path="/" element={<CommandCenterPage />} />
-        <Route path="/people" element={<PeoplePage />} />
         <Route path="/people/:personId" element={<PersonDossierPage />} />
         <Route path="/evidence" element={<EvidenceLedgerPage />} />
         <Route path="/requests" element={<RequestPlannerPage />} />
+        <Route path="/accusations" element={<ScoreboardPage />} />
         <Route path="/scoreboard" element={<ScoreboardPage />} />
-        <Route path="/graph" element={<RelationshipGraphPage />} />
         {import.meta.env.DEV && <Route path="/design" element={<DesignSystemPage />} />}
       </Routes>
     </AppShell>

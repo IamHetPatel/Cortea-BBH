@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Command,
   FileSearch,
-  GitFork,
   Keyboard,
   LayoutDashboard,
   ListChecks,
@@ -16,20 +15,19 @@ import {
   Sun,
   Trophy,
   User,
-  Users,
   X,
 } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const ROUTES = [
-  { label: "Command Center", path: "/", shortcut: "g c", icon: LayoutDashboard },
-  { label: "People and Case Dossiers", path: "/people", shortcut: "g p", icon: Users },
-  { label: "Evidence Viewer and Ledger Explorer", path: "/evidence", shortcut: "g e", icon: FileSearch },
-  { label: "Request Planner", path: "/requests", shortcut: "g r", icon: ListChecks },
-  { label: "Scoreboard and Replay", path: "/scoreboard", shortcut: "g s", icon: Trophy },
-  { label: "Relationship Graph", path: "/graph", shortcut: "g g", icon: GitFork },
-  { label: "Design System", path: "/design", shortcut: "g d", icon: Palette },
+  { label: "Case Home", path: "/", shortcut: "g c", icon: LayoutDashboard },
+  { label: "Evidence Ledger", path: "/evidence", shortcut: "g e", icon: FileSearch },
+  { label: "Verify / Document Requests", path: "/requests", shortcut: "g r", icon: ListChecks },
+  { label: "Accusations & Scoreboard", path: "/accusations", shortcut: "g a", icon: Trophy },
+  ...(import.meta.env.DEV
+    ? [{ label: "Design System (dev)", path: "/design", shortcut: "g d", icon: Palette }]
+    : []),
 ];
 
 export function CommandPalette() {
@@ -106,12 +104,10 @@ export function CommandPalette() {
         gPrefix = false;
         const k = e.key.toLowerCase();
         if (k === "c") navigate("/");
-        else if (k === "p") navigate("/people");
         else if (k === "e") navigate("/evidence");
         else if (k === "r") navigate("/requests");
-        else if (k === "s") navigate("/scoreboard");
-        else if (k === "g") navigate("/graph");
-        else if (k === "d") navigate("/design");
+        else if (k === "a" || k === "s") navigate("/accusations");
+        else if (k === "d" && import.meta.env.DEV) navigate("/design");
       }
     }
 

@@ -1,6 +1,16 @@
 import fixtureCommandCenter from "@fixtures/command-center.json";
 import fixtureDossiers from "@fixtures/dossiers.json";
 import fixtureEvidenceDocs from "@fixtures/evidence-doc.json";
+import {
+  EngineHypothesisDetailSchema,
+  EnginePbcResponseSchema,
+  EngineSummarySchema,
+  mapAccusationResponse,
+  mapCommandCenter,
+  mapEntriesPage,
+  mapPeopleDirectory,
+  mapPersonDossier,
+} from "./mappers";
 import type {
   Accusation,
   ActivityEvent,
@@ -492,40 +502,76 @@ class LiveEngineAdapter implements AuditClueAdapter {
 
   constructor(mode: "practice-live" | "final-live") {
     this.mode = mode;
-    this.baseUrl = import.meta.env.VITE_ENGINE_BASE_URL ?? "/engine";
+    this.baseUrl = import.meta.env.VITE_ENGINE_API_URL ?? "/api";
+  }
+
+  private async getJson(path: string): Promise<unknown> {
+    const res = await fetch(`${this.baseUrl}${path}`);
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) detail = err.error;
+      } catch {
+        // keep HTTP status
+      }
+      throw new Error(
+        `Engine API error on ${path}: ${detail}. Ensure \`python3 -m engine.api practice --port 8800\` is running or switch to Fixture mode.`,
+      );
+    }
+    return res.json();
   }
 
   async getCommandCenter(dataset: DatasetId): Promise<CommandCenterSnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/command-center`);
-    if (!res.ok) {
-      throw new Error(
-        `Engine endpoint unavailable at ${this.baseUrl}/${dataset}/command-center (HTTP ${res.status}). Start the Python engine or switch to Fixture mode.`,
-      );
+    const [rawSummary, rawVolume, rawHyps] = await Promise.all([
+      this.getJson("/summary"),
+      this.getJson("/monthly-volume"),
+      this.getJson("/hypotheses?limit=50"),
+    ]);
+    let rawPlan: unknown = undefined;
+    try {
+      rawPlan = await this.getJson("/plan?n=5");
+    } catch {
+      rawPlan = undefined;
     }
-    return (await res.json()) as CommandCenterSnapshot;
+    return mapCommandCenter(dataset, rawSummary, rawVolume, rawHyps, rawPlan);
   }
 
-  async getPeopleDirectory(dataset: DatasetId): Promise<PeopleDirectorySnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/people`);
-    if (!res.ok) {
-      throw new Error(
-        `People endpoint unavailable at ${this.baseUrl}/${dataset}/people (HTTP ${res.status}).`,
-      );
-    }
-    return (await res.json()) as PeopleDirectorySnapshot;
+  async getPeopleDirectory(_dataset: DatasetId): Promise<PeopleDirectorySnapshot> {
+    const rawPersons = await this.getJson("/persons?limit=500");
+    return mapPeopleDirectory(rawPersons);
   }
 
   async getPersonDossier(
-    dataset: DatasetId,
+    _dataset: DatasetId,
     personId: string,
   ): Promise<PersonDossierSnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/people/${encodeURIComponent(personId)}`);
-    if (!res.ok) {
-      throw new Error(
-        `Dossier endpoint unavailable for ${personId} (HTTP ${res.status}).`,
-      );
+    const rawPerson = await this.getJson(`/persons/${encodeURIComponent(personId)}`);
+    const hyps = (rawPerson as { hypotheses?: { id: number }[] }).hypotheses ?? [];
+    let rawHypDetail: unknown | null = null;
+    const rawDocs: unknown[] = [];
+
+    if (hyps.length > 0) {
+      rawHypDetail = await this.getJson(`/hypotheses/${hyps[0].id}`);
+      const parsedHyp = EngineHypothesisDetailSchema.safeParse(rawHypDetail);
+      if (parsedHyp.success) {
+        const docIds = Array.from(
+          new Set(
+            parsedHyp.data.evidence
+              .map((e) => e.document_id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        ).slice(0, 8);
+        for (const docId of docIds) {
+          try {
+            rawDocs.push(await this.getJson(`/documents/${encodeURIComponent(docId)}`));
+          } catch {
+            // skip missing doc file gracefully
+          }
+        }
+      }
     }
-    return (await res.json()) as PersonDossierSnapshot;
+    return mapPersonDossier(rawPerson, rawHypDetail, rawDocs);
   }
 
   async queryLedgerEntries(
@@ -533,16 +579,12 @@ class LiveEngineAdapter implements AuditClueAdapter {
     params?: LedgerQueryParams,
   ): Promise<LedgerQueryResult> {
     const qs = new URLSearchParams();
+    qs.set("limit", "150");
     if (params?.filter && params.filter !== "all") qs.set("filter", params.filter);
     if (params?.source && params.source !== "all") qs.set("source", params.source);
     if (params?.query) qs.set("q", params.query);
-    const res = await fetch(`${this.baseUrl}/${dataset}/ledger?${qs.toString()}`);
-    if (!res.ok) {
-      throw new Error(
-        `Ledger endpoint unavailable at ${this.baseUrl}/${dataset}/ledger (HTTP ${res.status}).`,
-      );
-    }
-    return (await res.json()) as LedgerQueryResult;
+    const rawPage = await this.getJson(`/entries?${qs.toString()}`);
+    return mapEntriesPage(dataset, rawPage);
   }
 
   getSampleFixtureDocuments(): Doc[] {
@@ -556,21 +598,26 @@ class LiveEngineAdapter implements AuditClueAdapter {
     return SAMPLE_FIXTURE_QUEUE;
   }
 
-  async getUsage(dataset: DatasetId): Promise<Usage> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/usage`);
-    if (!res.ok) {
-      throw new Error(`Usage endpoint unavailable (HTTP ${res.status}).`);
-    }
-    return (await res.json()) as Usage;
+  async getUsage(_dataset: DatasetId): Promise<Usage> {
+    const raw = await this.getJson("/summary");
+    const s = EngineSummarySchema.parse(raw);
+    return {
+      meteredUnits: s.units_spent,
+      requestsThisMinute: 0,
+      maxRequestsPerMinute: 60,
+      inFlight: 0,
+      maxInFlight: 4,
+      naiveBaselineUnits: s.entries,
+    };
   }
 
   async requestPbcBatch(
-    dataset: DatasetId,
+    _dataset: DatasetId,
     entryNumbers: string[],
     idempotencyKey: string,
   ) {
     const capped = entryNumbers.slice(0, 3);
-    const res = await fetch(`${this.baseUrl}/${dataset}/pbc`, {
+    const res = await fetch(`${this.baseUrl}/pbc`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -579,18 +626,26 @@ class LiveEngineAdapter implements AuditClueAdapter {
       body: JSON.stringify({ transaction_ids: capped }),
     });
     if (!res.ok) {
-      throw new Error(`PBC request rejected (HTTP ${res.status}).`);
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) detail = err.error;
+      } catch {
+        // keep status
+      }
+      throw new Error(`PBC request rejected: ${detail}`);
     }
-    const data = (await res.json()) as {
-      requested: string[];
-      skippedCached: string[];
-      unitsSpent: number;
+    const parsed = EnginePbcResponseSchema.parse(await res.json());
+    return {
+      requested: parsed.requested,
+      skippedCached: parsed.skipped_cached,
+      unitsSpent: parsed.units_spent,
+      dryRun: false,
     };
-    return { ...data, dryRun: false };
   }
 
   async submitAccusation(
-    dataset: DatasetId,
+    _dataset: DatasetId,
     payload: {
       name: string;
       employeeId: string;
@@ -600,7 +655,7 @@ class LiveEngineAdapter implements AuditClueAdapter {
       reasoning: string;
     },
   ) {
-    const res = await fetch(`${this.baseUrl}/${dataset}/accuse`, {
+    const res = await fetch(`${this.baseUrl}/accuse`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -612,19 +667,33 @@ class LiveEngineAdapter implements AuditClueAdapter {
       }),
     });
     if (!res.ok) {
-      throw new Error(`Accusation rejected (HTTP ${res.status}).`);
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) detail = err.error;
+      } catch {
+        // keep status
+      }
+      throw new Error(`Accusation rejected: ${detail}`);
     }
-    const accusation = (await res.json()) as Accusation;
+    const accusation = mapAccusationResponse(payload, await res.json());
     return { accusation, dryRun: false };
   }
 
-  async withdrawAccusation(dataset: DatasetId, accusationId: string) {
+  async withdrawAccusation(_dataset: DatasetId, accusationId: string) {
     const res = await fetch(
-      `${this.baseUrl}/${dataset}/accuse/${encodeURIComponent(accusationId)}`,
+      `${this.baseUrl}/accuse/${encodeURIComponent(accusationId)}`,
       { method: "DELETE" },
     );
     if (!res.ok) {
-      throw new Error(`Withdraw rejected (HTTP ${res.status}).`);
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err.error) detail = err.error;
+      } catch {
+        // keep status
+      }
+      throw new Error(`Withdraw rejected: ${detail}`);
     }
     return { withdrawn: true, dryRun: false };
   }

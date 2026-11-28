@@ -298,7 +298,7 @@ export function CommandCenterPage() {
                     <Link
                       to={
                         fact.ledgerFilter === "top-preparers"
-                          ? "/people?sort=entriesPrepared&dir=desc"
+                          ? "/evidence"
                           : `/evidence?filter=${encodeURIComponent(fact.ledgerFilter)}`
                       }
                       className="inline-flex min-h-[2rem] items-center gap-1 text-[var(--text-xs)] font-medium text-ink-2 hover:text-ink"
@@ -314,10 +314,10 @@ export function CommandCenterPage() {
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[var(--text-xs)] text-muted">
               <span>All figures computed from practice_ledger.csv.gz and staff-directory.csv</span>
               <Link
-                to="/people"
+                to="/evidence"
                 className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
               >
-                <span>Browse all 351 staff</span>
+                <span>Open Evidence ledger</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </div>
@@ -480,10 +480,10 @@ export function CommandCenterPage() {
             <div className="flex items-center justify-between pt-2 text-[var(--text-xs)] text-muted">
               <span>Showing top 8 leads</span>
               <Link
-                to="/people"
+                to="/evidence"
                 className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
               >
-                <span>Browse all 351 staff</span>
+                <span>Open Evidence ledger</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </Link>
             </div>

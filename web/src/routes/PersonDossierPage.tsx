@@ -99,7 +99,7 @@ export function PersonDossierPage() {
                 <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Retry</span>
               </button>
-              <Link to="/people" className="btn no-underline">
+              <Link to="/" className="btn no-underline">
                 <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Back to People</span>
               </Link>
@@ -204,7 +204,7 @@ export function PersonDossierPage() {
       {/* Breadcrumb + actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
-          to="/people"
+          to="/"
           className="inline-flex min-h-[2rem] items-center gap-1.5 text-[var(--text-sm)] font-medium text-ink-2 no-underline hover:text-accent"
         >
           <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />

@@ -13,6 +13,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    proxy: {
+      "/api": {
+        target: process.env.VITE_ENGINE_PROXY_TARGET ?? "http://127.0.0.1:8800",
+        changeOrigin: true,
+      },
+    },
     fs: {
       allow: [path.resolve(__dirname, "..")],
     },

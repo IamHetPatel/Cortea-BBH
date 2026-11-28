@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import type { LedgerRowSummary } from "@/api/types";
-import { EntryInspectorDrawer } from "@/components/EntryInspectorDrawer";
+import { EvidenceModal } from "@/components/EvidenceModal";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const FILTERS = [
@@ -279,8 +279,8 @@ export function EvidenceLedgerPage() {
         )}
       </section>
 
-      {/* Progressive-disclosure Entry & Source Document Drawer */}
-      <EntryInspectorDrawer
+      {/* Centered Split Evidence Overlay */}
+      <EvidenceModal
         entry={activeEntry}
         onClose={() => updateParam("entry", "")}
       />

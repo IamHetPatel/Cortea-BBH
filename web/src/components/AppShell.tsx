@@ -6,7 +6,6 @@ import {
   ArrowRight,
   Compass,
   FileSearch,
-  GitFork,
   Keyboard,
   ListChecks,
   Monitor,
@@ -17,7 +16,6 @@ import {
   ShieldAlert,
   Sun,
   Trophy,
-  Users,
 } from "lucide-react";
 import type { Usage, WorkspaceMode } from "@/api/types";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -269,31 +267,15 @@ export function AppShell({
                       className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
                     >
                       <ListChecks className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Document Requests</span>
+                      <span>Verify / Requests</span>
                     </Link>
                     <Link
-                      to="/people"
-                      onClick={() => setMenuOpen(false)}
-                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
-                    >
-                      <Users className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Staff Directory</span>
-                    </Link>
-                    <Link
-                      to="/scoreboard"
+                      to="/accusations"
                       onClick={() => setMenuOpen(false)}
                       className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
                     >
                       <Trophy className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Scoreboard and Replay</span>
-                    </Link>
-                    <Link
-                      to="/graph"
-                      onClick={() => setMenuOpen(false)}
-                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
-                    >
-                      <GitFork className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Relationship Graph</span>
+                      <span>Accusations & Scoreboard</span>
                     </Link>
                     {import.meta.env.DEV && (
                       <Link
