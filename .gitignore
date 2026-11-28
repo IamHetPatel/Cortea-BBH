@@ -1,0 +1,12 @@
+.env
+*.key
+private.key
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+web/dist/
+fixtures/live/
+*.sqlite
+.DS_Store
+data/

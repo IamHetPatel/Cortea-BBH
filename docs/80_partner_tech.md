@@ -4,13 +4,15 @@ Rule: min. 4 partner technologies. Ours carry the product; none is decoration. R
 
 ## 1. Gemini (Google DeepMind) — document reading, checks, dossier
 
+HTML and CSV documents are parsed without an LLM. Gemini handles PDFs, images and scans, the yes/no checks, and the accusation reasoning text.
+
 | Job | Model | Why |
 |---|---|---|
 | Invoice/receipt/statement → JSON | `gemini-4-hydrogen` | cheap ($1.50/$7.50 per 1M), only Gemini 4 with a free tier, structured output, `resolution: high` for scans |
 | Yes/no checks: tampering, signature, generic template, itemisation matches memo | `gemini-decision-1` (Decisions API, v1beta) | $0.10/1M input, $0 output, calibrated confidence, up to 1,000 questions per call, 150 to 250 ms. Confidence becomes the evidence weight. |
 | Memo-line classification on the ledger (optional) | `gemini-decision-1` `choice` question | same, up to 255 categories |
 | Escalation when Hydrogen fails validation | `gemini-4-neon` | $3/$15 |
-| Dossier writer | `gemini-4-carbon` (background mode) or Neon | best reasoning; Carbon price doubles on 1 Dec |
+| Reasoning text for accusations (50 to 4000 chars) and the dossier | `gemini-4-carbon` (background mode) or Neon | best reasoning; Carbon price doubles on 1 Dec |
 
 SDK: `google-genai` ≥ 3.2, Interactions API (`client.interactions.create`). `generate_content` still works. Inline images total ≤ 20 MB per request; PDF ≤ 50 MB and ≤ 1,000 pages; Files API 2 GB per file, deleted after 48 h. Batch mode is 50% off with a 24 h target: not for Sunday.
 

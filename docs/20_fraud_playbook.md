@@ -1,6 +1,14 @@
 # Fraud playbook: schemes, ledger fingerprints, proving documents, innocent look-alikes
 
-Purpose: the knowledge a detector needs. Every detector in the engine maps to a row here. Every accusation names a scheme from here. Sources: ACFE occupational fraud tree (asset misappropriation, corruption, financial statement fraud), ISA 240 journal-entry testing, standard forensic analytics. [Inference] for which schemes Cortea planted; update from the worked examples and the practice solution.
+Purpose: the knowledge a detector needs. Every detector in the engine maps to a row here. Accusations name people and entries; naming the scheme is optional. Sources: ACFE occupational fraud tree (asset misappropriation, corruption, financial statement fraud), ISA 240 journal-entry testing, standard forensic analytics. [Inference] for which schemes Cortea planted; update from the worked examples and the practice solution.
+
+## Read first: Cortea's own list and the trap
+
+Cortea's portal lists the patterns it uses (see `15_portal_and_data.md` §5): invoice paid twice, inflated or duplicate expense claims, supplier nobody can find, ghost employee, split purchases, prices drifting up, sales in the wrong period, stock or assets disappearing, stock counted but not there, costs recorded as assets, sales funded by the company, and window-dressing where nobody takes money. "Other kinds exist." The Final is "a different problem", so every row below stays in scope.
+
+**The trap in their worked example: the person on the ledger line is doing their job.** The AP clerk keyed both entries; the culprit was the department manager who requested the order, signed for goods that never came, owned the supplier and did not declare it. Detectors find the transactions; documents find the person. Score preparers and approvers only through role conflicts, not through being on the line.
+
+**What free data can and cannot show (practice profile):** no bank accounts, addresses or owners for staff or suppliers; no posting times. Free data does have the authority matrix (approval limits per role), access rights (who can edit bank details, override the duplicate check, release payments), the delegations register, the disclosures register (declared interests, the innocent twin for A1/B1), policies, covenants and board papers.
 
 ## How to read a row
 
@@ -13,7 +21,7 @@ Purpose: the knowledge a detector needs. Every detector in the engine maps to a 
 
 | # | Scheme | Fingerprint in free data | Person link | Proving document | Innocent twin |
 |---|---|---|---|---|---|
-| A1 | **Shell vendor** (employee invoices the company through a fake supplier) | New supplier, few or one contact, round or just-under-limit amounts, no goods receipt or PO, services not goods, growing frequency, PO box address | Supplier bank account / address / phone / email matches a staff record or a relative (same surname + same address); supplier created_by or approved_by the same person who approves its invoices | Invoice (generic template, no VAT id, no itemisation) + bank statement showing payee account = employee's | A legitimate small contractor with a round retainer; a new supplier after a supply change |
+| A1 | **Shell vendor / supplier owned by an employee** | New supplier, paid much faster than its terms (invoice-to-payment lag from matching INV and PAYREF entries by invoice number in Memo), few entries, round or just-under-limit amounts, services or goods with no stores movement | **Only in documents:** registry extract naming the employee as owner, supplier master record showing who onboarded it, PO requester, goods-receipt signer, correspondence pushing for payment | Registry extract + supplier master record + goods receipt signed by the requester + disclosures register showing no declaration | A legitimate small contractor with a round retainer; a new supplier after a supply change |
 | A2 | **Pass-through / kickback** (real vendor overbills, employee gets a cut) | One vendor's unit prices drift up vs peers; same approver on all; volume concentrated with one vendor despite alternatives; price above market | Approver concentration: one employee approves 90%+ of this vendor | Invoice vs PO or contract price mismatch; later invoices with inflated quantities; receipt note showing fewer goods | A sole-source supplier with real price rises; a long-term contract |
 | A3 | **Invoice splitting** (structuring under approval limit) | Several invoices from one vendor, same day or week, each just under a threshold, summing to a large amount; sequential invoice numbers | The approver whose limit the splits sit under | Invoices with consecutive numbers, same description, same date | Legitimate milestone billing; a supplier's own credit limit |
 | A4 | **Duplicate payment** (pay twice, redirect the second) | Same vendor, same amount, same or near-same invoice number (`1234` vs `1234A`), 1 to 30 days apart | Who posted the second; who changed the payee bank account | Second invoice is a copy or altered; bank statement shows a different payee account for the second payment | An honest double-posting that was later reversed (look for the credit note) |
@@ -40,24 +48,31 @@ Purpose: the knowledge a detector needs. Every detector in the engine maps to a 
 
 | # | Scheme | Fingerprint | Person link | Proving document | Innocent twin |
 |---|---|---|---|---|---|
-| D1 | **Manual journals at period end** | Manual entries, round amounts, posted outside hours, by senior staff, to unusual account pairs (revenue vs suspense), reversed later | Poster and approver (often the same senior person) | Supporting memo absent or vague | Legitimate accruals and reclassifications (they recur monthly and have memos) |
+| D1 | **Manual journals at period end** | Manual entries, round amounts, posted at period end or on weekends, by senior staff, to unusual account pairs (revenue vs suspense), reversed later | Poster and approver (often the same senior person) | Supporting memo absent or vague | Legitimate accruals and reclassifications (they recur monthly and have memos) |
 | D2 | **Capitalising expenses / inventory inflation** | Repairs booked as assets; inventory adjustments upward before period end | Controller | Invoice description contradicts the GL account | Real capex projects |
+
+## D3. Window-dressing near a target or covenant (nobody takes money)
+
+| Fingerprint | Person link | Proving document | Innocent twin |
+|---|---|---|---|
+| Quarter-end entries that move a covenant ratio (the zip has quarterly covenant certificates for two loans), revenue pulled forward, expenses capitalised, stock adjustments, accrual releases, close to a threshold | Whoever prepared and approved the manual entries, and who signed the certificate or presented to the board (board minutes) | Board minutes or certificate vs the entries; missing support for the adjustments | Routine period-end accruals with memos that recur monthly |
 
 ## E. Cross-cutting signals (feed the person score, not a scheme on their own)
 
 - **Self-approval or approver = creator**, or approver outside the chain of command.
-- **Weekend, holiday and out-of-hours postings** by a person who is otherwise 9 to 5. Manufacturing has shift workers: compare each person to their own baseline, not to the company.
+- **Weekend and holiday postings** by a person who otherwise posts on weekdays. The ledger has dates only, no times, so there is no after-hours signal.
 - **Benford's law per person and per vendor**, not globally. Globally it is diluted. Needs at least ~300 entries to mean anything.
-- **Round amounts** and **just-under-threshold amounts**: thresholds are unknown, so infer them. Histogram amounts per approver; a cliff just below a number (e.g. many at 4,900 to 4,999, few at 5,000 to 5,100) reveals the limit.
-- **Threshold inference** also tells who has which approval limit if staff data lacks it.
+- **Round amounts** and **just-under-threshold amounts**: the authority matrix gives approval limits per role (practice: AP supervisor 10,000; finance manager 50,000; controller 250,000). Still histogram amounts per approver, because effective limits in policies can differ from the matrix.
+- **Role conflicts from access rights:** a person whose role can both enter invoices and edit payment bank details or override the duplicate check has opportunity. Opportunity is a weight, never evidence.
+- **Approvals outside authority:** approver's role limit below the amount, unless the delegations register covers that date.
 - **Vendor concentration per approver**, **approver concentration per vendor**.
 - **Timing patterns:** monthly on the same day, growing amounts, last business day.
 - **Description quality:** vague memos ("services", "consulting", "misc"), reused descriptions, descriptions that mismatch the GL account.
 - **Sequence gaps and duplicates** in invoice numbers per vendor: a vendor whose invoices to us are consecutive (1001, 1002, 1003) has no other customers, i.e. a shell.
 
-## F. Severity (how serious each case is) [Inference, confirm format with Cortea]
+## F. Severity (optional context only; the portal says amounts are not required)
 
-Primary: **proven amount** = sum of transactions covered by the evidence chain. Secondary modifiers for the dossier text: duration in months, number of controls bypassed, seniority, collusion. Report the primary number; mention the modifiers in prose.
+Primary: **proven amount** = sum of transactions covered by the evidence chain. Secondary modifiers for the dossier text: duration in months, number of controls bypassed, seniority, collusion. Mention the amount in the reasoning only when it is easy to state.
 
 ## G. What Cortea planted last time [Fact, from participant repos of their Summer Lock-In 2026 case]
 
@@ -65,4 +80,4 @@ Four schemes and seven legitimate decoys in a ~20k-row German packaging company 
 
 ## H. The innocent-outlier trap
 
-Cortea said outliers are planted. Expect at least: a big one-off legitimate purchase, an employee whose surname matches a vendor owner with no money link, a genuine vendor bank change, a year-end accrual batch, a shift supervisor who posts at 03:00, a round-number rent. The exoneration check in `32_evidence_and_accusations.md` lists the tests. Rule: a person is accused only if the innocent twin for their scheme has been tested and failed.
+Cortea said outliers are planted. Expect at least: a big one-off legitimate purchase, an employee whose surname matches a vendor owner with no money link, a genuine vendor bank change, a year-end accrual batch, a round-number rent. The exoneration check in `32_evidence_and_accusations.md` lists the tests. Rule: a person is accused only if the innocent twin for their scheme has been tested and failed.
