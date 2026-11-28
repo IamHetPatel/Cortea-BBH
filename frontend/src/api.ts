@@ -40,6 +40,8 @@ export const api = {
 
   getOverview: (ds: DatasetName) => apiFetch<OverviewData>(`/api/datasets/${ds}/overview`),
 
+  getStatistics: (ds: DatasetName) => apiFetch<any>(`/api/datasets/${ds}/statistics`),
+
   getLeads: (ds: DatasetName, params?: { category?: string; severity?: string; q?: string; refresh?: boolean }) => {
     const sp = new URLSearchParams();
     if (params?.category) sp.set('category', params.category);
@@ -116,6 +118,12 @@ export const api = {
 
   getDocumentDetail: (ds: DatasetName, docId: string) =>
     apiFetch<PBCDocument>(`/api/datasets/${ds}/documents/${encodeURIComponent(docId)}`),
+
+  analyzeDocumentAI: (ds: DatasetName, docId: string, force = false) =>
+    apiFetch<{ document_id: string; filename: string; parsed: PBCDocument['parsed'] }>(
+      `/api/datasets/${ds}/documents/${encodeURIComponent(docId)}/analyze?force=${force}`,
+      { method: 'POST' },
+    ),
 
   documentRawUrl: (ds: DatasetName, docId: string) =>
     `/api/datasets/${ds}/documents/${encodeURIComponent(docId)}/raw`,

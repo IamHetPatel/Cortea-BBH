@@ -83,32 +83,85 @@ def extract_html_text(raw: bytes | str) -> str:
     return "\n".join(lines)
 
 
-def extract_pdf_text(path: Path) -> str:
+def extract_pdf_text(path: Path) -> tuple[str, bool, dict[str, Any] | None]:
     doc = pymupdf.open(str(path))
     pages_text: list[str] = []
+    used_ocr = False
+    vision_data: dict[str, Any] | None = None
     for i, page in enumerate(doc):
         txt = page.get_text("text").strip()
-        if len(txt) < 30 and pytesseract is not None:
-            # Scanned PDF page -> OCR fallback
-            pix = page.get_pixmap(dpi=220)
-            img = Image.open(io.BytesIO(pix.tobytes("png")))
-            ocr_txt = pytesseract.image_to_string(img).strip()
-            if ocr_txt:
-                txt = f"[OCR Page {i + 1}]\n{ocr_txt}"
+        if len(txt) < 30:
+            used_ocr = True
+            # Try Gemini Vision first on scanned PDF page, then Tesseract fallback
+            try:
+                from backend.llm_extractor import extract_visual_document, is_llm_configured
+
+                if is_llm_configured() and i == 0:
+                    vis = extract_visual_document(path, "application/pdf")
+                    if vis and "_error" not in vis:
+                        vision_data = vis
+                        txt = _format_vision_text(vis)
+            except Exception:
+                pass
+            if len(txt) < 30 and pytesseract is not None:
+                pix = page.get_pixmap(dpi=220)
+                img = Image.open(io.BytesIO(pix.tobytes("png")))
+                ocr_txt = pytesseract.image_to_string(img).strip()
+                if ocr_txt:
+                    txt = f"[OCR Page {i + 1}]\n{ocr_txt}"
         pages_text.append(txt)
     doc.close()
-    return "\n\n".join(t for t in pages_text if t)
+    return "\n\n".join(t for t in pages_text if t), used_ocr, vision_data
 
 
-def extract_image_text(path: Path) -> str:
+def _format_vision_text(vis: dict[str, Any]) -> str:
+    lines = []
+    if vis.get("merchant_or_issuer"):
+        lines.append(f"Merchant | {vis['merchant_or_issuer']}")
+    if vis.get("document_number"):
+        lines.append(f"Document No. | {vis['document_number']}")
+    if vis.get("date"):
+        lines.append(f"Date | {vis['date']}")
+    if vis.get("payment_method"):
+        lines.append(f"Paid by | {vis['payment_method']}")
+    curr = vis.get("currency") or "USD"
+    if vis.get("subtotal") is not None:
+        lines.append(f"Subtotal | {curr} {float(vis['subtotal']):,.2f}")
+    if vis.get("tax") is not None:
+        lines.append(f"Tax | {curr} {float(vis['tax']):,.2f}")
+    if vis.get("total") is not None:
+        lines.append(f"Total | {curr} {float(vis['total']):,.2f}")
+    if vis.get("verbatim_text"):
+        lines.append("")
+        lines.append(str(vis["verbatim_text"]))
+    return "\n".join(lines).strip()
+
+
+def extract_image_text(path: Path, content_type: str = "") -> tuple[str, str, dict[str, Any] | None]:
+    # Prefer Gemini Vision on photos/scans (vastly outperforms Tesseract on cropped/skewed receipts)
+    try:
+        from backend.llm_extractor import extract_visual_document, is_llm_configured
+
+        if is_llm_configured():
+            vis = extract_visual_document(path, content_type)
+            if vis and "_error" not in vis:
+                return _format_vision_text(vis), "gemini-vision", vis
+    except Exception:
+        pass
+
     if pytesseract is None:
-        return "[OCR unavailable]"
+        return "[OCR unavailable]", "none", None
     img = Image.open(path)
-    return pytesseract.image_to_string(img).strip()
+    return pytesseract.image_to_string(img).strip(), "tesseract", None
 
 
-def extract_document_content(path: Path, content_type: str = "") -> dict[str, Any]:
-    """Extract readable text, structured tables (if CSV), and forensic entity mentions."""
+def extract_document_content(
+    path: Path,
+    content_type: str = "",
+    *,
+    run_ai_semantic: bool = True,
+) -> dict[str, Any]:
+    """Extract readable text, structured tables (if CSV), Vision fields, and selective AI email labels."""
     suffix = path.suffix.lower()
     ct = (content_type or "").lower()
     text = ""
@@ -116,16 +169,25 @@ def extract_document_content(path: Path, content_type: str = "") -> dict[str, An
     table_headers: list[str] = []
     table_rows: list[dict[str, str]] = []
     kind = "unknown"
+    ocr_used = False
+    ocr_engine = ""
+    vision_extraction: dict[str, Any] | None = None
+    ai_analysis: dict[str, Any] | None = None
 
     if suffix in (".html", ".htm") or "html" in ct:
         kind = "html"
         text = extract_html_text(path.read_bytes())
     elif suffix == ".pdf" or "pdf" in ct:
         kind = "pdf"
-        text = extract_pdf_text(path)
+        text, ocr_used, vision_extraction = extract_pdf_text(path)
+        if vision_extraction:
+            ocr_engine = "gemini-vision"
+        elif ocr_used:
+            ocr_engine = "tesseract"
     elif suffix in (".jpg", ".jpeg", ".png", ".webp", ".tiff") or "image/" in ct:
         kind = "image"
-        text = extract_image_text(path)
+        ocr_used = True
+        text, ocr_engine, vision_extraction = extract_image_text(path, content_type)
     elif suffix == ".csv" or "csv" in ct:
         kind = "csv"
         raw_text = path.read_text(encoding="utf-8", errors="replace")
@@ -134,6 +196,21 @@ def extract_document_content(path: Path, content_type: str = "") -> dict[str, An
     else:
         kind = "text"
         text = path.read_text(encoding="utf-8", errors="replace")
+
+    # Selective Semantic AI ONLY for non-empty free-form correspondence / contracts / meeting minutes
+    fname_lower = path.name.lower()
+    if run_ai_semantic and any(
+        k in fname_lower for k in ("entry_correspondence", "correspondence", "meeting_minutes", "contract", "agreement")
+    ):
+        try:
+            from backend.llm_extractor import analyze_correspondence_semantic, is_llm_configured
+
+            if is_llm_configured():
+                ai_res = analyze_correspondence_semantic(path.name, text)
+                if ai_res and "_error" not in ai_res:
+                    ai_analysis = ai_res
+        except Exception:
+            pass
 
     entities = {
         "person_ids": sorted(set(RE_PERSON_ID.findall(text))),
@@ -153,4 +230,8 @@ def extract_document_content(path: Path, content_type: str = "") -> dict[str, An
         "table_rows": table_rows[:200],
         "total_rows": len(table_rows),
         "entities": entities,
+        "ocr_used": ocr_used,
+        "ocr_engine": ocr_engine,
+        "vision_extraction": vision_extraction,
+        "ai_analysis": ai_analysis,
     }

@@ -641,3 +641,280 @@ class DatasetStore:
             }
             for r in rows
         ]
+
+    def get_ledger_statistics(self) -> dict[str, Any]:
+        """Compute comprehensive forensic and descriptive statistics over the initial CSV ledger (0 PBC cost)."""
+        with self.lock:
+            con = self.connect()
+
+            core = con.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_lines,
+                    COUNT(DISTINCT entry_id) AS total_entries,
+                    COUNT(DISTINCT account_clean) AS distinct_accounts,
+                    COUNT(DISTINCT source) AS distinct_sources,
+                    COUNT(DISTINCT NULLIF(doc_num, '')) AS distinct_doc_nums,
+                    COUNT(DISTINCT posting_date) AS active_posting_days,
+                    MIN(posting_date)::VARCHAR AS min_date,
+                    MAX(posting_date)::VARCHAR AS max_date,
+                    ROUND(SUM(debit), 2) AS total_debits,
+                    ROUND(SUM(credit), 2) AS total_credits,
+                    COUNT(DISTINCT CASE WHEN preparer != '' AND UPPER(preparer) != 'SYSTEM' THEN preparer END) AS distinct_human_preparers,
+                    COUNT(DISTINCT CASE WHEN approver != '' AND UPPER(approver) != 'SYSTEM' THEN approver END) AS distinct_human_approvers,
+                    COUNT(DISTINCT CASE WHEN preparer != '' THEN preparer END) AS distinct_all_preparers
+                FROM ledger
+                """
+            ).fetchone()
+
+            unique_people_in_csv = con.execute(
+                """
+                SELECT COUNT(DISTINCT person_name) FROM (
+                    SELECT preparer AS person_name FROM entries WHERE preparer != '' AND UPPER(preparer) != 'SYSTEM'
+                    UNION
+                    SELECT approver AS person_name FROM entries WHERE approver != '' AND UPPER(approver) != 'SYSTEM'
+                )
+                """
+            ).fetchone()[0]
+
+            entry_stats = con.execute(
+                """
+                SELECT
+                    ROUND(AVG(line_count), 2) AS avg_lines_per_entry,
+                    MAX(line_count) AS max_lines_in_entry,
+                    ROUND(AVG(total_debit), 2) AS avg_entry_amount,
+                    ROUND(MEDIAN(total_debit), 2) AS median_entry_amount,
+                    ROUND(QUANTILE_CONT(total_debit, 0.95), 2) AS p95_entry_amount,
+                    ROUND(MIN(CASE WHEN total_debit > 0 THEN total_debit END), 2) AS min_entry_amount,
+                    ROUND(MAX(total_debit), 2) AS max_entry_amount,
+                    SUM(CASE WHEN UPPER(preparer) = 'SYSTEM' THEN 1 ELSE 0 END) AS system_entries,
+                    SUM(CASE WHEN UPPER(preparer) != 'SYSTEM' AND preparer != '' THEN 1 ELSE 0 END) AS manual_entries,
+                    SUM(CASE WHEN approver = '' THEN 1 ELSE 0 END) AS auto_matched_entries,
+                    SUM(CASE WHEN approver != '' THEN 1 ELSE 0 END) AS manually_approved_entries,
+                    SUM(CASE WHEN preparer_id != '' AND preparer_id = approver_id THEN 1 ELSE 0 END) AS self_approved_entries,
+                    SUM(CASE WHEN EXTRACT(ISODOW FROM posting_date) IN (6, 7) THEN 1 ELSE 0 END) AS weekend_entries,
+                    SUM(CASE WHEN total_debit >= 100 AND ABS(total_debit - ROUND(total_debit)) < 0.001 THEN 1 ELSE 0 END) AS round_dollar_entries,
+                    SUM(CASE WHEN total_debit >= 450 AND total_debit < 500 THEN 1 ELSE 0 END) AS near_500_entries,
+                    SUM(CASE WHEN total_debit >= 4500 AND total_debit < 5000 THEN 1 ELSE 0 END) AS near_5000_entries,
+                    SUM(CASE WHEN total_debit >= 22000 AND total_debit < 25000 THEN 1 ELSE 0 END) AS near_25000_entries
+                FROM entries
+                """
+            ).fetchone()
+
+            largest_entry = con.execute(
+                """
+                SELECT entry_id, posting_date::VARCHAR, source, memo, ROUND(total_debit, 2)
+                FROM entries
+                WHERE memo NOT ILIKE 'Opening balances%'
+                ORDER BY total_debit DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+            busiest_day = con.execute(
+                """
+                SELECT posting_date::VARCHAR, COUNT(*) AS cnt, ROUND(SUM(total_debit), 2)
+                FROM entries
+                GROUP BY posting_date
+                ORDER BY cnt DESC
+                LIMIT 1
+                """
+            ).fetchone()
+
+            sources = con.execute(
+                """
+                SELECT
+                    source,
+                    COUNT(*) AS line_count,
+                    COUNT(DISTINCT entry_id) AS entry_count,
+                    ROUND(SUM(debit), 2) AS total_debit,
+                    COUNT(DISTINCT CASE WHEN UPPER(preparer) != 'SYSTEM' AND preparer != '' THEN preparer END) AS human_preparers
+                FROM ledger
+                GROUP BY source
+                ORDER BY line_count DESC
+                """
+            ).fetchall()
+
+            top_preparers = con.execute(
+                """
+                SELECT preparer, preparer_id, COUNT(*) AS entry_count, ROUND(SUM(total_debit), 2) AS total_amount
+                FROM entries
+                WHERE preparer != '' AND UPPER(preparer) != 'SYSTEM'
+                GROUP BY preparer, preparer_id
+                ORDER BY entry_count DESC
+                LIMIT 8
+                """
+            ).fetchall()
+
+            top_approvers = con.execute(
+                """
+                SELECT approver, approver_id, COUNT(*) AS entry_count, ROUND(SUM(total_debit), 2) AS total_amount
+                FROM entries
+                WHERE approver != '' AND UPPER(approver) != 'SYSTEM'
+                GROUP BY approver, approver_id
+                ORDER BY entry_count DESC
+                LIMIT 8
+                """
+            ).fetchall()
+
+            day_of_week = con.execute(
+                """
+                SELECT
+                    EXTRACT(ISODOW FROM posting_date)::INTEGER AS dow_num,
+                    DAYNAME(posting_date) AS day_name,
+                    COUNT(*) AS entry_count,
+                    ROUND(SUM(total_debit), 2) AS total_amount
+                FROM entries
+                WHERE posting_date IS NOT NULL
+                GROUP BY 1, 2
+                ORDER BY 1
+                """
+            ).fetchall()
+
+            monthly = con.execute(
+                """
+                SELECT
+                    STRFTIME(posting_date, '%Y-%m') AS month,
+                    COUNT(*) AS entry_count,
+                    ROUND(SUM(total_debit), 2) AS total_amount
+                FROM entries
+                WHERE posting_date IS NOT NULL
+                GROUP BY 1
+                ORDER BY 1
+                """
+            ).fetchall()
+
+            # Benford's Law leading-digit distribution over positive entry amounts
+            benford_rows = con.execute(
+                """
+                WITH digits AS (
+                    SELECT CAST(SUBSTR(REGEXP_REPLACE(PRINTF('%.2f', total_debit), '^[0.]+', ''), 1, 1) AS INTEGER) AS first_digit
+                    FROM entries
+                    WHERE total_debit >= 1.0 AND memo NOT ILIKE 'Opening balances%'
+                )
+                SELECT first_digit, COUNT(*) AS cnt
+                FROM digits
+                WHERE first_digit BETWEEN 1 AND 9
+                GROUP BY first_digit
+                ORDER BY first_digit
+                """
+            ).fetchall()
+            benford_total = sum(r[1] for r in benford_rows) or 1
+            benford_expected = {1: 30.1, 2: 17.6, 3: 12.5, 4: 9.7, 5: 7.9, 6: 6.7, 7: 5.8, 8: 5.1, 9: 4.6}
+            benford_map = {r[0]: r[1] for r in benford_rows}
+            benford = [
+                {
+                    "digit": d,
+                    "count": benford_map.get(d, 0),
+                    "observed_percent": round((benford_map.get(d, 0) / benford_total) * 100, 1),
+                    "expected_percent": benford_expected[d],
+                }
+                for d in range(1, 10)
+            ]
+
+            ref_counts = {
+                "staff_directory": con.execute("SELECT COUNT(*) FROM staff").fetchone()[0],
+                "suppliers": con.execute("SELECT COUNT(*) FROM suppliers").fetchone()[0],
+                "customers": con.execute("SELECT COUNT(*) FROM customers").fetchone()[0],
+                "disclosures": con.execute("SELECT COUNT(*) FROM disclosures").fetchone()[0],
+                "delegations": con.execute("SELECT COUNT(*) FROM delegations").fetchone()[0],
+                "access_rights": con.execute("SELECT COUNT(DISTINCT right_name) FROM access_rights").fetchone()[0],
+                "record_files": len(self.list_record_files()),
+            }
+
+            statuses = [
+                {"status": r[0] or "Blank", "line_count": r[1]}
+                for r in con.execute("SELECT status, COUNT(*) FROM ledger GROUP BY status ORDER BY 2 DESC").fetchall()
+            ]
+
+        total_debits = float(core[8] or 0)
+        total_credits = float(core[9] or 0)
+        balance_diff = round(abs(total_debits - total_credits), 2)
+
+        return {
+            "dataset": self.dataset,
+            "file_size_bytes": self.ledger_path.stat().st_size if self.ledger_path.exists() else 0,
+            "core": {
+                "total_lines": core[0],
+                "total_entries": core[1],
+                "distinct_accounts": core[2],
+                "distinct_sources": core[3],
+                "distinct_document_numbers": core[4],
+                "active_posting_days": core[5],
+                "min_date": core[6],
+                "max_date": core[7],
+                "total_debits": total_debits,
+                "total_credits": total_credits,
+                "balance_difference": balance_diff,
+                "is_balanced": balance_diff < 0.05,
+            },
+            "people": {
+                "distinct_unique_people_in_csv": unique_people_in_csv,
+                "distinct_human_preparers": core[10],
+                "distinct_human_approvers": core[11],
+                "distinct_all_preparers_including_system": core[12],
+                "staff_directory_total": ref_counts["staff_directory"],
+                "system_entries": int(entry_stats[7] or 0),
+                "manual_entries": int(entry_stats[8] or 0),
+                "auto_matched_entries": int(entry_stats[9] or 0),
+                "manually_approved_entries": int(entry_stats[10] or 0),
+                "self_approved_entries": int(entry_stats[11] or 0),
+                "top_preparers": [
+                    {"name": r[0], "person_id": r[1], "entry_count": r[2], "total_amount": r[3]}
+                    for r in top_preparers
+                ],
+                "top_approvers": [
+                    {"name": r[0], "person_id": r[1], "entry_count": r[2], "total_amount": r[3]}
+                    for r in top_approvers
+                ],
+            },
+            "amounts_and_signals": {
+                "average_lines_per_entry": float(entry_stats[0] or 0),
+                "maximum_lines_in_entry": int(entry_stats[1] or 0),
+                "average_entry_amount": float(entry_stats[2] or 0),
+                "median_entry_amount": float(entry_stats[3] or 0),
+                "percentile_95_amount": float(entry_stats[4] or 0),
+                "minimum_entry_amount": float(entry_stats[5] or 0),
+                "maximum_entry_amount": float(entry_stats[6] or 0),
+                "weekend_entries": int(entry_stats[12] or 0),
+                "round_dollar_entries": int(entry_stats[13] or 0),
+                "entries_just_under_500": int(entry_stats[14] or 0),
+                "entries_just_under_5000": int(entry_stats[15] or 0),
+                "entries_just_under_25000": int(entry_stats[16] or 0),
+                "largest_operating_entry": {
+                    "entry_id": largest_entry[0],
+                    "posting_date": largest_entry[1],
+                    "source": largest_entry[2],
+                    "memo": largest_entry[3],
+                    "amount": largest_entry[4],
+                }
+                if largest_entry
+                else None,
+                "busiest_posting_day": {
+                    "date": busiest_day[0],
+                    "entry_count": busiest_day[1],
+                    "total_amount": busiest_day[2],
+                }
+                if busiest_day
+                else None,
+            },
+            "sources": [
+                {
+                    "source": s[0],
+                    "line_count": s[1],
+                    "entry_count": s[2],
+                    "total_debit": s[3],
+                    "human_preparers": s[4],
+                }
+                for s in sources
+            ],
+            "day_of_week": [
+                {"day": d[1], "entry_count": d[2], "total_amount": d[3]} for d in day_of_week
+            ],
+            "monthly": [
+                {"month": m[0], "entry_count": m[1], "total_amount": m[2]} for m in monthly
+            ],
+            "benford": benford,
+            "reference_records": ref_counts,
+            "statuses": statuses,
+        }

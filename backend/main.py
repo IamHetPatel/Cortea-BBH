@@ -204,6 +204,16 @@ def get_overview(dataset: str) -> dict[str, Any]:
     }
 
 
+@app.get("/api/datasets/{dataset}/statistics")
+def get_ledger_statistics(dataset: str) -> dict[str, Any]:
+    """Comprehensive zero-cost statistics computed directly over the initial CSV ledger."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' is not downloaded yet.")
+    return store.get_ledger_statistics()
+
+
 # ------------------------------------------------------------------
 # Forensic Leads Triage
 # ------------------------------------------------------------------
@@ -499,6 +509,24 @@ def get_document_detail(dataset: str, document_id: str) -> dict[str, Any]:
     }
 
 
+@app.post("/api/datasets/{dataset}/documents/{document_id}/analyze")
+def analyze_document_ai(dataset: str, document_id: str, force: bool = False) -> dict[str, Any]:
+    """Invoke Gemini Vision (for scans/images) or semantic email/contract analysis on demand and cache in SQLite."""
+    ds = _validate_dataset(dataset)
+    client = _get_client(ds)
+    try:
+        doc = client.analyze_document_with_ai(document_id, force=force)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI analysis failed: {exc}") from exc
+    return {
+        "document_id": doc["document_id"],
+        "filename": doc["filename"],
+        "parsed": doc.get("parsed"),
+    }
+
+
 @app.get("/api/datasets/{dataset}/documents/{document_id}/raw")
 def stream_document_raw(dataset: str, document_id: str) -> Any:
     ds = _validate_dataset(dataset)
@@ -510,7 +538,7 @@ def stream_document_raw(dataset: str, document_id: str) -> Any:
     if not p.exists():
         raise HTTPException(status_code=404, detail="Local cached file missing on disk")
     ctype = doc.get("content_type") or mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-    return FileResponse(p, media_type=ctype, filename=doc["filename"])
+    return FileResponse(p, media_type=ctype, filename=doc["filename"], content_disposition_type="inline")
 
 
 # ------------------------------------------------------------------

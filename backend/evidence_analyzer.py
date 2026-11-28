@@ -184,6 +184,13 @@ class EvidenceAnalyzer:
                     no_receipt_allowance += float(m_all.group(1).replace(",", ""))
             elif fn.startswith("expense_receipt-"):
                 receipt_files += 1
+                vis = (d.get("parsed") or {}).get("vision_extraction") or {}
+                if isinstance(vis, dict) and vis.get("total") is not None:
+                    try:
+                        receipt_totals.append(float(vis["total"]))
+                        continue
+                    except (TypeError, ValueError):
+                        pass
                 mr = re.findall(r"(?:Total|TOTAL|Amount\s+Due)\s*(?:\||:)?\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt)
                 if mr:
                     receipt_totals.append(float(mr[-1].replace(",", "")))

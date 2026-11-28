@@ -129,7 +129,30 @@ export interface PBCDocument {
     kind: string;
     text: string;
     ocr_used?: boolean;
+    ocr_engine?: string;
     tables?: any[];
+    vision_extraction?: {
+      document_type?: string;
+      merchant_or_issuer?: string | null;
+      document_number?: string | null;
+      date?: string | null;
+      currency?: string | null;
+      subtotal?: number | null;
+      tax?: number | null;
+      total?: number | null;
+      payment_method?: string | null;
+      is_cropped_or_partial?: boolean;
+      notable_or_handwritten_notes?: string[];
+      model?: string;
+    } | null;
+    ai_analysis?: {
+      summary?: string;
+      risk_level?: string;
+      forensic_labels?: string[];
+      suspicious_signals?: { label: string; quote: string; person_ids?: string[]; explanation: string }[];
+      innocent_context?: { label: string; quote: string; person_ids?: string[]; explanation: string }[];
+      model?: string;
+    } | null;
   };
 }
 

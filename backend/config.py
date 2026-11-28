@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     audit_clue_team_name: str = ""
     audit_clue_team_id: str = ""
     audit_clue_expires_at: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
     data_dir: Path = ROOT_DIR / "data"
 
     def dataset_dir(self, dataset: str) -> Path:

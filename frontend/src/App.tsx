@@ -1,122 +1,146 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  CheckCircle2,
-  CloudDownload,
-  Database,
-  Eye,
-  Gavel,
-  Microscope,
-  Network,
-  Presentation,
-  ShieldAlert,
-  Zap,
-} from 'lucide-react';
+import { BookOpen, CloudDownload, Database } from 'lucide-react';
 import { api } from './api';
-import { CasePresentationView } from './components/CasePresentationView';
-import { EntityGraphView } from './components/EntityGraphView';
-import { GlassBoxView } from './components/GlassBoxView';
-import { LedgerRecordsView } from './components/LedgerRecordsView';
-import { TriageView } from './components/TriageView';
-import { WorkbenchView } from './components/WorkbenchView';
-import type { DatasetName, Lead, OverviewData, SystemStatus } from './types';
+import { LedgerStatsModal } from './components/LedgerStatsModal';
+import { Step1Leads } from './components/Step1Leads';
+import { Step2RequestPBC } from './components/Step2RequestPBC';
+import { Step3InspectEvidence, type PersonAssessment } from './components/Step3InspectEvidence';
+import { Step4Dossier } from './components/Step4Dossier';
+import { UtilityDrawers } from './components/UtilityDrawers';
+import type { DatasetName, Lead, OverviewData, StaffMember, SystemStatus } from './types';
 
-type TabKey = 'triage' | 'glassbox' | 'workbench' | 'graph' | 'ledger' | 'cases';
+type StepNum = 1 | 2 | 3 | 4;
+
+const STEPS: { num: StepNum; label: string; hint: string }[] = [
+  { num: 1, label: 'Leads', hint: '0 units' },
+  { num: 2, label: 'Request Documents', hint: '1 unit gate' },
+  { num: 3, label: 'Inspect Evidence', hint: 'Verify' },
+  { num: 4, label: 'Dossier', hint: 'Verdict' },
+];
 
 export const App: React.FC = () => {
   const [dataset, setDataset] = useState<DatasetName>('practice');
-  const [tab, setTab] = useState<TabKey>('triage');
+  const [step, setStep] = useState<StepNum>(1);
+  const [drawer, setDrawer] = useState<'ledger' | 'records' | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
+  const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const [activeEntryId, setActiveEntryId] = useState<string>('GJ-2025-0010262');
-  const [graphTxFilter, setGraphTxFilter] = useState<string>('');
-  const [presentationMode, setPresentationMode] = useState<boolean>(true);
-  const [draftSeed, setDraftSeed] = useState<{
-    personId?: string;
-    transactionIds: string[];
-    documentIds: string[];
-  } | null>(null);
+  // Active Investigation Case State (carried smoothly across steps 1 -> 2 -> 3 -> 4)
+  const [activeLead, setActiveLead] = useState<Lead | null>(null);
+  const [directEntryId, setDirectEntryId] = useState<string | null>(null);
+  const [inspectEntryId, setInspectEntryId] = useState<string>('GJ-2025-0010262');
+  const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
+  const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
+  const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
+  const [dossierInitialMode, setDossierInitialMode] = useState<'dossier' | 'draft'>('dossier');
 
-  const loadDatasetState = useCallback(
-    async (ds: DatasetName, refreshLeads = false) => {
-      setLoading(true);
-      setBannerError(null);
-      try {
-        const st = await api.getStatus();
-        setStatus(st);
-        if (!st.datasets[ds]?.ready) {
-          setOverview(null);
-          setLeads([]);
-          setCategories({});
-          return;
-        }
-        const [ov, ld] = await Promise.all([
-          api.getOverview(ds),
-          api.getLeads(ds, { refresh: refreshLeads }),
-        ]);
-        setOverview(ov);
-        setLeads(ld.leads);
-        setCategories(ld.categories);
-      } catch (e: any) {
-        setBannerError(e.message);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
+  // Persisted cleared-innocent leads per dataset
+  const storageKey = `forensicpulse_cleared_${dataset}`;
+  const [clearedLeads, setClearedLeads] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    loadDatasetState(dataset);
-  }, [dataset, loadDatasetState]);
+    try {
+      const saved = localStorage.getItem(storageKey);
+      setClearedLeads(saved ? JSON.parse(saved) : {});
+    } catch {
+      setClearedLeads({});
+    }
+  }, [storageKey]);
+
+  const persistCleared = (next: Record<string, string>) => {
+    setClearedLeads(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const loadDataset = useCallback(async (ds: DatasetName, refreshLeads = false) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const st = await api.getStatus();
+      setStatus(st);
+      if (!st.datasets[ds]?.ready) {
+        setOverview(null);
+        setLeads([]);
+        setCategories({});
+        setStaffList([]);
+        return;
+      }
+      const [ov, ld, stf] = await Promise.all([
+        api.getOverview(ds),
+        api.getLeads(ds, { refresh: refreshLeads }),
+        api.getStaff(ds),
+      ]);
+      setOverview(ov);
+      setLeads(ld.leads);
+      setCategories(ld.categories);
+      setStaffList(stf.staff);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDataset(dataset);
+  }, [dataset, loadDataset]);
 
   const handleSync = async () => {
     setSyncing(true);
-    setBannerError(null);
+    setError(null);
     try {
       await api.syncDataset(dataset, false);
-      await loadDatasetState(dataset, true);
+      await loadDataset(dataset, true);
     } catch (e: any) {
-      setBannerError(e.message);
+      setError(e.message);
     } finally {
       setSyncing(false);
     }
   };
 
-  const handleInspectEntry = (entryId: string) => {
-    setActiveEntryId(entryId);
-    setTab('workbench');
+  const resetCaseDraft = () => {
+    setCitedTxIds([]);
+    setPinnedDocIds([]);
+    setAssessments({});
   };
 
-  const handleOpenGraphForTx = (txIds: string[]) => {
-    setGraphTxFilter(txIds.slice(0, 10).join(','));
-    setTab('graph');
+  const handleSelectLead = (lead: Lead) => {
+    setActiveLead(lead);
+    setDirectEntryId(null);
+    resetCaseDraft();
+    setStep(2);
   };
 
-  const handleStartCaseFromLead = (lead: Lead) => {
-    setDraftSeed({
-      personId: lead.involved_entities?.person_id || undefined,
-      transactionIds: lead.all_transaction_ids.slice(0, 12),
-      documentIds: [],
-    });
-    setPresentationMode(false);
-    setTab('cases');
+  const handleInvestigateDirectEntry = (entryId: string) => {
+    setActiveLead(null);
+    setDirectEntryId(entryId);
+    setInspectEntryId(entryId);
+    resetCaseDraft();
+    setStep(2);
   };
 
-  const handleAddToCase = (txId: string, docIds: string[], personHint?: string) => {
-    setDraftSeed({
-      personId: personHint,
-      transactionIds: [txId],
-      documentIds: docIds,
-    });
-    setPresentationMode(false);
-    setTab('cases');
+  const handleClearLead = (leadId: string, note: string) => {
+    persistCleared({ ...clearedLeads, [leadId]: note });
+    setActiveLead(null);
+    setStep(1);
+  };
+
+  const handleRestoreCleared = (leadId: string) => {
+    const next = { ...clearedLeads };
+    delete next[leadId];
+    persistCleared(next);
   };
 
   const dsStatus = status?.datasets[dataset];
@@ -124,198 +148,253 @@ export const App: React.FC = () => {
   const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Persistent Top Command Bar */}
-      <header className="sticky top-0 z-40 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          {/* Brand + Company */}
+    <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
+      {/* Minimalist Top Bar */}
+      <header className="sticky top-0 z-40 border-b border-stone-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-[1380px] items-center justify-between gap-4 px-5">
+          {/* Brand + Engagement */}
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 shadow-lg shadow-cyan-500/20">
-              <Activity className="h-5 w-5 text-white" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-bold tracking-tight text-white">ForensicPulse</span>
-                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-300">
-                  AUDIT CLUE
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {overview ? `${overview.company_name} (${overview.company_code})` : 'Cortea Forensic Investigation Workbench'}
-              </div>
-            </div>
+            <button
+              onClick={() => setStep(1)}
+              className="text-base font-semibold tracking-tight text-stone-900"
+            >
+              ForensicPulse
+            </button>
+            <span className="hidden text-stone-300 sm:inline">/</span>
+            <span className="hidden text-sm text-stone-500 sm:inline">
+              {overview ? overview.company_name : 'Audit Clue Workspace'}
+            </span>
           </div>
 
-          {/* Dataset Switcher + Live Efficiency Gauges */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+          {/* Clean 4-Step Progress Stepper */}
+          <nav className="hidden items-center gap-1 md:flex" aria-label="Investigation steps">
+            {STEPS.map((s) => {
+              const active = step === s.num;
+              const completed = step > s.num;
+              return (
+                <button
+                  key={s.num}
+                  onClick={() => {
+                    if (s.num === 4) setDossierInitialMode('dossier');
+                    setStep(s.num);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition ${
+                    active
+                      ? 'bg-stone-900 font-medium text-white'
+                      : completed
+                        ? 'text-stone-800 hover:bg-stone-100'
+                        : 'text-stone-500 hover:bg-stone-100 hover:text-stone-800'
+                  }`}
+                >
+                  <span
+                    className={`font-mono text-xs ${
+                      active ? 'text-stone-300' : 'text-stone-400'
+                    }`}
+                  >
+                    {s.num}
+                  </span>
+                  <span>{s.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Dataset + Quiet Metered Counter + Utility Drawers */}
+          <div className="flex items-center gap-2.5">
+            <div className="flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-sm">
               {(['practice', 'final'] as DatasetName[]).map((ds) => (
                 <button
                   key={ds}
-                  onClick={() => setDataset(ds)}
-                  className={`rounded-md px-3 py-1 font-semibold capitalize transition ${
-                    dataset === ds
-                      ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
+                  onClick={() => {
+                    setDataset(ds);
+                    setStep(1);
+                    setActiveLead(null);
+                  }}
+                  className={`rounded-md px-2.5 py-0.5 font-medium capitalize transition ${
+                    dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
                   }`}
                 >
                   {ds}
-                  {status?.datasets[ds]?.ready && (
-                    <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                  )}
                 </button>
               ))}
             </div>
 
-            {!dsStatus?.ready && (
-              <button
-                onClick={handleSync}
-                disabled={syncing}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
-              >
-                <CloudDownload className="h-3.5 w-3.5" />
-                {syncing ? `Syncing ${dataset}...` : `Sync ${dataset.toUpperCase()} Data`}
-              </button>
-            )}
-
-            <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-950/20 px-2.5 py-1.5 text-xs">
-              <Zap className="h-3.5 w-3.5 text-amber-400" />
-              <span className="font-mono font-bold text-amber-300">{meteredUnits}</span>
-              <span className="text-[11px] text-amber-200/70">PBC units</span>
-            </div>
-
-            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-2.5 py-1.5 text-xs">
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-mono font-bold text-emerald-300">{confirmedCount}</span>
-              <span className="text-[11px] text-emerald-200/70">confirmed</span>
+            <div
+              title="Total metered document request units used"
+              className="hidden items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 font-mono text-sm text-stone-700 tabular-nums sm:flex"
+            >
+              <span>{meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}</span>
+              <span className="text-stone-300">·</span>
+              <span className="text-emerald-700">{confirmedCount} confirmed</span>
             </div>
 
             <button
-              onClick={() => {
-                setPresentationMode(true);
-                setTab('cases');
-              }}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                tab === 'cases' && presentationMode
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
-              }`}
+              onClick={() => setDrawer('ledger')}
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-sm font-medium text-stone-700 transition hover:border-stone-400"
             >
-              <Presentation className="h-3.5 w-3.5" /> Presentation Mode
+              <Database className="h-3.5 w-3.5 text-stone-500" />
+              <span className="hidden lg:inline">Ledger</span>
+            </button>
+            <button
+              onClick={() => setDrawer('records')}
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-sm font-medium text-stone-700 transition hover:border-stone-400"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-stone-500" />
+              <span className="hidden lg:inline">Records</span>
             </button>
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <nav className="mx-auto flex max-w-[1440px] gap-1 overflow-x-auto px-4 pb-2">
-          {(
-            [
-              ['triage', 'Triage & Leads', ShieldAlert],
-              ['glassbox', 'Glass-Box X-Ray', Eye],
-              ['workbench', 'Investigation Workbench', Microscope],
-              ['graph', 'Entity Link Graph', Network],
-              ['ledger', 'Ledger & Records', Database],
-              ['cases', 'Cases & Presentation', Gavel],
-            ] as const
-          ).map(([key, label, Icon]) => (
+        {/* Mobile Stepper */}
+        <div className="flex justify-center gap-1 border-t border-stone-100 px-3 py-1.5 md:hidden">
+          {STEPS.map((s) => (
             <button
-              key={key}
-              onClick={() => setTab(key)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                tab === key
-                  ? 'bg-slate-800 text-cyan-200 ring-1 ring-slate-700'
-                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+              key={s.num}
+              onClick={() => setStep(s.num)}
+              className={`rounded-full px-2.5 py-1 text-sm font-medium ${
+                step === s.num ? 'bg-stone-900 text-white' : 'text-stone-500'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
+              {s.num}. {s.label}
             </button>
           ))}
-        </nav>
+        </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-[1440px] px-4 py-5">
-        {bannerError && (
-          <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
-            {bannerError}
+      <main className="px-5 py-7">
+        {error && (
+          <div className="mx-auto mb-5 max-w-5xl rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+            {error}
           </div>
         )}
 
         {!dsStatus?.ready && !loading ? (
-          <div className="mx-auto max-w-xl rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center">
-            <CloudDownload className="mx-auto h-10 w-10 text-cyan-400" />
-            <h2 className="mt-3 text-lg font-bold text-white">
-              Dataset <span className="font-mono uppercase text-cyan-300">{dataset}</span> is not synced locally yet
+          <div className="mx-auto mt-12 max-w-lg rounded-xl border border-stone-200 bg-white p-8 text-center">
+            <CloudDownload className="mx-auto h-8 w-8 text-stone-400" />
+            <h2 className="mt-3 text-lg font-semibold text-stone-900">
+              Sync <span className="uppercase">{dataset}</span> Engagement Files
             </h2>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              When the Final dataset releases (Sunday 09:00), click below to download the free general ledger (~1M lines) and company records, build the local DuckDB analytical index in seconds, and automatically run all 17 zero-cost forensic detectors.
+            <p className="mt-1.5 text-sm leading-relaxed text-stone-600">
+              Download the free general ledger and company records zip, build the local DuckDB index, and prepare zero-cost triage leads.
             </p>
             <button
               onClick={handleSync}
               disabled={syncing}
-              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-xs font-bold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+              className="mt-5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-40"
             >
-              <CloudDownload className="h-4 w-4" />
-              {syncing ? 'Downloading & Indexing in DuckDB...' : `Download & Index ${dataset.toUpperCase()} Dataset`}
+              {syncing ? 'Downloading & Indexing...' : `Download ${dataset.toUpperCase()} Files (Free)`}
             </button>
           </div>
         ) : (
           <>
-            {tab === 'triage' && (
-              <TriageView
-                dataset={dataset}
+            {step === 1 && (
+              <Step1Leads
                 overview={overview}
                 leads={leads}
                 categories={categories}
+                clearedLeads={clearedLeads}
                 loading={loading}
-                onRefresh={() => loadDatasetState(dataset, true)}
-                onInspectEntry={handleInspectEntry}
-                onOpenGraphForTx={handleOpenGraphForTx}
-                onStartCaseFromLead={handleStartCaseFromLead}
+                onSelectLead={handleSelectLead}
+                onInspectCachedLead={(lead) => {
+                  const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+                  setActiveLead(lead);
+                  setDirectEntryId(null);
+                  resetCaseDraft();
+                  if (primary) {
+                    setInspectEntryId(primary);
+                    setCitedTxIds([primary]);
+                    setStep(3);
+                  } else {
+                    setStep(2);
+                  }
+                }}
+                onClearLead={handleClearLead}
+                onRestoreCleared={handleRestoreCleared}
+                onRefresh={() => loadDataset(dataset, true)}
+                onOpenStats={() => setStatsOpen(true)}
               />
             )}
 
-            {tab === 'glassbox' && (
-              <GlassBoxView dataset={dataset} onInspectEntry={handleInspectEntry} />
-            )}
-
-            {tab === 'workbench' && (
-              <WorkbenchView
+            {step === 2 && (
+              <Step2RequestPBC
                 dataset={dataset}
-                entryId={activeEntryId}
-                onSelectEntry={(id) => setActiveEntryId(id)}
-                onPBCFetched={() => loadDatasetState(dataset, false)}
-                onAddToCase={handleAddToCase}
+                lead={activeLead}
+                directEntryId={directEntryId}
+                onBack={() => setStep(1)}
+                onClearLead={handleClearLead}
+                onProceedToInspect={(primaryId, selectedIds) => {
+                  setInspectEntryId(primaryId);
+                  setCitedTxIds((prev) => Array.from(new Set([...prev, ...selectedIds])));
+                  setStep(3);
+                }}
+                onPBCFetched={() => loadDataset(dataset, false)}
+                onOpenRecords={() => setDrawer('records')}
               />
             )}
 
-            {tab === 'graph' && (
-              <EntityGraphView
+            {step === 3 && (
+              <Step3InspectEvidence
                 dataset={dataset}
-                initialTxFilter={graphTxFilter}
-                onInspectEntry={handleInspectEntry}
+                entryId={inspectEntryId}
+                activeLead={activeLead}
+                staffList={staffList}
+                pinnedDocIds={pinnedDocIds}
+                citedTxIds={citedTxIds}
+                assessments={assessments}
+                onTogglePinDoc={(docId) =>
+                  setPinnedDocIds((prev) =>
+                    prev.includes(docId) ? prev.filter((d) => d !== docId) : [...prev, docId],
+                  )
+                }
+                onAddCitedTx={(txId) =>
+                  setCitedTxIds((prev) => (prev.includes(txId) ? prev : [...prev, txId]))
+                }
+                onUpdateAssessment={(pid, patch) =>
+                  setAssessments((prev) => ({ ...prev, [pid]: patch }))
+                }
+                onSwitchEntry={(id) => setInspectEntryId(id)}
+                onBackToStep2={() => setStep(2)}
+                onClearLead={handleClearLead}
+                onProceedToVerdict={() => {
+                  setDossierInitialMode('draft');
+                  setStep(4);
+                }}
               />
             )}
 
-            {tab === 'ledger' && (
-              <LedgerRecordsView dataset={dataset} onInspectEntry={handleInspectEntry} />
-            )}
-
-            {tab === 'cases' && (
-              <CasePresentationView
+            {step === 4 && (
+              <Step4Dossier
                 dataset={dataset}
-                presentationMode={presentationMode}
-                onTogglePresentation={setPresentationMode}
-                draftSeed={draftSeed}
-                onInspectEntry={handleInspectEntry}
-                onAccusationsChanged={() => loadDatasetState(dataset, false)}
+                staffList={staffList}
+                initialTxIds={citedTxIds}
+                initialDocIds={pinnedDocIds}
+                assessments={assessments}
+                initialMode={dossierInitialMode}
+                onInspectEntry={(id) => {
+                  setInspectEntryId(id);
+                  setStep(3);
+                }}
+                onAccusationsChanged={() => loadDataset(dataset, false)}
+                onResetCaseDraft={resetCaseDraft}
               />
             )}
           </>
         )}
       </main>
+
+      {/* Slide-Over Utility Drawers (Ledger Search & Free Company Records) */}
+      <UtilityDrawers
+        dataset={dataset}
+        mode={drawer}
+        onClose={() => setDrawer(null)}
+        onInvestigateEntry={handleInvestigateDirectEntry}
+      />
+
+      {/* Initial CSV Statistics Modal */}
+      <LedgerStatsModal dataset={dataset} open={statsOpen} onClose={() => setStatsOpen(false)} />
     </div>
   );
 };
+
 export default App;

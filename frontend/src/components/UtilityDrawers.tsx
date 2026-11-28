@@ -1,0 +1,284 @@
+import React, { useEffect, useState } from 'react';
+import { BookOpen, ChevronLeft, ChevronRight, Database, FileText, Search, X } from 'lucide-react';
+import { api } from '../api';
+import type { DatasetName, LedgerEntry } from '../types';
+
+interface Props {
+  dataset: DatasetName;
+  mode: 'ledger' | 'records' | null;
+  onClose: () => void;
+  onInvestigateEntry: (entryId: string) => void;
+}
+
+const fmtMoney = (n: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n || 0);
+
+const SOURCES = [
+  '',
+  'Accounts Payable',
+  'Cash Disbursements',
+  'Sales',
+  'Cash Receipts',
+  'Payroll',
+  'Expense Claims',
+  'General',
+  'Inventory',
+  'Bank',
+  'Treasury',
+  'Property',
+];
+
+export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInvestigateEntry }) => {
+  // Ledger state
+  const [q, setQ] = useState('');
+  const [source, setSource] = useState('');
+  const [sort, setSort] = useState('amount_desc');
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [items, setItems] = useState<LedgerEntry[]>([]);
+  const [loadingLedger, setLoadingLedger] = useState(false);
+
+  // Records state
+  const [recQuery, setRecQuery] = useState('');
+  const [records, setRecords] = useState<Record<string, string>[]>([]);
+  const [selectedPath, setSelectedPath] = useState('');
+  const [recContent, setRecContent] = useState<{ path: string; text: string } | null>(null);
+
+  const searchLedger = (newOffset = 0) => {
+    setLoadingLedger(true);
+    api
+      .searchLedger(dataset, { q, source, sort, limit: 35, offset: newOffset })
+      .then((res) => {
+        setItems(res.items);
+        setTotal(res.total);
+        setOffset(res.offset);
+      })
+      .finally(() => setLoadingLedger(false));
+  };
+
+  useEffect(() => {
+    if (mode === 'ledger') {
+      searchLedger(0);
+    } else if (mode === 'records') {
+      api.getRecords(dataset).then((res) => {
+        setRecords(res.records);
+        const first = res.records[0]?.path || res.records[0]?.Path || Object.values(res.records[0] || {})[0];
+        if (first && !selectedPath) openRecord(first);
+      });
+    }
+  }, [mode, dataset]);
+
+  const openRecord = (path: string) => {
+    setSelectedPath(path);
+    api.readRecordFile(dataset, path).then((res) => setRecContent({ path: res.path, text: res.text }));
+  };
+
+  if (!mode) return null;
+
+  const filteredRecords = records.filter(
+    (r) => !recQuery.trim() || JSON.stringify(r).toLowerCase().includes(recQuery.toLowerCase()),
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-stone-900/25 backdrop-blur-[1px]" onClick={onClose}>
+      <div
+        className="flex h-full w-full max-w-4xl flex-col border-l border-stone-200 bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            {mode === 'ledger' ? (
+              <Database className="h-4 w-4 text-stone-700" />
+            ) : (
+              <BookOpen className="h-4 w-4 text-stone-700" />
+            )}
+            <div>
+              <h2 className="text-base font-semibold text-stone-900">
+                {mode === 'ledger' ? 'General Ledger Explorer' : 'Company Records (Free Downloads)'}
+              </h2>
+              <p className="text-sm text-stone-500">
+                {mode === 'ledger'
+                  ? 'Zero-cost DuckDB search across every journal entry. Click any row to investigate.'
+                  : 'Policies, disclosures, delegations, authority matrix, access rights & board papers (0 metered units).'}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Drawer Body */}
+        {mode === 'ledger' ? (
+          <div className="flex flex-1 flex-col overflow-hidden p-5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchLedger(0);
+              }}
+              className="flex flex-wrap gap-2"
+            >
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-stone-400" />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search entry ID, memo, vendor, employee, doc number..."
+                  className="w-full rounded-lg border border-stone-300 bg-white py-2 pr-3 pl-9 text-sm text-stone-900 placeholder-stone-400 focus:border-stone-900 focus:outline-none"
+                />
+              </div>
+              <select
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 focus:border-stone-900 focus:outline-none"
+              >
+                {SOURCES.map((s) => (
+                  <option key={s} value={s}>
+                    {s || 'All Sources'}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value)}
+                className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm text-stone-700 focus:border-stone-900 focus:outline-none"
+              >
+                <option value="amount_desc">Largest first</option>
+                <option value="date_desc">Newest first</option>
+                <option value="date_asc">Oldest first</option>
+              </select>
+              <button
+                type="submit"
+                className="rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-800"
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="mt-3 flex items-center justify-between text-sm text-stone-500">
+              <span className="tabular-nums">{total.toLocaleString()} matching entries</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  disabled={offset === 0 || loadingLedger}
+                  onClick={() => searchLedger(Math.max(0, offset - 35))}
+                  className="rounded border border-stone-200 p-1 hover:bg-stone-50 disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="font-mono text-sm tabular-nums">
+                  {total ? `${offset + 1}–${Math.min(offset + 35, total)}` : '0'}
+                </span>
+                <button
+                  disabled={offset + 35 >= total || loadingLedger}
+                  onClick={() => searchLedger(offset + 35)}
+                  className="rounded border border-stone-200 p-1 hover:bg-stone-50 disabled:opacity-35"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex-1 overflow-auto rounded-lg border border-stone-200">
+              <table className="w-full text-left text-sm">
+                <thead className="sticky top-0 border-b border-stone-200 bg-stone-50 text-sm font-medium text-stone-500">
+                  <tr>
+                    <th className="px-3 py-2.5">Entry</th>
+                    <th className="px-3 py-2.5">Date</th>
+                    <th className="px-3 py-2.5">Memo</th>
+                    <th className="px-3 py-2.5 text-right">Amount</th>
+                    <th className="px-3 py-2.5 text-right">PBC</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {items.map((item) => (
+                    <tr
+                      key={item.entry_id}
+                      onClick={() => {
+                        onInvestigateEntry(item.entry_id);
+                        onClose();
+                      }}
+                      className="cursor-pointer transition hover:bg-stone-50"
+                    >
+                      <td className="px-3 py-2.5 font-mono text-sm font-medium text-stone-900">
+                        {item.entry_id}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-sm text-stone-500 tabular-nums">
+                        {item.posting_date}
+                      </td>
+                      <td className="max-w-xs truncate px-3 py-2.5 text-stone-700">
+                        <span className="mr-1.5 rounded bg-stone-100 px-1.5 py-0.5 text-xs text-stone-600">
+                          {item.source}
+                        </span>
+                        {item.memo}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-sm font-medium text-stone-900 tabular-nums">
+                        {fmtMoney(item.total_debit)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {item.pbc_cached ? (
+                          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-700">
+                            Available
+                          </span>
+                        ) : (
+                          <span className="font-mono text-sm text-stone-500">1 unit</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="grid flex-1 grid-cols-12 overflow-hidden">
+            <div className="col-span-4 flex flex-col border-r border-stone-200 bg-stone-50/50 p-3 overflow-hidden">
+              <input
+                value={recQuery}
+                onChange={(e) => setRecQuery(e.target.value)}
+                placeholder="Filter policies, disclosures..."
+                className="mb-2.5 w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm focus:border-stone-900 focus:outline-none"
+              />
+              <div className="flex-1 space-y-0.5 overflow-y-auto">
+                {filteredRecords.map((r, i) => {
+                  const path = r.path || r.Path || Object.values(r)[0] || '';
+                  const active = selectedPath === path;
+                  return (
+                    <button
+                      key={i}
+                      onClick={() => openRecord(path)}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${
+                        active
+                          ? 'bg-stone-900 font-medium text-white'
+                          : 'text-stone-700 hover:bg-stone-200/60'
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                      <span className="truncate font-mono text-sm">{path}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="col-span-8 flex flex-col overflow-hidden p-5">
+              <div className="mb-3 flex items-center justify-between border-b border-stone-200 pb-2.5">
+                <span className="font-mono text-sm font-medium text-stone-900">
+                  {recContent?.path || 'Select a record'}
+                </span>
+                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-700">
+                  Free record · 0 units
+                </span>
+              </div>
+              <pre className="flex-1 overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap text-stone-800">
+                {recContent?.text || 'Select a file from the left list.'}
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

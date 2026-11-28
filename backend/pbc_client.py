@@ -357,6 +357,50 @@ class AuditClueClient:
         d.pop("parsed_json", None)
         return d
 
+    def analyze_document_with_ai(self, document_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Run Gemini Vision (for images/scanned PDFs) or Gemini semantic analysis on a cached PBC document and persist to SQLite."""
+        from backend.llm_extractor import analyze_correspondence_semantic, extract_visual_document, is_llm_configured
+
+        doc = self.get_document_by_id(document_id)
+        if not doc:
+            raise KeyError(f"Unknown document_id: {document_id}")
+        if not is_llm_configured():
+            raise RuntimeError("GEMINI_API_KEY is not configured in .env")
+
+        parsed = doc.get("parsed") or {}
+        local_path = Path(doc["local_path"]) if doc.get("local_path") else None
+        if not local_path or not local_path.exists():
+            raise FileNotFoundError(f"Local file missing for {document_id}")
+
+        kind = parsed.get("kind", "")
+        is_visual = kind == "image" or (doc.get("content_type") or "").startswith("image/") or (
+            kind == "pdf" and parsed.get("ocr_used")
+        )
+
+        if is_visual and (force or not parsed.get("vision_extraction")):
+            vis = extract_visual_document(local_path, doc.get("content_type", ""))
+            if vis and "_error" not in vis:
+                from backend.doc_parser import _format_vision_text
+
+                parsed["vision_extraction"] = vis
+                parsed["ocr_used"] = True
+                parsed["ocr_engine"] = "gemini-vision"
+                parsed["text"] = _format_vision_text(vis)
+        elif not is_visual and (force or not parsed.get("ai_analysis")):
+            ai_res = analyze_correspondence_semantic(doc["filename"], parsed.get("text", ""))
+            if ai_res and "_error" not in ai_res:
+                parsed["ai_analysis"] = ai_res
+            elif ai_res and "_error" in ai_res:
+                raise RuntimeError(ai_res["_error"])
+
+        with self._conn() as c:
+            c.execute(
+                "UPDATE documents SET parsed_json = ? WHERE document_id = ?",
+                (json.dumps(parsed), document_id),
+            )
+        doc["parsed"] = parsed
+        return doc
+
     def get_unavailable_for_transactions(self, tx_ids: list[str]) -> list[dict[str, Any]]:
         if not tx_ids:
             return []
