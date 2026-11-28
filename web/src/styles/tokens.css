@@ -1,0 +1,172 @@
+:root {
+  color-scheme: light dark;
+
+  /* Spacing scale (rem-based so Presentation Mode 125% scales spacing and hit targets) */
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.5rem;
+  --space-2xl: 4rem;
+  --space-3xl: 6rem;
+
+  /* Fixed app type scale (1.2 minor third) */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.44rem;
+  --text-2xl: 1.728rem;
+  --text-3xl: 2.074rem;
+  --text-display-s: 1.44rem;
+  --text-display: 1.728rem;
+  --text-section: 1.2rem;
+  --text-title: 1rem;
+  --text-lead: 1rem;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: linear(
+    0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+    1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%,
+    1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%,
+    0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-medium: 360ms;
+  --dur-hero: 900ms;
+
+  /* Layout & z-index */
+  --container: 1440px;
+  --gutter: 1.5rem;
+  --gap-columns: 1.5rem;
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+
+  /* Default: Console paper (warm alabaster canvas, crisp elevated sheet) */
+  --color-paper: oklch(97.2% 0.006 85);
+  --color-paper-2: oklch(99.3% 0.002 85);
+  --color-paper-3: oklch(94.8% 0.006 85);
+
+  --color-ink: oklch(18% 0.01 60);
+  --color-ink-2: oklch(34% 0.01 60);
+  --color-muted: oklch(48% 0.01 60);
+
+  --color-rule: oklch(89% 0.007 85);
+  --color-rule-2: oklch(78% 0.009 85);
+
+  --color-accent: oklch(45% 0.14 70);
+  --color-accent-ink: oklch(98.5% 0.005 85);
+  --color-accent-soft: oklch(94.5% 0.03 75);
+  --color-focus: oklch(45% 0.14 70);
+
+  --color-cool: oklch(45% 0.14 250);
+  --color-cool-soft: oklch(94% 0.025 250);
+
+  --color-ok: oklch(44% 0.13 150);
+  --color-ok-soft: oklch(94% 0.025 150);
+  --color-bad: oklch(45% 0.18 25);
+  --color-bad-soft: oklch(94% 0.03 25);
+  --color-bad-fill: oklch(43% 0.17 25);
+  --color-bad-ink: oklch(98.5% 0.005 85);
+
+  --color-error: var(--color-bad);
+  --color-success: var(--color-ok);
+  --color-scrim: oklch(19% 0.01 60 / 0.38);
+
+  /* Typography */
+  --font-serif: "Newsreader", ui-serif, Georgia, serif;
+  --font-display: "Host Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-body: var(--font-display);
+  --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+  --font-mono: var(--font-outlier);
+
+  /* Geometry */
+  --radius-card: 10px;
+  --radius-pill: 6px;
+  --radius-chip: 4px;
+  --rule-hair: 1px;
+  --shadow-card: none;
+  --shadow-overlay: 0 12px 32px -8px oklch(19% 0.015 60 / 0.14);
+  --tracking-display: -0.03em;
+  --display-weight: 500;
+}
+
+/* Console graphite (dark colourway, parity re-derivation) */
+[data-mode="dark"] {
+  color-scheme: dark;
+  --color-paper: oklch(17% 0.008 250);
+  --color-paper-2: oklch(21% 0.009 250);
+  --color-paper-3: oklch(13.5% 0.007 250);
+
+  --color-ink: oklch(95% 0.005 250);
+  --color-ink-2: oklch(83% 0.008 250);
+  --color-muted: oklch(71% 0.01 250);
+
+  --color-rule: oklch(31% 0.01 250);
+  --color-rule-2: oklch(42% 0.012 250);
+
+  --color-accent: oklch(82% 0.15 80);
+  --color-accent-ink: oklch(18% 0.04 75);
+  --color-accent-soft: oklch(24% 0.05 80);
+  --color-focus: oklch(82% 0.15 80);
+
+  --color-cool: oklch(77% 0.12 245);
+  --color-cool-soft: oklch(29% 0.05 245);
+
+  --color-ok: oklch(76% 0.15 150);
+  --color-ok-soft: oklch(24.5% 0.03 150);
+  --color-bad: oklch(70% 0.17 25);
+  --color-bad-soft: oklch(24.5% 0.035 25);
+  --color-bad-fill: oklch(52% 0.17 25);
+  --color-bad-ink: oklch(98% 0.005 85);
+
+  --color-error: var(--color-bad);
+  --color-success: var(--color-ok);
+  --color-scrim: oklch(10% 0.01 250 / 0.72);
+  --shadow-overlay: 0 16px 40px -8px oklch(6% 0.01 250 / 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode]) {
+    color-scheme: dark;
+    --color-paper: oklch(17% 0.008 250);
+    --color-paper-2: oklch(21% 0.009 250);
+    --color-paper-3: oklch(13.5% 0.007 250);
+    --color-ink: oklch(95% 0.005 250);
+    --color-ink-2: oklch(83% 0.008 250);
+    --color-muted: oklch(71% 0.01 250);
+    --color-rule: oklch(31% 0.01 250);
+    --color-rule-2: oklch(42% 0.012 250);
+    --color-accent: oklch(82% 0.15 80);
+    --color-accent-ink: oklch(18% 0.04 75);
+    --color-accent-soft: oklch(24% 0.05 80);
+    --color-focus: oklch(82% 0.15 80);
+    --color-cool: oklch(77% 0.12 245);
+    --color-cool-soft: oklch(29% 0.05 245);
+    --color-ok: oklch(76% 0.15 150);
+    --color-ok-soft: oklch(24.5% 0.03 150);
+    --color-bad: oklch(70% 0.17 25);
+    --color-bad-soft: oklch(24.5% 0.035 25);
+    --color-error: var(--color-bad);
+    --color-success: var(--color-ok);
+    --color-scrim: oklch(10% 0.01 250 / 0.72);
+  }
+}
+
+/* Presentation mode: 125% root scale, widescreen 1920x1080 stage container */
+html[data-presentation="true"] {
+  font-size: 125%;
+  --container: 1840px;
+}

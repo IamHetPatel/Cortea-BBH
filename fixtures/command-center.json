@@ -1,0 +1,69 @@
+{
+  "fixtureNote": "Sample fixture data for UI layout verification only. Uses clearly synthetic IDs (FIXTURE-####) and never represents real Cortea findings.",
+  "people": [
+    {
+      "id": "FIX-P-001",
+      "name": "Sample Lead A",
+      "employeeId": "FIX-EMP-01",
+      "role": "Procurement Manager",
+      "department": "Operations",
+      "suspicion": 0.96,
+      "severity": "high",
+      "status": "ready",
+      "citedEntries": ["FIXTURE-0001"],
+      "citedDocuments": ["DOC-FIXTURE-001"],
+      "isFixture": true
+    },
+    {
+      "id": "FIX-P-002",
+      "name": "Sample Lead B",
+      "employeeId": "FIX-EMP-02",
+      "role": "Accounts Payable Specialist",
+      "department": "Finance",
+      "suspicion": 0.62,
+      "severity": "medium",
+      "status": "unproven",
+      "citedEntries": ["FIXTURE-0002"],
+      "citedDocuments": [],
+      "isFixture": true
+    },
+    {
+      "id": "FIX-P-003",
+      "name": "Sample Colleague C",
+      "employeeId": "FIX-EMP-03",
+      "role": "AP Clerk",
+      "department": "Finance",
+      "suspicion": 0.04,
+      "severity": "low",
+      "status": "cleared",
+      "citedEntries": ["FIXTURE-0003"],
+      "citedDocuments": ["DOC-FIXTURE-002"],
+      "clearanceReason": "Sample fixture: routine invoice entry within role access rights.",
+      "isFixture": true
+    }
+  ],
+  "nextBestRequest": {
+    "id": "plan-fixture-01",
+    "personId": "FIX-P-002",
+    "personName": "Sample Lead B",
+    "candidateEntryNumbers": ["FIXTURE-0001", "FIXTURE-0002", "FIXTURE-0003"],
+    "cachedEntryNumbers": ["FIXTURE-0001"],
+    "rationale": "Sample fixture batch preview: 1 cached synthetic ID excluded from metered cost.",
+    "estimatedUnits": 2,
+    "expectedGain": 0.41,
+    "isFixture": true
+  },
+  "activity": [
+    {
+      "id": "act-fixture-01",
+      "timestamp": "2026-11-28T18:00:00Z",
+      "kind": "pbc_cached",
+      "actor": "Sample fixture",
+      "summary": "Cached synthetic fixture lookup reused without spending a metered unit.",
+      "entryNumbers": ["FIXTURE-0001"],
+      "documentIds": ["DOC-FIXTURE-001"],
+      "unitsDelta": 0,
+      "isFixture": true
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "fixtureNote": "Sample fixture dossier overlay for UI layout verification only. Uses synthetic IDs (FIXTURE-####) and never represents real Cortea findings.",
+  "overlays": {
+    "p-00262": {
+      "status": "ready",
+      "suspicion": 0.96,
+      "severity": "high",
+      "citedEntries": ["FIXTURE-0001"],
+      "citedDocuments": ["DOC-FIXTURE-001"],
+      "summary": "Sample fixture overlay: demonstrates ready-to-accuse dossier with synthetic entry and document IDs.",
+      "signals": [
+        {
+          "id": "sig-fixture-01",
+          "personId": "p-00262",
+          "label": "Sample fixture signal: Payee bank detail contradiction",
+          "weight": 50,
+          "entryNumbers": ["FIXTURE-0001"],
+          "documentIds": ["DOC-FIXTURE-001"],
+          "explanation": "Synthetic fixture signal demonstrating how an engine finding links an entry to a received PBC document.",
+          "isFixture": true
+        }
+      ],
+      "documents": [
+        {
+          "id": "DOC-FIXTURE-001",
+          "entryNumber": "FIXTURE-0001",
+          "kind": "pdf",
+          "downloadPath": "/fixtures/DOC-FIXTURE-001.pdf",
+          "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+          "facts": [
+            {
+              "id": "fact-fix-1",
+              "label": "Payee IBAN",
+              "value": "DE89 3704 0044 0532 0130 00",
+              "ledgerField": "memo",
+              "ledgerValue": "Vendor master IBAN differs",
+              "relation": "contradiction",
+              "confidence": 0.98
+            }
+          ],
+          "isFixture": true
+        }
+      ],
+      "whyNotThemNote": "Sample fixture: neighbouring preparer acted within standard AP clerk access rights."
+    }
+  }
+}

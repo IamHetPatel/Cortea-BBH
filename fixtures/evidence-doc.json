@@ -1,0 +1,59 @@
+{
+  "fixtureNote": "Sample fixture documents (PDF, HTML, CSV, image) for Evidence Viewer verification only. Uses synthetic IDs (DOC-FIXTURE-###) and never represents real Cortea findings.",
+  "documents": [
+    {
+      "id": "DOC-FIXTURE-001",
+      "entryNumber": "FIXTURE-0001",
+      "kind": "html",
+      "downloadPath": "/fixtures/DOC-FIXTURE-001.html",
+      "sha256": "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce",
+      "title": "Sample Supplier Invoice (HTML Fixture)",
+      "htmlPreview": "<div style='font-family:sans-serif;padding:12px;font-size:13px;line-height:1.5'><strong>SYNTHETIC FIXTURE INVOICE</strong><br/>Invoice Ref: INV-FIX-9001<br/>Payee Bank IBAN: DE89 3704 0044 0532 0130 00<br/>Amount: $4,214.16<br/>Goods Receipt: None on file</div>",
+      "facts": [
+        {
+          "id": "fx-fact-1",
+          "label": "Payee IBAN",
+          "value": "DE89 3704 0044 0532 0130 00",
+          "ledgerField": "memo",
+          "ledgerValue": "Vendor master bank details differ",
+          "relation": "contradiction",
+          "confidence": 0.98
+        },
+        {
+          "id": "fx-fact-2",
+          "label": "Invoice amount",
+          "value": "$4,214.16",
+          "ledgerField": "amount",
+          "ledgerValue": "$4,214.16",
+          "relation": "match",
+          "confidence": 0.99
+        }
+      ],
+      "isFixture": true
+    },
+    {
+      "id": "DOC-FIXTURE-002",
+      "entryNumber": "FIXTURE-0002",
+      "kind": "csv",
+      "downloadPath": "/fixtures/DOC-FIXTURE-002.csv",
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "title": "Sample Stores Receiving Log (CSV Fixture)",
+      "csvRows": [
+        ["Date", "PO Ref", "Supplier", "Received By", "Status"],
+        ["2025-04-12", "PO-FIX-401", "Sample Vendor LLC", "Stores Clerk", "No physical receipt"]
+      ],
+      "facts": [
+        {
+          "id": "fx-fact-3",
+          "label": "Stores receipt status",
+          "value": "No physical receipt",
+          "ledgerField": "account",
+          "ledgerValue": "Posted as received inventory",
+          "relation": "contradiction",
+          "confidence": 0.91
+        }
+      ],
+      "isFixture": true
+    }
+  ]
+}

@@ -1,0 +1,356 @@
+/* Audit Clue — Purposeful Motion Choreography (v3)
+ * Only animates: transform, opacity, clip-path, stroke-dashoffset, @property, grid-template-rows.
+ * Every animation collapses gracefully under prefers-reduced-motion: reduce. */
+
+@property --ac-count {
+  syntax: "<integer>";
+  initial-value: 0;
+  inherits: false;
+}
+
+/* 1. First-load headline line-by-line clip-path mask reveal */
+@keyframes ac-mask-rise {
+  from {
+    opacity: 0;
+    clip-path: inset(100% 0 0 0);
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+    transform: translateY(0);
+  }
+}
+
+.ac-reveal-line {
+  display: block;
+  animation: ac-mask-rise var(--dur-medium) var(--ease-out) both;
+}
+
+.ac-reveal-line--2 {
+  animation-delay: 80ms;
+}
+
+/* 2. Chart stroke-dashoffset draw + delayed peak labels */
+@keyframes ac-stroke-draw {
+  from {
+    stroke-dashoffset: var(--ac-path-len, 1000);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ac-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ac-chart-line {
+  stroke-dasharray: var(--ac-path-len, 1000);
+  stroke-dashoffset: var(--ac-path-len, 1000);
+  animation: ac-stroke-draw 1000ms var(--ease-out) 120ms forwards;
+}
+
+.ac-chart-label {
+  opacity: 0;
+  animation: ac-fade-in var(--dur-short) var(--ease-out) 900ms forwards;
+}
+
+/* 3. Lead row rise + stagger (first 8 rows) */
+@keyframes ac-row-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-row-enter {
+  animation: ac-row-rise var(--dur-medium) var(--ease-out) both;
+  animation-delay: calc(var(--row-idx, 0) * 60ms);
+}
+
+/* 4. Sidebar spring slide-in + evidence-chain spine draw + node pop */
+@keyframes ac-sidebar-in {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ac-spine-draw {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes ac-node-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ac-sidebar-enter {
+  animation: ac-sidebar-in var(--dur-medium) var(--ease-spring) both;
+}
+
+.ac-spine-line {
+  transform-origin: top center;
+  animation: ac-spine-draw 500ms var(--ease-out) 80ms both;
+}
+
+.ac-chain-node {
+  animation: ac-node-pop var(--dur-short) var(--ease-spring) both;
+  animation-delay: calc(140ms + var(--node-idx, 0) * 110ms);
+}
+
+/* 5. Smooth grid-template-rows disclosure expand ("Why not them?") */
+.ac-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--dur-short) var(--ease-out);
+}
+
+.ac-disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.ac-disclosure__inner {
+  overflow: hidden;
+}
+
+.ac-disclosure__content {
+  opacity: 0;
+  transition: opacity var(--dur-micro) var(--ease-out) 60ms;
+}
+
+.ac-disclosure[data-open="true"] .ac-disclosure__content {
+  opacity: 1;
+}
+
+/* 6. Evidence & Accusation modals + paper slide-in + pen-stroke circle + discrepancy pulse */
+@keyframes ac-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ac-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ac-paper-slide {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ac-pen-circle {
+  from {
+    stroke-dashoffset: 420;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ac-tick-draw {
+  from {
+    stroke-dashoffset: 32;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ac-discrepancy-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-bad) 36%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--color-bad) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-bad) 0%, transparent);
+  }
+}
+
+.ac-scrim {
+  animation: ac-scrim-in 200ms var(--ease-out) both;
+}
+
+.ac-modal {
+  animation: ac-modal-in var(--dur-medium) var(--ease-spring) both;
+}
+
+.ac-paper-sheet {
+  animation: ac-paper-slide var(--dur-medium) var(--ease-out) 90ms both;
+}
+
+.ac-pen-circle {
+  stroke-dasharray: 420;
+  stroke-dashoffset: 420;
+  animation: ac-pen-circle 600ms var(--ease-out) 260ms forwards;
+}
+
+.ac-tick-path {
+  stroke-dasharray: 32;
+  stroke-dashoffset: 32;
+  animation: ac-tick-draw 260ms var(--ease-out) calc(260ms + var(--tick-idx, 0) * 100ms) forwards;
+}
+
+.ac-discrepancy-row {
+  animation: ac-discrepancy-pulse 800ms var(--ease-out) 520ms 1;
+}
+
+/* 7. Request tray spring rise + chip fly-in */
+@keyframes ac-tray-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ac-tray-enter {
+  animation: ac-tray-in var(--dur-medium) var(--ease-spring) both;
+}
+
+/* 8. Command palette & popovers (160ms) */
+@keyframes ac-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ac-popover {
+  animation: ac-popover-in 160ms var(--ease-out) both;
+}
+
+/* 9. Practice result stamp */
+@keyframes ac-stamp-in {
+  from {
+    opacity: 0;
+    transform: scale(1.3);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ac-stamp {
+  animation: ac-stamp-in var(--dur-short) var(--ease-out) both;
+}
+
+/* 10. Scroll-driven header hairline (progressive enhancement) */
+@supports (animation-timeline: scroll()) {
+  @keyframes ac-header-hairline {
+    from {
+      border-bottom-color: transparent;
+    }
+    to {
+      border-bottom-color: var(--color-rule);
+    }
+  }
+
+  .ac-scroll-header {
+    animation: ac-header-hairline linear both;
+    animation-timeline: scroll(root);
+    animation-range: 0px 48px;
+  }
+}
+
+/* 11. View Transitions circular theme reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+@keyframes ac-theme-circle {
+  from {
+    clip-path: circle(0% at var(--theme-x, 92%) var(--theme-y, 28px));
+  }
+  to {
+    clip-path: circle(150% at var(--theme-x, 92%) var(--theme-y, 28px));
+  }
+}
+
+html.ac-theme-transition::view-transition-new(root) {
+  animation: ac-theme-circle 420ms var(--ease-out) both;
+}
+
+/* 12. Reduced motion: instant or 1-frame fades, zero draw/spring effects */
+@media (prefers-reduced-motion: reduce) {
+  .ac-reveal-line,
+  .ac-chart-line,
+  .ac-chart-label,
+  .ac-row-enter,
+  .ac-sidebar-enter,
+  .ac-spine-line,
+  .ac-chain-node,
+  .ac-scrim,
+  .ac-modal,
+  .ac-paper-sheet,
+  .ac-pen-circle,
+  .ac-tick-path,
+  .ac-discrepancy-row,
+  .ac-tray-enter,
+  .ac-popover,
+  .ac-stamp {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    stroke-dashoffset: 0 !important;
+    clip-path: none !important;
+  }
+
+  .ac-disclosure,
+  .ac-disclosure__content {
+    transition: none !important;
+  }
+}

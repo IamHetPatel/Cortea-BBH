@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" data-mode="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Audit Clue — Cortea Investigation Workspace</title>
+    <script>
+      (function () {
+        try {
+          var savedMode = localStorage.getItem("cortea-mode");
+          if (savedMode === "light" || savedMode === "dark") {
+            document.documentElement.dataset.mode = savedMode;
+          }
+          var savedPres = localStorage.getItem("cortea-presentation");
+          if (savedPres === "true") {
+            document.documentElement.dataset.presentation = "true";
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
