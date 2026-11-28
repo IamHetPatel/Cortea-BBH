@@ -101,16 +101,19 @@ Capture and honor these recurring patterns from our collaboration:
 
 ### Standard Verification Commands
 ```bash
-# 1. Backend SOTA, attribution, verdict & cold-start VoI test suite (8 tests)
+# 1. Full Backend & Analysis Merge-Safety Regression Suite (21 unittest checks, 0 API calls)
+PYTHONPATH=. .venv/bin/python -m unittest tests/test_regression_suite.py -v
+
+# 2. Backend SOTA, attribution, verdict & cold-start VoI test suite (9 tests)
 PYTHONPATH=. .venv/bin/python tests/test_sota_upgrades.py
 
-# 2. Frontend TypeScript + Vite production build
+# 3. Frontend TypeScript + Vite production build
 cd frontend && npm run build
 
-# 3. Playwright golden screenshot & browser-history regression suite (7 tests)
+# 4. Playwright golden screenshot & browser-history regression suite (8 tests)
 cd frontend && npm run test:golden
 
-# 4. Update golden baselines after intentional UI changes (then visually inspect PNGs!)
+# 5. Update golden baselines after intentional UI changes (then visually inspect PNGs!)
 cd frontend && npm run test:golden:update
 ```
 
