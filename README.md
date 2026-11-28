@@ -48,6 +48,9 @@ npm --prefix web run dev                            # then Session menu (...) ->
 - Without `--live` the UI shows a read-only banner and nothing can reach Cortea. With `--live`, `POST /engine/practice/pbc` takes at most 3 entry numbers, drops entries already held or asked for, needs an `Idempotency-Key`, then parses the new documents and reruns the document detectors; `POST /engine/practice/accuse` is sent only for a hypothesis whose five proof slots are filled (no veto), with entries, documents and reasoning built by the engine, and is logged in the `ui_accusation_log` table.
 - Engine on another port: `ENGINE_URL=http://127.0.0.1:8801 npm --prefix web run dev`. `VITE_ENGINE_BASE_URL` still overrides the `/engine` base for a non-proxied setup.
 
+### Security and Aikido
+See `SECURITY.md`. To run the engine API under Aikido Zen: `pip install ".[security]"`, set `AIKIDO_TOKEN` in `.env`, then `python3 -m engine.secure practice --port 8800` (same arguments as `engine.api`).
+
 ### 6. Build and verification
 ```bash
 npm --prefix web run build

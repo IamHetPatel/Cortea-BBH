@@ -1,0 +1,14 @@
+[project]
+name = "cortea-bbh-engine"
+version = "0.1.0"
+description = "Fraud investigation engine for the Cortea 'Audit Clue' track: free-data leads, document proof slots, request planner"
+requires-python = ">=3.11"
+# The engine and its tests use the Python standard library only.
+dependencies = []
+
+[project.optional-dependencies]
+# Aikido Zen in-app firewall for `python3 -m engine.secure` (AGPL-3.0-or-later, not vendored).
+security = ["aikido_zen>=1.2.38"]
+
+[tool.setuptools]
+packages = ["engine"]

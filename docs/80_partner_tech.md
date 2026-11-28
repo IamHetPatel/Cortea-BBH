@@ -60,9 +60,20 @@ df = c.query_df("SELECT approved_by, count(), sum(amount) FROM ledger GROUP BY 1
 ```
 Use `DESCRIBE file('ledger.csv')` in clickhouse-local (`curl https://clickhouse.com/ | sh`) to get inferred types for the DDL. Set the password or the default user has no network access in Docker.
 
-## 3. Aikido — security report (side prize "Most Secure Build")
+## 3. Aikido — security (side prize "Most Secure Build")
 
-app.aikido.dev → sign in with GitHub → authorise the repo → results within a minute. Free tier: 10 repos, SAST, SCA, secrets, IaC. Submit a screenshot of the final report with the submission. Do it Saturday night, fix findings, rescan Sunday morning. Local scanner exists for Apple Silicon (`Settings > Integrations > Local scanner`) and via Docker `aikidosecurity/local-scanner`. Keep `.env` out of git from the first commit; secrets scanning will flag history.
+**Status (29 Nov):** done in code; the dashboard scan needs a team member's GitHub sign-in.
+- `SECURITY.md`: the controls, each with the file that enforces it.
+- `python3 -m engine.secure <dataset> [--live]`: the engine API with Aikido Zen loaded first (`pip install ".[security]"`, `AIKIDO_TOKEN` in `.env`). Zen does not support the standard-library server as a framework, so it covers sqlite3 and outbound HTTP here; request blocking needs FastAPI/Flask/Django. For a FastAPI backend, put `import aikido_zen; aikido_zen.protect()` above every import.
+- Pre-scan clean-up: git history has no secrets on any branch; `npm audit` is at 0 after moving dev-only `puppeteer-core` to 25.19.0; the engine has no third-party Python dependencies.
+
+**To do (needs the account):**
+1. app.aikido.dev → sign in with GitHub → authorise `Cortea-BBH` → wait for the first scan (about a minute).
+2. Fix or justify each finding. Likely false positives: f-string SQL that only inserts constant table names (values are parameters).
+3. Zen: Zen → Add app → Generate token → `AIKIDO_TOKEN=` in `.env`; run `python3 -m engine.secure practice` once so the app shows up.
+4. Screenshot the report for the submission; rescan Sunday morning after the freeze.
+
+Not used: the `AikidoSec/github-actions-workflow` action. Aikido's README no longer recommends it (use dashboard PR gating), and its free tier blocks on dependency findings only.
 
 ## 4. Vonage Verify v2 — partner sign-off on accusations (side prize "Lock It Down with 2FA")
 
