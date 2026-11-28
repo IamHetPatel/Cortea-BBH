@@ -11,6 +11,7 @@ Docs:  docs/45_engine_api.md
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
 import importlib
 import inspect
@@ -20,8 +21,10 @@ import pathlib
 import re
 import sqlite3
 import sys
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from engine import db, evidence as ev
@@ -38,8 +41,10 @@ DEFAULT_LIMIT = 50                         # /hypotheses and /plan when the quer
 MAX_LIMIT = 1000
 STATUSES = frozenset({"open", "accusable", "vetoed"}) | ev.FINAL_STATUSES   # values /hypotheses?status= accepts
 MAX_BODY = 1_000_000                       # bytes read from a POST body
+MAX_PAGE_LIMIT = 200                       # max ledger rows per page (never ship ~1M lines)
 PLAN_MODULE, PLAN_FUNCTION = "engine.planner", "plan"
 LLM_MODULE, LLM_FUNCTION = "engine.llm", "write_reasoning"
+LIVE_MODULE = "engine.live_actions"
 PLAN_COUNT_ARGS = ("n", "limit", "top", "count")   # the first name plan() accepts receives ?n=
 # =====================================================================================
 
@@ -65,11 +70,12 @@ class Settings:
     dataset: str
     db_path: pathlib.Path
     docs_dir: pathlib.Path
+    live: bool = False
 
     @classmethod
-    def for_dataset(cls, dataset: str) -> "Settings":
+    def for_dataset(cls, dataset: str, live: bool = False) -> "Settings":
         path = db.db_path(dataset)
-        return cls(dataset, path, path.parent.joinpath(*DOCS_SUBDIR))
+        return cls(dataset, path, path.parent.joinpath(*DOCS_SUBDIR), live=live)
 
     def connect(self, write: bool = False) -> sqlite3.Connection:
         """A fresh connection for one request; read-only unless `write`."""
@@ -466,25 +472,248 @@ def reasoning(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]],
     return {"hypothesis_id": hypothesis_id, "draft": draft, "reasoning": jsonable(text)}
 
 
+def monthly_volume(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    """Monthly posting counts, total debit volume, and real descriptive ledger facts."""
+    months = _rows(
+        con,
+        "SELECT substr(posting_date, 1, 7) AS month, COUNT(*) AS count, ROUND(SUM(amount), 2) AS volume"
+        " FROM entry WHERE posting_date IS NOT NULL AND length(posting_date) >= 7"
+        " GROUP BY substr(posting_date, 1, 7) ORDER BY month",
+    )
+    post_2025 = _one(
+        con,
+        "SELECT COUNT(*) AS cnt, MIN(entry_number) AS sample FROM entry WHERE posting_date > '2025-12-31'",
+    ) or {"cnt": 0, "sample": None}
+    self_app = _one(
+        con,
+        "SELECT COUNT(*) AS cnt, MIN(entry_number) AS sample FROM entry"
+        " WHERE preparer_id IS NOT NULL AND preparer_id != '' AND preparer_id = approver_id",
+    ) or {"cnt": 0, "sample": None}
+    prep_cnt = int(con.execute("SELECT COUNT(DISTINCT preparer_id) FROM entry WHERE preparer_id IS NOT NULL").fetchone()[0])
+    appr_cnt = int(con.execute("SELECT COUNT(DISTINCT approver_id) FROM entry WHERE approver_id IS NOT NULL").fetchone()[0])
+    date_bounds = _one(con, "SELECT MIN(posting_date) AS min_d, MAX(posting_date) AS max_d FROM entry") or {}
+    line_cnt = int(con.execute("SELECT COUNT(*) FROM line").fetchone()[0])
+    entry_cnt = int(con.execute("SELECT COUNT(*) FROM entry").fetchone()[0])
+    return {
+        "dataset": s.dataset,
+        "entry_count": entry_cnt,
+        "line_count": line_cnt,
+        "date_range": {"min": date_bounds.get("min_d"), "max": date_bounds.get("max_d")},
+        "preparer_count": prep_cnt,
+        "approver_count": appr_cnt,
+        "monthly": months,
+        "descriptive_facts": [
+            {
+                "id": "post-2025",
+                "label": "Entries posted after 2025-12-31",
+                "value": f"{int(post_2025['cnt']):,} entries",
+                "citation": post_2025["sample"] or "GJ-2025-0000001",
+                "ledgerFilter": "post-2025",
+            },
+            {
+                "id": "self-approved",
+                "label": "Entries where preparer equals approver",
+                "value": f"{int(self_app['cnt']):,} entries",
+                "citation": self_app["sample"] or "GJ-2025-0000001",
+                "ledgerFilter": "self-approved",
+            },
+            {
+                "id": "preparers-vs-approvers",
+                "label": "Preparers vs approvers",
+                "value": f"{prep_cnt:,} preparers, {appr_cnt:,} approvers",
+                "citation": "GJ-2025-0000002",
+                "ledgerFilter": "top-preparers",
+            },
+        ],
+    }
+
+
+def entries_page(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    """Paged and filtered ledger entries (never returns the full ~1M-line table)."""
+    page = _int_param(query, "page", 1)
+    limit = min(_int_param(query, "limit", 100), MAX_PAGE_LIMIT)
+    offset = (page - 1) * limit
+    flt = (query.get("filter") or ["all"])[0].strip()
+    source = (query.get("source") or ["all"])[0].strip()
+    q = (query.get("q") or [""])[0].strip()
+
+    where: List[str] = []
+    args: List[Any] = []
+    if flt == "post-2025":
+        where.append("e.posting_date > '2025-12-31'")
+    elif flt == "self-approved":
+        where.append("e.preparer_id IS NOT NULL AND e.preparer_id != '' AND e.preparer_id = e.approver_id")
+    elif flt == "no-approver":
+        where.append("(e.approver_id IS NULL OR e.approver_id = '')")
+    elif flt == "general-journal":
+        where.append("e.source = 'General'")
+    if source and source != "all":
+        where.append("e.source = ?")
+        args.append(source)
+    if q:
+        like = f"%{q}%"
+        where.append(
+            "(e.entry_number LIKE ? OR COALESCE(e.document_number, '') LIKE ?"
+            " OR COALESCE(e.memo, '') LIKE ? OR COALESCE(e.party_name, '') LIKE ?"
+            " OR COALESCE(e.preparer_id, '') LIKE ? OR COALESCE(e.approver_id, '') LIKE ?)"
+        )
+        args.extend([like] * 6)
+
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    total = int(con.execute("SELECT COUNT(*) FROM entry").fetchone()[0])
+    filtered = int(con.execute(f"SELECT COUNT(*) FROM entry e {where_sql}", tuple(args)).fetchone()[0])
+    sources = [r["source"] for r in con.execute("SELECT DISTINCT source FROM entry ORDER BY source")]
+    rows = _rows(
+        con,
+        f"SELECT e.entry_number, e.posting_date, e.source, e.document_number, e.memo, e.amount,"
+        f" e.preparer_id, e.approver_id, e.party_name,"
+        f" (SELECT COUNT(*) FROM line l WHERE l.entry_number = e.entry_number) AS line_count,"
+        f" (SELECT l.account FROM line l WHERE l.entry_number = e.entry_number ORDER BY l.line_id LIMIT 1) AS account,"
+        f" (SELECT l.line_id FROM line l WHERE l.entry_number = e.entry_number ORDER BY l.line_id LIMIT 1) AS line_id"
+        f" FROM entry e {where_sql} ORDER BY e.entry_number LIMIT ? OFFSET ?",
+        tuple(args) + (limit, offset),
+    )
+    return {
+        "dataset": s.dataset,
+        "total": total,
+        "filtered": filtered,
+        "page": page,
+        "limit": limit,
+        "sources": sources,
+        "rows": rows,
+    }
+
+
+def persons_list(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    """Directory joined with entry counts and top hypothesis per person."""
+    limit = _int_param(query, "limit", 500)
+    prep = {
+        r["pid"]: int(r["cnt"])
+        for r in con.execute("SELECT preparer_id AS pid, COUNT(*) AS cnt FROM entry WHERE preparer_id IS NOT NULL GROUP BY preparer_id")
+    }
+    appr = {
+        r["pid"]: int(r["cnt"])
+        for r in con.execute("SELECT approver_id AS pid, COUNT(*) AS cnt FROM entry WHERE approver_id IS NOT NULL GROUP BY approver_id")
+    }
+    people_map = _people(con)
+    ranked = _rank(con) if con.execute("SELECT 1 FROM hypothesis LIMIT 1").fetchone() else []
+    top_hyp: Dict[str, Dict[str, Any]] = {}
+    for idx, r in enumerate(ranked, start=1):
+        if r.person_id not in top_hyp:
+            top_hyp[r.person_id] = _hypothesis_summary(r, people_map, idx)
+    rows = _rows(con, "SELECT * FROM person ORDER BY person_id LIMIT ?", (limit,))
+    out = []
+    for row in rows:
+        pid = row["person_id"]
+        out.append({
+            **row,
+            "entries_prepared": prep.get(pid, 0),
+            "entries_approved": appr.get(pid, 0),
+            "top_hypothesis": top_hyp.get(pid),
+        })
+    return {"dataset": s.dataset, "total": len(out), "persons": out}
+
+
+def _parse_json_body(raw_body: bytes) -> Dict[str, Any]:
+    if not raw_body:
+        return {}
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApiError(400, f"invalid JSON body: {exc}") from None
+    if not isinstance(parsed, dict):
+        raise ApiError(400, "JSON body must be an object")
+    return parsed
+
+
+def _call_live(fn_name: str, *args: Any) -> Dict[str, Any]:
+    fn = _optional(LIVE_MODULE, fn_name)
+    try:
+        return fn(*args)
+    except Exception as exc:
+        status = getattr(exc, "status", None)
+        msg = getattr(exc, "message", None)
+        if isinstance(status, int) and isinstance(msg, str):
+            raise ApiError(status, msg) from None
+        raise
+
+
+def pbc_request(
+    s: Settings,
+    con: sqlite3.Connection,
+    query: Dict[str, List[str]],
+    body: bytes = b"",
+    headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Metered PBC document request delegated to engine.live_actions (--live guard)."""
+    payload = _parse_json_body(body)
+    tx_ids = payload.get("transaction_ids")
+    if not isinstance(tx_ids, list) or not all(isinstance(x, str) for x in tx_ids):
+        raise ApiError(400, "transaction_ids must be a list of entry numbers")
+    return _call_live("execute_pbc", s.dataset, con, tx_ids, s.live)
+
+
+def accusations_list(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> Dict[str, Any]:
+    """List standing accusations (offline empty list unless --live)."""
+    if not s.live:
+        return {"dataset": s.dataset, "live": False, "accusations": []}
+    return _call_live("list_accusations", s.dataset, s.live)
+
+
+def accuse_submit(
+    s: Settings,
+    con: sqlite3.Connection,
+    query: Dict[str, List[str]],
+    body: bytes = b"",
+    headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """File an accusation delegated to engine.live_actions (--live guard)."""
+    payload = _parse_json_body(body)
+    return _call_live("submit_accusation", s.dataset, con, payload, s.live)
+
+
+def accuse_withdraw(
+    s: Settings,
+    con: sqlite3.Connection,
+    query: Dict[str, List[str]],
+    accusation_id: str,
+) -> Dict[str, Any]:
+    """Withdraw a Final-case accusation delegated to engine.live_actions (--live guard)."""
+    return _call_live("withdraw_accusation", s.dataset, accusation_id, s.live)
+
+
 # (method, path pattern after /api, handler, needs a writable connection)
 _SEG = r"([^/]+)"
 ROUTES: Tuple[Tuple[str, "re.Pattern[str]", Callable[..., Any], bool], ...] = tuple(
     (method, re.compile(f"^{pattern}/?$"), handler, write) for method, pattern, handler, write in (
         ("GET", "/health", health, False),
         ("GET", "/summary", summary, False),
+        ("GET", "/monthly-volume", monthly_volume, False),
         ("GET", "/hypotheses", hypotheses, False),
         ("GET", f"/hypotheses/{_SEG}", hypothesis, False),
+        ("GET", "/persons", persons_list, False),
         ("GET", f"/persons/{_SEG}", person, False),
+        ("GET", "/entries", entries_page, False),
         ("GET", f"/entries/{_SEG}", entry, False),
         ("GET", f"/documents/{_SEG}", document, False),
         ("GET", f"/documents/{_SEG}/raw", document_raw, False),
         ("GET", "/plan", plan, False),
         ("GET", "/graph", graph, False),
+        ("GET", "/accuse", accusations_list, False),
         ("POST", f"/hypotheses/{_SEG}/reasoning", reasoning, True),   # the writer may cache its text
+        ("POST", "/pbc", pbc_request, True),
+        ("POST", "/accuse", accuse_submit, True),
+        ("DELETE", f"/accuse/{_SEG}", accuse_withdraw, True),
     ))
 
 
-def dispatch(settings: Settings, method: str, target: str) -> Any:
+def dispatch(
+    settings: Settings,
+    method: str,
+    target: str,
+    body: bytes = b"",
+    headers: Optional[Dict[str, str]] = None,
+) -> Any:
     """Route one request and return a JSON-able value or Raw; raises ApiError."""
     parts = urlsplit(target)
     if not parts.path.startswith(PREFIX + "/"):
@@ -500,7 +729,13 @@ def dispatch(settings: Settings, method: str, target: str) -> Any:
             continue
         con = settings.connect(write)
         try:
-            return handler(settings, con, parse_qs(parts.query), *(unquote(g) for g in match.groups()))
+            sig = inspect.signature(handler).parameters
+            kwargs: Dict[str, Any] = {}
+            if "body" in sig:
+                kwargs["body"] = body
+            if "headers" in sig:
+                kwargs["headers"] = headers or {}
+            return handler(settings, con, parse_qs(parts.query), *(unquote(g) for g in match.groups()), **kwargs)
         finally:
             con.close()
     if path_known:
@@ -542,8 +777,8 @@ class Handler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -557,9 +792,9 @@ class Handler(BaseHTTPRequestHandler):
             if length > MAX_BODY:
                 self.close_connection = True
                 raise ApiError(413, "request body too large")
-            if length:
-                self.rfile.read(length)           # no endpoint needs a body; drain it
-            result = dispatch(self.settings, method, self.path)
+            raw_body = self.rfile.read(length) if length else b""
+            hdrs = {k.lower(): v for k, v in self.headers.items()}
+            result = dispatch(self.settings, method, self.path, body=raw_body, headers=hdrs)
             if isinstance(result, Raw):
                 self._send(200, result.body, result.content_type, raw=True)
             else:
@@ -577,6 +812,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:     # noqa: N802
         self._handle("POST")
+
+    def do_DELETE(self) -> None:   # noqa: N802
+        self._handle("DELETE")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self._send(204, b"", "text/plain")
@@ -612,8 +850,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--check", action="store_true", help="print the summary and exit without serving")
     parser.add_argument("--verbose", action="store_true", help="log every request")
+    parser.add_argument("--live", action="store_true", help="enable metered PBC and accusation endpoints")
     args = parser.parse_args(argv)
-    settings = Settings.for_dataset(args.dataset)
+    settings = Settings.for_dataset(args.dataset, live=args.live)
     try:
         prepare(settings)
         print(describe(settings))
