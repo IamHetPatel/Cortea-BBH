@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
 import { getAdapter } from "@/api/client";
 import type { Doc, LedgerRowSummary } from "@/api/types";
 import { FixtureTag } from "@/components/FixtureTag";
+import { LiveDocumentView } from "@/components/LiveDocumentView";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 function formatAmount(value: number): string {
@@ -25,9 +27,11 @@ function formatAmount(value: number): string {
 
 export function EntryInspectorDrawer({
   entry,
+  initialDocId,
   onClose,
 }: {
   entry: LedgerRowSummary | null;
+  initialDocId?: string;
   onClose: () => void;
 }) {
   const {
@@ -40,6 +44,8 @@ export function EntryInspectorDrawer({
   } = useWorkspaceStore();
 
   const adapter = getAdapter(mode);
+  const dataset = mode === "final-live" ? "final" : "practice";
+  const isLive = mode !== "fixture";
   const [copied, setCopied] = useState(false);
   const [showFixtureDoc, setShowFixtureDoc] = useState(false);
   const [fixtureDocIdx, setFixtureDocIdx] = useState(0);
@@ -69,11 +75,19 @@ export function EntryInspectorDrawer({
     ? (fixtureDocs[fixtureDocIdx] ?? fixtureDocs[0] ?? null)
     : null;
 
+  // Live engine: every held document for this entry, with the fields the evidence cites.
+  const { data: liveEvidence, isLoading: liveLoading, error: liveError } = useQuery({
+    queryKey: ["entry-evidence", mode, dataset, entry?.entryNumber],
+    queryFn: () => adapter.getEntryEvidence(dataset, entry!.entryNumber),
+    enabled: isLive && Boolean(entry),
+  });
+  const liveDocs = liveEvidence?.documents ?? [];
+
   if (!entry) return null;
 
   const isPinned = pinnedEntries.includes(entry.entryNumber);
   const isQueued = requestQueue.some((q) => q.entryNumber === entry.entryNumber);
-  const isCached = cachedEntryIds.includes(entry.entryNumber);
+  const isCached = cachedEntryIds.includes(entry.entryNumber) || Boolean(liveEvidence?.cached);
 
   function copyId() {
     if (navigator.clipboard) {
@@ -215,11 +229,27 @@ export function EntryInspectorDrawer({
               {activeDoc?.isFixture && <FixtureTag />}
             </div>
 
-            {!activeDoc ? (
+            {!activeDoc && isLive && liveLoading ? (
+              <div className="skeleton-block h-48 w-full" aria-busy="true" />
+            ) : !activeDoc && isLive && liveDocs.length > 0 ? (
+              <LiveDocumentView docs={liveDocs} initialDocId={initialDocId} citations={liveEvidence?.evidence} />
+            ) : !activeDoc ? (
               <div className="console-well p-4 space-y-3">
                 <p className="text-[var(--text-sm)] text-ink-2">
-                  No PBC document has been requested for this entry yet (1 metered unit).
+                  {isLive && liveEvidence?.requested
+                    ? `Requested earlier (${liveEvidence.requested.reason ?? "no reason logged"}): no document returned.`
+                    : isLive && isCached
+                      ? "Already asked for: no document held for this entry (0 units to look again)."
+                      : "No PBC document has been requested for this entry yet (1 metered unit)."}
                 </p>
+                {liveError instanceof Error && (
+                  <p className="text-[var(--text-xs)] text-bad">{liveError.message}</p>
+                )}
+                {isLive && liveEvidence?.plannedRequest && (
+                  <p className="text-[var(--text-xs)] text-muted">
+                    Planner: {liveEvidence.plannedRequest.rationale}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

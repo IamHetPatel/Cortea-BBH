@@ -75,6 +75,22 @@ Weights are judgment, not measurement. They only order the queue, so being rough
 
 After any rule change, rebuild derived evidence: `python3 -m engine.evidence <dataset> --reset`, then `detect_free` and `detect_docs`. Documents, the request log and human marks (`accused`, `dropped`) are kept.
 
+### 5b. Recall rules (28 Nov night), validated on the practice answers
+
+[Fact] Teammates' practice accusations confirmed five culprits. A sixth (impersonated approvals) and two false accusations (Hartson, Dunman) are in `FORENSIC_PLAYBOOK.md` on the `dominik` branch. With the rules below and 9 practice requests, exactly those six are accusable, and the planted-innocent harness stays at zero.
+
+| Rule | Slots | Practice case it proves | Innocent twin it leaves alone |
+|---|---|---|---|
+| An account whose first payment was an employee's own payroll or expense entry is theirs; a counterparty or another employee paid into it | S2 (+S3 when two staff share it) | Merwell (payee account first used for her payroll); Fairmore (ghost paid into his account) | Two staff at one home address (household account) |
+| A person switched a counterparty's bank account to one held by somebody else | S2 control, S3 holder ≠ counterparty | Northwood (Yarview → Maria A. Weswell) | A genuine change to the supplier's own account |
+| An approval recorded under another person's identity ("approved as p-…") | S1 for the recorder, exculpating row for the person named | Halworth (recorded as Mercombe) | Self-recorded approval (Mercombe's own wires) |
+| Preparer also recorded the approval | S3 | Halworth, Merwell | — |
+| Claim lines needing receipts exceed the receipts | S1, S2 for the claimant, S3 | Merwood ($499.20 claimed vs $395.63 receipt) | Allowance lines (Dunman); unreadable receipts (Winley) |
+| Payout rests on contested sales: T ≤ B and B − contested < T | S2; credited after payout with no clawback is S3 | (practice has none) | A rep far above target |
+| One receipt behind claims on two entries | S3, S1 for each claimant | (practice has none) | Same amount, distinct receipt numbers |
+
+Free data: claims under a limit count only odd amounts (whole amounts are allowances). Pay anomalies sit on the employee record (`party:employee record p-…`), so the person who created or changed it is found from its documents. The planner spends one unit on each of the best five no-person leads; that is how Keston and Northwood surface.
+
 ## 6. Storage (SQLite, append-only evidence)
 
 ```

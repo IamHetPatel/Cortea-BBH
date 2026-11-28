@@ -6,8 +6,17 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
-const ledgerPath = path.join(repoRoot, "data", "practice_ledger.csv.gz");
-const recordsDir = path.join(repoRoot, "data", "practice_records");
+// Either layout: data/practice_ledger.csv.gz + data/practice_records/ (portal download names) or the
+// engine's layout data/practice/raw/ledger.csv.gz + data/practice/records/ (python3 -m engine.load practice).
+const firstExisting = (...candidates) => candidates.find((c) => fs.existsSync(c)) ?? candidates[0];
+const ledgerPath = firstExisting(
+  path.join(repoRoot, "data", "practice_ledger.csv.gz"),
+  path.join(repoRoot, "data", "practice", "raw", "ledger.csv.gz"),
+);
+const recordsDir = firstExisting(
+  path.join(repoRoot, "data", "practice_records"),
+  path.join(repoRoot, "data", "practice", "records"),
+);
 const indexCsvPath = path.join(recordsDir, "index.csv");
 const outDir = path.join(repoRoot, "web", "public", "data");
 const summaryOutPath = path.join(outDir, "practice-ledger-summary.json");
@@ -121,7 +130,7 @@ function loadStaffDirectoryFromIndex() {
 
   return {
     staffById,
-    staffFileRel: `data/practice_records/${staffFileRel}`,
+    staffFileRel: `${path.relative(repoRoot, recordsDir)}/${staffFileRel}`,
     staffPreambleLines: parsed.preambleLines,
   };
 }
@@ -446,7 +455,7 @@ async function main() {
   const summary = {
     dataset: "practice",
     companyName: companyName || "Anron Manufacturing, Inc.",
-    sourceFile: "data/practice_ledger.csv.gz",
+    sourceFile: path.relative(repoRoot, ledgerPath),
     recordsStaffFile: staffFileRel,
     preambleLines,
     staffPreambleLines,
@@ -487,7 +496,7 @@ async function main() {
     entriesOutPath,
     JSON.stringify({
       dataset: "practice",
-      sourceFile: "data/practice_ledger.csv.gz",
+      sourceFile: path.relative(repoRoot, ledgerPath),
       generatedAt: summary.generatedAt,
       rows: Array.from(entryRecords.values()),
     }),

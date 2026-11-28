@@ -8,6 +8,7 @@ import type {
   CoActorSummary,
   DatasetId,
   Doc,
+  EntryEvidenceSnapshot,
   LedgerQueryResult,
   LedgerRowSummary,
   LedgerSummary,
@@ -16,6 +17,7 @@ import type {
   PersonDossierSnapshot,
   PersonStatus,
   RequestPlan,
+  RequestPlanSnapshot,
   RequestQueueItem,
   SeverityLevel,
   Signal,
@@ -50,6 +52,10 @@ export interface AuditClueAdapter {
   ): Promise<LedgerQueryResult>;
   getSampleFixtureDocuments(): Doc[];
   getSampleFixtureQueue(): RequestQueueItem[];
+  /** Live engine: one entry with every held document and its parsed fields. Fixture: null. */
+  getEntryEvidence(dataset: DatasetId, entryNumber: string): Promise<EntryEvidenceSnapshot | null>;
+  /** Live engine: the planner's ranked document requests. Fixture: empty. */
+  getRequestPlan(dataset: DatasetId): Promise<RequestPlanSnapshot>;
   getUsage(dataset: DatasetId): Promise<Usage>;
   requestPbcBatch(
     dataset: DatasetId,
@@ -70,6 +76,8 @@ export interface AuditClueAdapter {
       transactionIds: string[];
       documentIds: string[];
       reasoning: string;
+      /** Live engine: the hypothesis to accuse; the server rebuilds entries, documents and reasoning from it. */
+      hypothesisId?: number | null;
     },
   ): Promise<{ accusation: Accusation; dryRun: boolean }>;
   withdrawAccusation(
@@ -431,6 +439,14 @@ class FixtureAdapter implements AuditClueAdapter {
     return SAMPLE_FIXTURE_QUEUE;
   }
 
+  async getEntryEvidence(_dataset: DatasetId, _entryNumber: string): Promise<EntryEvidenceSnapshot | null> {
+    return null;
+  }
+
+  async getRequestPlan(_dataset: DatasetId): Promise<RequestPlanSnapshot> {
+    return { engineConnected: false, isFixtureData: false, items: [] };
+  }
+
   async getUsage(_dataset: DatasetId): Promise<Usage> {
     const ledgerSummary = await fetchRealPracticeSummary();
     return {
@@ -466,6 +482,7 @@ class FixtureAdapter implements AuditClueAdapter {
       transactionIds: string[];
       documentIds: string[];
       reasoning: string;
+      hypothesisId?: number | null;
     },
   ) {
     const accusation: Accusation = {
@@ -486,6 +503,21 @@ class FixtureAdapter implements AuditClueAdapter {
   }
 }
 
+/** Error text from an engine response: its {"error": "..."} body when there is one. */
+async function engineError(res: Response, what: string): Promise<Error> {
+  let detail = "";
+  try {
+    const body = (await res.json()) as { error?: string };
+    detail = body?.error ?? "";
+  } catch {
+    // not JSON (for example the dev proxy could not reach the engine)
+  }
+  if (!detail && (res.status === 502 || res.status === 504)) {
+    detail = "the Python engine is not reachable: start python3 -m engine.api <dataset> --port 8800";
+  }
+  return new Error(`${what} (HTTP ${res.status})${detail ? `: ${detail}` : ""}`);
+}
+
 class LiveEngineAdapter implements AuditClueAdapter {
   readonly mode: WorkspaceMode;
   private readonly baseUrl: string;
@@ -495,37 +527,30 @@ class LiveEngineAdapter implements AuditClueAdapter {
     this.baseUrl = import.meta.env.VITE_ENGINE_BASE_URL ?? "/engine";
   }
 
-  async getCommandCenter(dataset: DatasetId): Promise<CommandCenterSnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/command-center`);
-    if (!res.ok) {
-      throw new Error(
-        `Engine endpoint unavailable at ${this.baseUrl}/${dataset}/command-center (HTTP ${res.status}). Start the Python engine or switch to Fixture mode.`,
-      );
+  private async getJson<T>(path: string, what: string): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}${path}`);
+    } catch {
+      throw new Error(`${what}: the engine at ${this.baseUrl} is not reachable. Start the Python engine or switch to Fixture mode.`);
     }
-    return (await res.json()) as CommandCenterSnapshot;
+    if (!res.ok) throw await engineError(res, what);
+    return (await res.json()) as T;
+  }
+
+  async getCommandCenter(dataset: DatasetId): Promise<CommandCenterSnapshot> {
+    return this.getJson(`/${dataset}/command-center`, `Engine command center unavailable at ${this.baseUrl}/${dataset}/command-center`);
   }
 
   async getPeopleDirectory(dataset: DatasetId): Promise<PeopleDirectorySnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/people`);
-    if (!res.ok) {
-      throw new Error(
-        `People endpoint unavailable at ${this.baseUrl}/${dataset}/people (HTTP ${res.status}).`,
-      );
-    }
-    return (await res.json()) as PeopleDirectorySnapshot;
+    return this.getJson(`/${dataset}/people`, "People endpoint unavailable");
   }
 
   async getPersonDossier(
     dataset: DatasetId,
     personId: string,
   ): Promise<PersonDossierSnapshot> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/people/${encodeURIComponent(personId)}`);
-    if (!res.ok) {
-      throw new Error(
-        `Dossier endpoint unavailable for ${personId} (HTTP ${res.status}).`,
-      );
-    }
-    return (await res.json()) as PersonDossierSnapshot;
+    return this.getJson(`/${dataset}/people/${encodeURIComponent(personId)}`, `Dossier unavailable for ${personId}`);
   }
 
   async queryLedgerEntries(
@@ -536,13 +561,7 @@ class LiveEngineAdapter implements AuditClueAdapter {
     if (params?.filter && params.filter !== "all") qs.set("filter", params.filter);
     if (params?.source && params.source !== "all") qs.set("source", params.source);
     if (params?.query) qs.set("q", params.query);
-    const res = await fetch(`${this.baseUrl}/${dataset}/ledger?${qs.toString()}`);
-    if (!res.ok) {
-      throw new Error(
-        `Ledger endpoint unavailable at ${this.baseUrl}/${dataset}/ledger (HTTP ${res.status}).`,
-      );
-    }
-    return (await res.json()) as LedgerQueryResult;
+    return this.getJson(`/${dataset}/ledger?${qs.toString()}`, "Ledger endpoint unavailable");
   }
 
   getSampleFixtureDocuments(): Doc[] {
@@ -556,12 +575,16 @@ class LiveEngineAdapter implements AuditClueAdapter {
     return SAMPLE_FIXTURE_QUEUE;
   }
 
+  async getEntryEvidence(dataset: DatasetId, entryNumber: string): Promise<EntryEvidenceSnapshot | null> {
+    return this.getJson(`/${dataset}/entries/${encodeURIComponent(entryNumber)}`, `Documents unavailable for ${entryNumber}`);
+  }
+
+  async getRequestPlan(dataset: DatasetId): Promise<RequestPlanSnapshot> {
+    return this.getJson(`/${dataset}/request-plan`, "Request plan unavailable");
+  }
+
   async getUsage(dataset: DatasetId): Promise<Usage> {
-    const res = await fetch(`${this.baseUrl}/${dataset}/usage`);
-    if (!res.ok) {
-      throw new Error(`Usage endpoint unavailable (HTTP ${res.status}).`);
-    }
-    return (await res.json()) as Usage;
+    return this.getJson(`/${dataset}/usage`, "Usage endpoint unavailable");
   }
 
   async requestPbcBatch(
@@ -578,9 +601,7 @@ class LiveEngineAdapter implements AuditClueAdapter {
       },
       body: JSON.stringify({ transaction_ids: capped }),
     });
-    if (!res.ok) {
-      throw new Error(`PBC request rejected (HTTP ${res.status}).`);
-    }
+    if (!res.ok) throw await engineError(res, "PBC request refused");
     const data = (await res.json()) as {
       requested: string[];
       skippedCached: string[];
@@ -598,12 +619,22 @@ class LiveEngineAdapter implements AuditClueAdapter {
       transactionIds: string[];
       documentIds: string[];
       reasoning: string;
+      hypothesisId?: number | null;
     },
   ) {
+    if (payload.hypothesisId == null) {
+      throw new Error(
+        "The engine has no case for this person, so there is nothing to accuse. Accusations are built from an accusable hypothesis.",
+      );
+    }
+    // The server rebuilds name, employee number, entries, documents and reasoning from the hypothesis'
+    // evidence; the fields below are sent for the record only.
     const res = await fetch(`${this.baseUrl}/${dataset}/accuse`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        hypothesis_id: payload.hypothesisId,
+        confirm: true,
         name: payload.name,
         employee_id: payload.employeeId || payload.personId,
         transaction_ids: payload.transactionIds,
@@ -611,22 +642,13 @@ class LiveEngineAdapter implements AuditClueAdapter {
         reasoning: payload.reasoning,
       }),
     });
-    if (!res.ok) {
-      throw new Error(`Accusation rejected (HTTP ${res.status}).`);
-    }
+    if (!res.ok) throw await engineError(res, "Accusation refused");
     const accusation = (await res.json()) as Accusation;
     return { accusation, dryRun: false };
   }
 
-  async withdrawAccusation(dataset: DatasetId, accusationId: string) {
-    const res = await fetch(
-      `${this.baseUrl}/${dataset}/accuse/${encodeURIComponent(accusationId)}`,
-      { method: "DELETE" },
-    );
-    if (!res.ok) {
-      throw new Error(`Withdraw rejected (HTTP ${res.status}).`);
-    }
-    return { withdrawn: true, dryRun: false };
+  async withdrawAccusation(_dataset: DatasetId, _accusationId: string): Promise<{ withdrawn: boolean; dryRun: boolean }> {
+    throw new Error("Withdrawing a Final accusation is not wired to the engine yet; use the Cortea portal.");
   }
 }
 

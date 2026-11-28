@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -68,6 +68,13 @@ export function PersonDossierPage() {
     enabled: Boolean(decodedId),
   });
 
+  // Live engine: start the reasoning memo from the engine's evidence-built text (offline template).
+  useEffect(() => {
+    if (data?.engineConnected && data.reasoningDraft && !reasoningDrafts[data.person.id]) {
+      setReasoningDraft(data.person.id, data.reasoningDraft);
+    }
+  }, [data, reasoningDrafts, setReasoningDraft]);
+
   if (isLoading) {
     return (
       <div className="space-y-5" aria-busy="true" aria-label="Loading Case Dossier">
@@ -133,7 +140,10 @@ export function PersonDossierPage() {
     : (person.sampleEntries ?? []).slice(0, 3);
   const citedDocs = documents.map((d) => d.id);
 
+  const leadCase = data.cases?.[0];
+  const engineGate = !data.engineConnected || person.status === "ready";
   const checklist = {
+    engineGate,
     personIdentified: Boolean(person.id && (person.staffMatched ? person.name : person.id)),
     hasEntry: citedEntries.length >= 1,
     hasDocument: citedDocs.length >= 1,
@@ -142,6 +152,7 @@ export function PersonDossierPage() {
   };
 
   const canConfirm =
+    checklist.engineGate &&
     checklist.personIdentified &&
     checklist.hasEntry &&
     checklist.hasDocument &&
@@ -160,6 +171,7 @@ export function PersonDossierPage() {
         transactionIds: citedEntries,
         documentIds: citedDocs,
         reasoning: draft,
+        hypothesisId: data?.accusableHypothesisId ?? person.hypothesisId ?? null,
       });
       recordSessionAccusation(result.accusation);
       setSubmitMessage(
@@ -418,6 +430,39 @@ export function PersonDossierPage() {
                     `${(person.entriesPrepared ?? 0).toLocaleString()} ledger entries prepared and ${(person.entriesApproved ?? 0).toLocaleString()} approved in the downloaded practice ledger.`}
                 </p>
               )}
+              {expandedNodes.person && leadCase && (
+                <div className="mt-2.5 space-y-1.5 pl-6">
+                  <p className="text-[var(--text-xs)] text-muted">
+                    Hypothesis {leadCase.hypothesisId}: {leadCase.act}
+                    {leadCase.party ? ` x ${leadCase.party}` : ""}, {leadCase.status}, posterior{" "}
+                    {Math.round(leadCase.probability * 100)}%, exposure{" "}
+                    {leadCase.exposure.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{" "}
+                    over {leadCase.exposure.entryCount} entries
+                    {(data.cases?.length ?? 0) > 1 ? ` (${(data.cases?.length ?? 1) - 1} more cases below)` : ""}
+                  </p>
+                  <ul className="flex flex-wrap gap-1.5" aria-label="Proof slots">
+                    {leadCase.slots.map((slot) => (
+                      <li
+                        key={slot.slot}
+                        title={`${slot.label}${slot.filled ? `: evidence ${slot.evidenceIds.join(", ")}` : ": empty"}`}
+                        className={`inline-flex items-center gap-1 rounded-[var(--radius-chip)] border px-2 py-0.5 text-[var(--text-xs)] font-medium ${
+                          slot.filled ? "border-ok bg-ok-soft text-ok" : "border-rule-2 bg-paper-3 text-muted"
+                        }`}
+                      >
+                        {slot.filled && <Check className="h-3 w-3" aria-hidden="true" />}
+                        <span>
+                          {slot.slot} {slot.label}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  {leadCase.vetoes.length > 0 && (
+                    <p className="text-[var(--text-xs)] text-ok">
+                      Vetoed: {leadCase.vetoes.map((v) => `${v.kind ?? "veto"}${v.note ? ` (${v.note})` : ""}`).join("; ")}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Node 2: Signals */}
@@ -565,7 +610,7 @@ export function PersonDossierPage() {
                             hasContradiction ? "text-bad" : "text-cool"
                           }`}
                         >
-                          {hasContradiction ? "Proven contradiction" : "Held record"}
+                          {hasContradiction ? "Cited as evidence" : "Held record"}
                         </span>
                       </div>
                     </div>
@@ -758,6 +803,14 @@ export function PersonDossierPage() {
             {/* Checklist items */}
             <ul className="mt-4 space-y-2 text-[var(--text-sm)]">
               {[
+                ...(data.engineConnected
+                  ? [
+                      {
+                        ok: checklist.engineGate,
+                        label: `Engine proof gate: all five slots filled, no veto (proof ${person.proofSlotsFilled ?? 0}/5${person.nextEmptySlot ? `, next ${person.nextEmptySlot}` : ""})`,
+                      },
+                    ]
+                  : []),
                 {
                   ok: checklist.personIdentified,
                   label: `Person identified (${person.id})`,

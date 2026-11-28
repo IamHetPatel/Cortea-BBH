@@ -8,7 +8,8 @@ Tracked honestly during the Big Berlin Hack build of Audit Clue (`web/`).
 - **How to enable**: Place `CORTEA_TOKEN=<token>` in `.env` (gitignored), start the Python engine (`engine/`), and switch the top-bar mode switch from `Fixture` to `Practice-live`.
 
 ## 2. Python Detection Engine Endpoints Not Yet Running
-- **Status**: Frontend ready; awaiting `engine/` HTTP server.
+- **Status (28 Nov, late)**: Resolved. `engine/ui_api.py` serves every `/engine/{dataset}/*` endpoint from `python3 -m engine.api <dataset>`; see README section 5. Withdrawing a Final accusation (`DELETE /engine/final/accuse/{id}`) is not wired yet.
+- **Original status**: Frontend ready; awaiting `engine/` HTTP server.
 - **Detail**: `LiveEngineAdapter` (`web/src/api/client.ts`) targets `/engine/{dataset}/*` (configurable via `VITE_ENGINE_BASE_URL`). In `Fixture` mode (default), real general ledger statistics (`45,165` entries, `107,930` lines) and the real staff-to-ledger join (`350` staff + `SYSTEM` as `ID only`) load directly from `web/public/data/`, while suspect rankings, document previews, and request queues remain empty until the user explicitly clicks `Load sample fixture` (synthetic `FIXTURE-####` IDs).
 - **Contract**: Every expected TypeScript type and HTTP endpoint is documented in `docs/ui_contract.md`.
 

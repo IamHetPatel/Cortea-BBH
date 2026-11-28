@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   Clock,
@@ -64,6 +64,8 @@ export function RequestPlannerPage() {
 
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
+  const isLive = mode !== "fixture";
+  const queryClient = useQueryClient();
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -72,6 +74,13 @@ export function RequestPlannerPage() {
   const { data: usage } = useQuery({
     queryKey: ["usage", mode, dataset],
     queryFn: () => adapter.getUsage(dataset),
+  });
+
+  // Live engine: the planner's ranked requests (held or already-requested entries are never planned).
+  const { data: plan, error: planError } = useQuery({
+    queryKey: ["request-plan", mode, dataset],
+    queryFn: () => adapter.getRequestPlan(dataset),
+    enabled: isLive,
   });
 
   const allItems: RequestQueueItem[] = useMemo(() => {
@@ -83,14 +92,15 @@ export function RequestPlannerPage() {
             : item.status,
         }))
       : [];
+    const planItems = isLive ? (plan?.items ?? []) : [];
     const merged = new Map<string, RequestQueueItem>();
-    for (const item of [...requestQueue, ...fixtureItems]) {
+    for (const item of [...requestQueue, ...planItems, ...fixtureItems]) {
       if (!merged.has(item.entryNumber)) merged.set(item.entryNumber, item);
     }
     return Array.from(merged.values()).sort(
       (a, b) => b.expectedGain - a.expectedGain,
     );
-  }, [adapter, includeSampleFixture, requestQueue, cachedEntryIds]);
+  }, [adapter, includeSampleFixture, requestQueue, cachedEntryIds, isLive, plan]);
 
   function toggleSelect(entryNumber: string, isCached: boolean) {
     if (isCached) return;
@@ -125,8 +135,13 @@ export function RequestPlannerPage() {
       setFeedback(
         result.dryRun
           ? `Fixture dry-run completed for ${batch.join(", ")} (0 units spent, nothing sent).`
-          : `Received documents for ${result.requested.join(", ")} (${result.unitsSpent} units spent).`,
+          : `Requested ${result.requested.length ? result.requested.join(", ") : "nothing new"} (${result.unitsSpent} units spent)` +
+              (result.skippedCached.length ? `; skipped ${result.skippedCached.join(", ")} (already held or asked for, 0 units).` : "."),
       );
+      if (!result.dryRun) {
+        // New documents change evidence, slots, the plan and usage: reload everything from the engine.
+        await queryClient.invalidateQueries();
+      }
     } catch (err) {
       updateRequestStatus(batch, "queued");
       setFeedback(err instanceof Error ? err.message : "Batch failed.");
@@ -175,6 +190,18 @@ export function RequestPlannerPage() {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {isLive && (planError instanceof Error || plan?.planNote || usage?.liveApi === false) && (
+        <div role="status" className="console-well px-4 py-3 text-[var(--text-xs)] text-ink-2 space-y-1">
+          {usage?.liveApi === false && (
+            <p>
+              The engine was started without --live: the plan below is real, but requesting documents is refused (0 units).
+            </p>
+          )}
+          {planError instanceof Error && <p className="text-bad">{planError.message}</p>}
+          {plan?.planNote && <p>{plan.planNote}</p>}
         </div>
       )}
 

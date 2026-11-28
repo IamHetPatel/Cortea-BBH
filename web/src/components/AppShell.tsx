@@ -147,9 +147,11 @@ export function AppShell({
             <span className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                {mode === "final-live"
-                  ? "Final live active: PBC requests spend scored units and accusations stand until withdrawn."
-                  : "Practice live active: connected to Cortea practice API (instant feedback)."}
+                {usage?.liveApi === false
+                  ? `${mode === "final-live" ? "Final" : "Practice"} live: real engine data, read-only. The engine was started without --live, so document requests and accusations are refused (0 units).`
+                  : mode === "final-live"
+                    ? "Final live active: PBC requests spend scored units and accusations stand until withdrawn."
+                    : "Practice live active: connected to Cortea practice API (instant feedback)."}
               </span>
             </span>
             <button

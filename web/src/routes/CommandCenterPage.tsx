@@ -22,6 +22,12 @@ import { useWorkspaceStore } from "@/store/workspaceStore";
 function evidenceStatusCopy(person: Person): string {
   if (person.status === "accused") return "Accusation filed";
   if (person.status === "cleared") return "Cleared: why not them?";
+  if (person.proofSlotsFilled != null) {
+    // Live engine: the five proof slots of the person's lead case (docs/33 section 4).
+    return person.status === "ready"
+      ? "Proof 5/5: accusable"
+      : `Proof ${person.proofSlotsFilled}/5, next ${person.nextEmptySlot ?? "slot"}`;
+  }
   if (person.status === "ready") {
     const cited = Math.max(2, person.citedEntries.length);
     return `Evidence chain ${cited}/${cited + 1}`;
@@ -115,7 +121,13 @@ export function CommandCenterPage() {
   const leads: Person[] = useMemo(() => {
     const raw = peopleDir?.people ?? [];
     const active = raw
-      .filter((p) => (p.entriesPrepared ?? 0) > 0 || (p.entriesApproved ?? 0) > 0 || p.isFixture)
+      .filter(
+        (p) =>
+          (p.entriesPrepared ?? 0) > 0 ||
+          (p.entriesApproved ?? 0) > 0 ||
+          p.isFixture ||
+          p.suspicion != null,
+      )
       .map((p) => {
         const acc = sessionAccusations[p.id];
         if (acc?.status === "standing") return { ...p, status: "accused" as const };
@@ -132,6 +144,14 @@ export function CommandCenterPage() {
               : p.severity === "medium"
                 ? 1
                 : 0;
+      if (peopleDir?.engineConnected) {
+        // Live engine: accusable first, then accused, then by the engine's posterior.
+        const gate = (p: Person) => (p.status === "ready" ? 2 : p.status === "accused" ? 1 : 0);
+        const gateDiff = gate(b) - gate(a);
+        if (gateDiff !== 0) return gateDiff;
+        const suspicionDiff = (b.suspicion ?? -1) - (a.suspicion ?? -1);
+        if (suspicionDiff !== 0) return suspicionDiff;
+      }
       const diff = rank(b) - rank(a);
       if (diff !== 0) return diff;
       return (

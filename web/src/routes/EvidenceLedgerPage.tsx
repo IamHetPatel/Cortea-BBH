@@ -39,6 +39,7 @@ export function EvidenceLedgerPage() {
   const query = searchParams.get("q") ?? "";
   const sourceFilter = searchParams.get("source") ?? "all";
   const openEntryParam = searchParams.get("entry") ?? "";
+  const openDocParam = searchParams.get("doc") ?? "";
 
   const [density, setDensity] = useState<"comfortable" | "compact">("comfortable");
 
@@ -61,10 +62,18 @@ export function EvidenceLedgerPage() {
 
   const rows = data?.rows ?? [];
 
+  const inPage = rows.find((r) => r.entryNumber === openEntryParam) ?? null;
+  // The live engine pages the ledger server-side: a linked entry may not be on this page, so look it up.
+  const { data: openLookup } = useQuery({
+    queryKey: ["ledger-entry-lookup", mode, dataset, openEntryParam],
+    queryFn: () => adapter.queryLedgerEntries(dataset, { query: openEntryParam }),
+    enabled: Boolean(openEntryParam) && !inPage && Boolean(data),
+  });
+
   const activeEntry: LedgerRowSummary | null = useMemo(() => {
     if (!openEntryParam) return null;
-    return rows.find((r) => r.entryNumber === openEntryParam) ?? null;
-  }, [rows, openEntryParam]);
+    return inPage ?? openLookup?.rows.find((r) => r.entryNumber === openEntryParam) ?? null;
+  }, [inPage, openLookup, openEntryParam]);
 
   if (isLoading) {
     return (
@@ -112,7 +121,8 @@ export function EvidenceLedgerPage() {
           <h1>General Ledger</h1>
           <p className="mt-1 text-[var(--text-sm)] text-muted">
             <span className="num text-ink-2">{data.filteredCount.toLocaleString()}</span> of{" "}
-            <span className="num">{data.totalCount.toLocaleString()}</span> entries. Click any row to inspect fields and source documents.
+            <span className="num">{data.totalCount.toLocaleString()}</span> entries
+            {data.truncated ? ` (first ${rows.length.toLocaleString()} shown; search or filter to narrow)` : ""}. Click any row to inspect fields and source documents.
           </p>
         </div>
 
@@ -282,7 +292,13 @@ export function EvidenceLedgerPage() {
       {/* Progressive-disclosure Entry & Source Document Drawer */}
       <EntryInspectorDrawer
         entry={activeEntry}
-        onClose={() => updateParam("entry", "")}
+        initialDocId={openDocParam || undefined}
+        onClose={() => {
+          const next = new URLSearchParams(searchParams);
+          next.delete("entry");
+          next.delete("doc");
+          setSearchParams(next, { replace: true });
+        }}
       />
     </div>
   );

@@ -34,25 +34,31 @@ export function AccusationModal({
   const [consideredInnocent, setConsideredInnocent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [holdProgress, setHoldProgress] = useState(0);
 
   const holdRafRef = useRef<number | null>(null);
   const holdStartRef = useRef<number | null>(null);
+  // The parent passes a new onClose on every render (live data refetches re-render it): keep the latest
+  // in a ref so the reset below runs only when the dialog opens, not on every background refetch.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     setConsideredInnocent(false);
     setDoneMsg(null);
+    setErrorMsg(null);
     setHoldProgress(0);
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     }
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       if (holdRafRef.current) cancelAnimationFrame(holdRafRef.current);
     };
-  }, [open, onClose]);
+  }, [open, person?.id]);
 
   if (!open || !person) return null;
 
@@ -61,15 +67,18 @@ export function AccusationModal({
   const reasoningOk = count >= MIN_CHARS && count <= MAX_CHARS;
   const hasEntry = citedEntries.length >= 1;
   const hasDoc = documents.length >= 1;
-  const ready = hasEntry && hasDoc && reasoningOk && consideredInnocent;
+  const isLiveMode = mode !== "fixture";
+  // Live engine: only a hypothesis with all five proof slots filled and no veto may be accused.
+  const engineGateOpen = !isLiveMode || person.status === "ready";
+  const ready = hasEntry && hasDoc && reasoningOk && consideredInnocent && engineGateOpen;
 
   const currentStep = !hasEntry || !hasDoc ? 2 : !reasoningOk ? 3 : 4;
   const progressRatio = (currentStep - 1) / 3;
-  const isLiveMode = mode !== "fixture";
 
   async function handleFile() {
     if (!person || !ready || submitting) return;
     setSubmitting(true);
+    setErrorMsg(null);
     try {
       const res = await adapter.submitAccusation(dataset, {
         name: person.staffMatched ? person.name : person.id,
@@ -78,6 +87,7 @@ export function AccusationModal({
         transactionIds: citedEntries,
         documentIds: documents.map((d) => d.id),
         reasoning: draft,
+        hypothesisId: person.hypothesisId ?? null,
       });
       recordSessionAccusation(res.accusation);
       setDoneMsg(
@@ -85,8 +95,12 @@ export function AccusationModal({
           ? "Fixture: nothing is sent. Recorded locally for review."
           : mode === "final-live"
             ? "Final live: accusation submitted (stands until withdrawn)."
-            : "Practice live: accusation submitted.",
+            : res.accusation.practiceResult
+              ? `Practice live: accusation submitted. Cortea says ${res.accusation.practiceResult.correct ? "correct" : "not correct"} (${res.accusation.practiceResult.entriesMatched} of ${res.accusation.practiceResult.entriesCited} entries matched).`
+              : "Practice live: accusation submitted.",
       );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Accusation failed.");
     } finally {
       setSubmitting(false);
       setHoldProgress(0);
@@ -232,6 +246,12 @@ export function AccusationModal({
           <div className="space-y-3 md:col-span-5">
             <div className="console-well p-3.5 space-y-2 text-[var(--text-xs)]">
               <p className="font-medium text-ink">Cited evidence</p>
+              {isLiveMode && person.hypothesisId != null && (
+                <p className="text-muted">
+                  The engine sends hypothesis {person.hypothesisId}: its cited entries, held documents and the reasoning
+                  it writes from the evidence (the memo here is your working copy).
+                </p>
+              )}
               <p className="text-ink-2">
                 Entries: <span className="num font-medium text-ink">{citedEntries.length}</span>,{" "}
                 Documents: <span className="num font-medium text-ink">{documents.length}</span>
@@ -312,6 +332,20 @@ export function AccusationModal({
                   ? "Final live: stands until withdrawn"
                   : "Practice live: press and hold 0.8s to submit"}
             </p>
+
+            {isLiveMode && !engineGateOpen && (
+              <p className="rounded-[var(--radius-chip)] border border-rule-2 bg-paper-3 px-3 py-2 text-[var(--text-xs)] text-ink-2">
+                Engine gate closed: proof {person.proofSlotsFilled ?? 0}/5
+                {person.nextEmptySlot ? `, next empty slot ${person.nextEmptySlot}` : ""}. Accusations are sent only for a
+                case with all five slots filled and no veto.
+              </p>
+            )}
+
+            {errorMsg && (
+              <p role="alert" className="rounded-[var(--radius-chip)] border border-bad bg-bad-soft px-3 py-2 text-[var(--text-xs)] text-bad">
+                {errorMsg}
+              </p>
+            )}
 
             {doneMsg && (
               <div className="ac-stamp flex items-center gap-2 rounded-[var(--radius-chip)] border border-ok/40 bg-ok-soft px-3 py-2 text-[var(--text-xs)] font-medium text-ok">

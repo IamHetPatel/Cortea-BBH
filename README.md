@@ -38,8 +38,15 @@ Open `http://localhost:5173/`. The workspace defaults to **Paper (light)** mode 
 - **Practice-live**: Opt-in mode for the Python engine (`engine/`) talking to Cortea’s practice dataset (instant feedback, does not count toward Final). Displays a persistent live banner.
 - **Final-live**: Requires typing `FINAL-LIVE` in a confirmation dialog. Every PBC request spends scored units and accusations stand until withdrawn.
 
-### 5. Connecting the live Python engine
-Set `VITE_ENGINE_BASE_URL` (defaults to `/engine`) in `.env` (gitignored) and run the Python backend implementing the contract in [docs/ui_contract.md](docs/ui_contract.md).
+### 5. Connecting the live Python engine (Practice-live)
+One Python process serves the engine API (`/api/*`) and the UI contract (`/engine/*`, `engine/ui_api.py`); the Vite dev server proxies both to it.
+```bash
+python3 -m engine.api practice --port 8800          # read-only: real engine data; POST /pbc and /accuse answer 403
+python3 -m engine.api practice --port 8800 --live   # also lets the UI request documents and accuse (spends units)
+npm --prefix web run dev                            # then Session menu (...) -> Practice
+```
+- Without `--live` the UI shows a read-only banner and nothing can reach Cortea. With `--live`, `POST /engine/practice/pbc` takes at most 3 entry numbers, drops entries already held or asked for, needs an `Idempotency-Key`, then parses the new documents and reruns the document detectors; `POST /engine/practice/accuse` is sent only for a hypothesis whose five proof slots are filled (no veto), with entries, documents and reasoning built by the engine, and is logged in the `ui_accusation_log` table.
+- Engine on another port: `ENGINE_URL=http://127.0.0.1:8801 npm --prefix web run dev`. `VITE_ENGINE_BASE_URL` still overrides the `/engine` base for a non-proxied setup.
 
 ### 6. Build and verification
 ```bash

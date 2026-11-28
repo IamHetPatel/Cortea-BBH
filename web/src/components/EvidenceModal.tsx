@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -11,6 +12,7 @@ import {
 import { getAdapter } from "@/api/client";
 import type { Doc, LedgerRowSummary } from "@/api/types";
 import { FixtureTag } from "@/components/FixtureTag";
+import { LiveDocumentView } from "@/components/LiveDocumentView";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
 function formatAmount(v: number): string {
@@ -43,6 +45,8 @@ export function EvidenceModal({
   const { mode, requestQueue, addToRequestQueue, cachedEntryIds } =
     useWorkspaceStore();
   const adapter = getAdapter(mode);
+  const dataset = mode === "final-live" ? "final" : "practice";
+  const isLive = mode !== "fixture";
 
   const [showFixture, setShowFixture] = useState(defaultShowFixture);
   const [copied, setCopied] = useState(false);
@@ -69,10 +73,18 @@ export function EvidenceModal({
     return adapter.getSampleFixtureDocuments()[0] ?? null;
   }, [adapter, showFixture]);
 
+  // Live engine: every held document for this entry, with the fields the evidence cites.
+  const { data: liveEvidence, isLoading: liveLoading, error: liveError } = useQuery({
+    queryKey: ["entry-evidence", mode, dataset, entry?.entryNumber],
+    queryFn: () => adapter.getEntryEvidence(dataset, entry!.entryNumber),
+    enabled: isLive && Boolean(entry) && !entry?.entryNumber.startsWith("FIXTURE-"),
+  });
+  const liveDocs = liveEvidence?.documents ?? [];
+
   if (!entry) return null;
 
   const isQueued = requestQueue.some((q) => q.entryNumber === entry.entryNumber);
-  const isCached = cachedEntryIds.includes(entry.entryNumber);
+  const isCached = cachedEntryIds.includes(entry.entryNumber) || Boolean(liveEvidence?.cached);
   const hasDiscrepancy = Boolean(
     fixtureDoc?.facts.some((f) => f.relation === "contradiction"),
   );
@@ -207,11 +219,22 @@ export function EvidenceModal({
               Source document
             </p>
 
-            {!fixtureDoc ? (
+            {!fixtureDoc && isLive && liveLoading ? (
+              <div className="skeleton-block h-48 w-full" aria-busy="true" />
+            ) : !fixtureDoc && isLive && liveDocs.length > 0 ? (
+              <LiveDocumentView docs={liveDocs} citations={liveEvidence?.evidence} compact />
+            ) : !fixtureDoc ? (
               <div className="rounded-[var(--radius-pill)] border border-rule bg-paper-3 p-5 space-y-3">
                 <p className="text-[var(--text-sm)] font-medium text-ink">
-                  No PBC document received yet
+                  {isLive && liveEvidence?.requested
+                    ? "Requested earlier: no document returned"
+                    : isLive && isCached
+                      ? "Already asked for: no document held"
+                      : "No PBC document received yet"}
                 </p>
+                {liveError instanceof Error && (
+                  <p className="text-[var(--text-xs)] text-bad">{liveError.message}</p>
+                )}
                 <p className="text-[var(--text-xs)] text-ink-2 leading-relaxed">
                   Requesting supporting paperwork for{" "}
                   <span className="measured text-ink">{entry.entryNumber}</span> costs 1 metered unit.

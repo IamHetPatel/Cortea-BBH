@@ -94,7 +94,13 @@ export function PeoplePage() {
     const needle = query.trim().toLowerCase();
     const list = enrichedPeople.filter((p) => {
       if (activityFilter === "active") {
-        if ((p.entriesPrepared ?? 0) === 0 && (p.entriesApproved ?? 0) === 0) {
+        // People with an engine case or verdict stay visible even when they never key or approve entries.
+        if (
+          (p.entriesPrepared ?? 0) === 0 &&
+          (p.entriesApproved ?? 0) === 0 &&
+          p.suspicion == null &&
+          p.status === "unproven"
+        ) {
           return false;
         }
       }

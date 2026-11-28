@@ -13,6 +13,9 @@ export interface CoActorSummary {
   sampleEntry: string;
   reasonNotBlamed?: string;
   isFixture?: boolean;
+  /** Live engine only: the engine's role-record verdict, null when it has none. */
+  verdict?: string | null;
+  hypothesisId?: number;
 }
 
 export interface Person {
@@ -36,6 +39,13 @@ export interface Person {
   summary?: string;
   clearanceReason?: string;
   isFixture?: boolean;
+  /** Live engine only: the lead hypothesis (case) behind this row, and its proof state. */
+  hypothesisId?: number | null;
+  caseCount?: number;
+  caseStatus?: string | null;
+  exposure?: number | null;
+  proofSlotsFilled?: number | null;
+  nextEmptySlot?: string | null;
 }
 
 export interface Signal {
@@ -47,6 +57,18 @@ export interface Signal {
   documentIds: string[];
   explanation: string;
   isFixture?: boolean;
+  /** Live engine only: the evidence row behind the signal. */
+  hypothesisId?: number;
+  kind?: string;
+  slot?: string;
+  fillsSlot?: string | null;
+  weightDb?: number;
+  countedDb?: number;
+  capReason?: string | null;
+  fieldLabel?: string | null;
+  fieldValue?: string | null;
+  note?: string | null;
+  source?: string;
 }
 
 export interface LedgerEntry {
@@ -69,6 +91,13 @@ export interface ExtractedFact {
   ledgerValue?: string;
   relation: "match" | "contradiction" | "context";
   confidence?: number;
+  /** Live engine only: the evidence row that cites this field. */
+  evidenceId?: number;
+  hypothesisId?: number;
+  evidenceKind?: string;
+  slot?: string | null;
+  note?: string | null;
+  countedDb?: number;
 }
 
 export interface LedgerRowSummary {
@@ -93,6 +122,10 @@ export interface LedgerQueryResult {
   filteredCount: number;
   sources: string[];
   rows: LedgerRowSummary[];
+  /** Live engine only: server-side paging. */
+  offset?: number;
+  limit?: number;
+  truncated?: boolean;
 }
 
 export interface RequestQueueItem {
@@ -106,6 +139,12 @@ export interface RequestQueueItem {
   isFixture?: boolean;
   idempotencyKey?: string;
   requestedAt?: string;
+  /** Live engine only: the planner row. */
+  hypothesisId?: number | null;
+  slot?: string | null;
+  score?: number;
+  entryType?: string | null;
+  kindsExpected?: string[];
 }
 
 export interface Doc {
@@ -119,6 +158,14 @@ export interface Doc {
   csvRows?: string[][];
   facts: ExtractedFact[];
   isFixture?: boolean;
+  /** Live engine only. viewPath serves PDFs and images to the browser viewer (no CSP sandbox). */
+  viewPath?: string;
+  docKind?: string;
+  filename?: string;
+  contentType?: string | null;
+  entries?: string[];
+  parsed?: number;
+  factsTruncated?: number;
 }
 
 export interface RequestPlan {
@@ -147,6 +194,10 @@ export interface Accusation {
     entriesCited: number;
   };
   isFixture?: boolean;
+  /** Live engine only. */
+  hypothesisId?: number;
+  httpStatus?: number | null;
+  sentAt?: string;
 }
 
 export interface Usage {
@@ -157,6 +208,12 @@ export interface Usage {
   maxInFlight: number;
   retryAfterSeconds?: number;
   naiveBaselineUnits: number;
+  /** Live engine only: whether the server may contact Cortea (started with --live). */
+  liveApi?: boolean;
+  unitsSource?: "request_log" | "cortea";
+  localUnits?: number;
+  entriesWithDocuments?: number;
+  documentsHeld?: number;
 }
 
 export interface DescriptiveLedgerFact {
@@ -224,6 +281,10 @@ export interface CommandCenterSnapshot {
   people: Person[];
   nextBestRequest: RequestPlan | null;
   activity: ActivityEvent[];
+  /** Live engine only. */
+  counterpartyLeads?: unknown[];
+  hypothesesByStatus?: Record<string, number>;
+  planNote?: string;
 }
 
 export interface PeopleDirectorySnapshot {
@@ -242,4 +303,94 @@ export interface PersonDossierSnapshot {
   documents: Doc[];
   whyNotThem: CoActorSummary[];
   standingAccusation: Accusation | null;
+  /** Live engine only. */
+  cases?: CaseSummary[];
+  accusableHypothesisId?: number | null;
+  reasoningDraft?: string | null;
+  requestPlan?: RequestQueueItem[];
+  planNote?: string;
+}
+
+export interface CaseSlot {
+  slot: string;
+  label: string;
+  filled: boolean;
+  evidenceIds: number[];
+}
+
+/** One engine hypothesis (person x act x party) with its proof slots and exposure. */
+export interface CaseSummary {
+  hypothesisId: number;
+  rank: number;
+  personId: string;
+  personName: string | null;
+  isPerson: boolean;
+  act: string;
+  party: string;
+  status: string;
+  computedStatus: string;
+  storedStatus: string;
+  accusable: boolean;
+  scoreDb: number;
+  probability: number;
+  slots: CaseSlot[];
+  proofSlotsFilled: number;
+  nextEmptySlot: string | null;
+  nextEmptySlotLabel: string | null;
+  vetoes: {
+    evidenceId: number;
+    kind: string | null;
+    note: string | null;
+    entryNumber: string | null;
+    documentId: string | null;
+  }[];
+  citedEntries: string[];
+  citedDocuments: string[];
+  exposure: { amount: number; entryCount: number; basis: string };
+  severity: SeverityLevel;
+  roleRecords: {
+    personId: string;
+    personName: string | null;
+    roleOnCase: string;
+    verdict: string;
+    reason: string | null;
+  }[];
+}
+
+/** GET /engine/{dataset}/entries/{entryNumber}: one entry and every held document for it. */
+export interface EntryEvidenceSnapshot {
+  engineConnected: boolean;
+  isFixtureData: boolean;
+  entry: LedgerRowSummary;
+  documents: Doc[];
+  held: boolean;
+  cached: boolean;
+  requested: {
+    hypothesisId: number | null;
+    reason: string | null;
+    expectedSlot: string | null;
+    requestedAt: string;
+  } | null;
+  evidence: {
+    id: number;
+    hypothesisId: number;
+    personId: string | null;
+    personName: string | null;
+    kind: string;
+    slot: string;
+    documentId: string | null;
+    fieldLabel: string | null;
+    fieldValue: string | null;
+    note: string | null;
+  }[];
+  plannedRequest: RequestQueueItem | null;
+}
+
+/** GET /engine/{dataset}/request-plan */
+export interface RequestPlanSnapshot {
+  engineConnected: boolean;
+  isFixtureData: boolean;
+  items: RequestQueueItem[];
+  liveApi?: boolean;
+  planNote?: string;
 }

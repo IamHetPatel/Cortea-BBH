@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Pause, Play, RotateCcw, SkipForward } from "lucide-react";
 import { getAdapter } from "@/api/client";
@@ -49,7 +49,7 @@ export function ScoreboardPage() {
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
-  const [replayIndex, setReplayIndex] = useState(REPLAY_TIMELINE.length - 1);
+  const [replayIndex, setReplayIndex] = useState(Number.MAX_SAFE_INTEGER);   // start with every step shown
   const [playing, setPlaying] = useState(false);
 
   const { data } = useQuery({
@@ -57,17 +57,40 @@ export function ScoreboardPage() {
     queryFn: () => adapter.getCommandCenter(dataset, { includeSampleFixture }),
   });
 
+  // Live engine: replay what really happened (engine sync, logged requests, accusations sent).
+  const liveTimeline = useMemo(() => {
+    if (mode === "fixture" || !data?.engineConnected) return null;
+    let units = 0;
+    return [...data.activity]
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+      .map((event, idx) => {
+        units += event.unitsDelta ?? 0;
+        return {
+          step: idx + 1,
+          timestamp: event.timestamp.replace("T", " ").replace("Z", " UTC"),
+          label: event.summary,
+          detail: [event.entryNumbers?.slice(0, 3).join(", "), event.documentIds?.slice(0, 3).join(", ")]
+            .filter(Boolean)
+            .join(" / "),
+          units,
+        };
+      });
+  }, [mode, data]);
+  const timeline = liveTimeline && liveTimeline.length > 0 ? liveTimeline : REPLAY_TIMELINE;
+  const lastStep = timeline.length - 1;
+  const shownIndex = Math.min(replayIndex, lastStep);
+
   useEffect(() => {
     if (!playing) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (reduced) {
-      setReplayIndex(REPLAY_TIMELINE.length - 1);
+      setReplayIndex(lastStep);
       setPlaying(false);
       return;
     }
     const timer = window.setInterval(() => {
       setReplayIndex((prev) => {
-        if (prev >= REPLAY_TIMELINE.length - 1) {
+        if (prev >= lastStep) {
           setPlaying(false);
           return prev;
         }
@@ -75,11 +98,14 @@ export function ScoreboardPage() {
       });
     }, 1100);
     return () => window.clearInterval(timer);
-  }, [playing]);
+  }, [playing, lastStep]);
 
-  const standingCount = Object.values(sessionAccusations).filter(
+  const sessionStanding = Object.values(sessionAccusations).filter(
     (a) => a.status === "standing",
   ).length;
+  const engineAccused = (data?.people ?? []).filter((p) => p.status === "accused").length;
+  // Live: the engine marks a hypothesis accused once Cortea accepted it, so it already counts session ones.
+  const standingCount = data?.engineConnected ? Math.max(sessionStanding, engineAccused) : sessionStanding;
   const wronglyAccused = Object.values(sessionAccusations).filter(
     (a) => a.practiceResult && !a.practiceResult.correct,
   ).length;
@@ -97,7 +123,7 @@ export function ScoreboardPage() {
             Tracks standing accusations, false-accusation precision, metered unit efficiency, and chronological replay for demo verification.
           </p>
         </div>
-        <FixtureTag />
+        {timeline === REPLAY_TIMELINE && <FixtureTag />}
       </div>
 
       {/* Primary KPI strip */}
@@ -150,7 +176,9 @@ export function ScoreboardPage() {
           {(["unproven", "ready", "accused", "cleared"] as const).map((status) => {
             const count =
               status === "accused"
-                ? standingCount + people.filter((p) => p.status === "accused").length
+                ? data?.engineConnected
+                  ? standingCount
+                  : standingCount + engineAccused
                 : people.filter((p) => p.status === status).length;
             return (
               <div
@@ -180,7 +208,7 @@ export function ScoreboardPage() {
             <button
               type="button"
               onClick={() => {
-                if (replayIndex >= REPLAY_TIMELINE.length - 1) setReplayIndex(0);
+                if (shownIndex >= lastStep) setReplayIndex(0);
                 setPlaying(!playing);
               }}
               className="btn btn-primary whitespace-nowrap"
@@ -201,9 +229,9 @@ export function ScoreboardPage() {
               type="button"
               onClick={() => {
                 setPlaying(false);
-                setReplayIndex((i) => Math.min(REPLAY_TIMELINE.length - 1, i + 1));
+                setReplayIndex((i) => Math.min(lastStep, i + 1));
               }}
-              disabled={replayIndex >= REPLAY_TIMELINE.length - 1}
+              disabled={shownIndex >= lastStep}
               className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
             >
               <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
@@ -224,7 +252,7 @@ export function ScoreboardPage() {
         </div>
 
         <ol className="audit-spine space-y-3">
-          {REPLAY_TIMELINE.slice(0, replayIndex + 1).map((item) => (
+          {timeline.slice(0, shownIndex + 1).map((item) => (
             <li key={item.step} className="console-well p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--text-xs)]">
                 <span className="measured text-cool">{item.timestamp}</span>

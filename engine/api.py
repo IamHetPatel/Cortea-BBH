@@ -4,8 +4,9 @@ Standard library only (http.server). One SQLite connection per request; GET requ
 a read-only connection, so the UI cannot change engine state by reading. Scores, slots and
 statuses are never stored: every response recomputes them with engine.evidence (replay, rank).
 No endpoint calls the Cortea API or spends a unit, and this module never imports the client.
+The UI contract under /engine/ is served by engine.ui_api; its two POSTs reach Cortea only under --live.
 
-Run:   python3 -m engine.api <dataset> [--port 8800] [--host 127.0.0.1] [--check]
+Run:   python3 -m engine.api <dataset> [--port 8800] [--host 127.0.0.1] [--check] [--live]
 Docs:  docs/45_engine_api.md
 """
 from __future__ import annotations
@@ -41,6 +42,7 @@ MAX_BODY = 1_000_000                       # bytes read from a POST body
 PLAN_MODULE, PLAN_FUNCTION = "engine.planner", "plan"
 LLM_MODULE, LLM_FUNCTION = "engine.llm", "write_reasoning"
 PLAN_COUNT_ARGS = ("n", "limit", "top", "count")   # the first name plan() accepts receives ?n=
+UI_PREFIX, UI_MODULE = "/engine", "engine.ui_api"  # UI contract (docs/ui_contract.md), served by that module
 # =====================================================================================
 
 
@@ -480,6 +482,9 @@ ROUTES: Tuple[Tuple[str, "re.Pattern[str]", Callable[..., Any], bool], ...] = tu
         ("GET", f"/documents/{_SEG}/raw", document_raw, False),
         ("GET", "/plan", plan, False),
         ("GET", "/graph", graph, False),
+        # knowledge graph (engine/kg.py, loaded at request time): ?person=|hypothesis=|node=&hops=, and collisions
+        ("GET", "/kg", lambda s, con, q: _optional("engine.kg", "api_graph")(s, con, q), False),
+        ("GET", "/kg/collisions", lambda s, con, q: _optional("engine.kg", "api_collisions")(s, con, q), False),
         ("POST", f"/hypotheses/{_SEG}/reasoning", reasoning, True),   # the writer may cache its text
     ))
 
@@ -543,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -553,6 +558,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         try:
+            if urlsplit(self.path).path.startswith(UI_PREFIX + "/"):   # reads its own body; 403s POSTs without --live
+                importlib.import_module(UI_MODULE).handle(self, method)
+                return
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY:
                 self.close_connection = True
@@ -583,10 +591,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(settings: Settings, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
-                verbose: bool = False) -> ThreadingHTTPServer:
+                verbose: bool = False, live: bool = False) -> ThreadingHTTPServer:
     """Build the server (port 0 picks a free port); call serve_forever() on the result."""
     prepare(settings)
-    handler = type("BoundHandler", (Handler,), {"settings": settings, "verbose": verbose})
+    handler = type("BoundHandler", (Handler,), {"settings": settings, "verbose": verbose, "live": live})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
@@ -612,6 +620,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--check", action="store_true", help="print the summary and exit without serving")
     parser.add_argument("--verbose", action="store_true", help="log every request")
+    parser.add_argument("--live", action="store_true",
+                        help="let POST /engine/<dataset>/pbc and /accuse reach Cortea (spends units); refused without it")
     args = parser.parse_args(argv)
     settings = Settings.for_dataset(args.dataset)
     try:
@@ -630,10 +640,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check:
         return 0
     try:
-        server = make_server(settings, args.host, args.port, args.verbose)
+        server = make_server(settings, args.host, args.port, args.verbose, args.live)
     except OSError as exc:
         print(f"error: cannot listen on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
+    print(f"LIVE: POST {UI_PREFIX}/{args.dataset}/pbc and /accuse reach Cortea and spend units" if args.live
+          else f"read-only: POST {UI_PREFIX}/{args.dataset}/pbc and /accuse answer 403 (start with --live to allow)")
     print(f"serving http://{args.host}:{server.server_address[1]}{PREFIX}/health  (Ctrl-C to stop)")
     try:
         server.serve_forever()

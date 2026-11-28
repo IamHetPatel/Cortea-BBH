@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, Send, X } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import { useWorkspaceStore } from "@/store/workspaceStore";
@@ -19,8 +20,10 @@ export function RequestTray({
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
+  const queryClient = useQueryClient();
   const [pending, setPending] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (selectedEntries.length === 0) return null;
 
@@ -32,6 +35,7 @@ export function RequestTray({
   async function handleRequest() {
     setPending(true);
     setDoneMsg(null);
+    setErrorMsg(null);
     const key = `tray-${dataset}-${capped.join("-")}-${Date.now()}`;
     for (const id of capped) {
       addToRequestQueue({
@@ -48,12 +52,15 @@ export function RequestTray({
       setDoneMsg(
         res.dryRun
           ? `Fixture dry-run complete (0 units spent, nothing sent).`
-          : `Requested ${res.requested.length} entries (${res.unitsSpent} units).`,
+          : `Requested ${res.requested.length} entries (${res.unitsSpent} units), ${res.skippedCached.length} already held.`,
       );
+      if (!res.dryRun) await queryClient.invalidateQueries();
       setTimeout(() => {
         onClear();
         setDoneMsg(null);
       }, 1500);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Request failed.");
     } finally {
       setPending(false);
     }
@@ -128,6 +135,13 @@ export function RequestTray({
             </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <p role="alert" className="text-[var(--text-xs)] text-bad">
+            {errorMsg}
+          </p>
+        )}
+        {doneMsg && !errorMsg && <p className="text-[var(--text-xs)] text-ok">{doneMsg}</p>}
 
         {/* Hairline "N of total" ratio bar */}
         <div className="flex items-center gap-2.5 text-[var(--text-xs)] text-muted">

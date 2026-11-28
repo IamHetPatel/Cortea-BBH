@@ -41,6 +41,24 @@ flowchart LR
 | `GET /api/graph?hypothesis={id}` | Nodes and edges of one case |
 | `POST /api/hypotheses/{id}/reasoning?draft=` | Accusation reasoning text for one accusable hypothesis, built from its evidence rows (no network). 409 when the hypothesis is not accusable; add `draft=1` to get a text marked `DRAFT, NOT ACCUSABLE` instead. No body needed |
 
+### UI contract (`/engine/{dataset}/...`, `engine/ui_api.py`)
+
+Served by the same process, shaped as `web/src/api/types.ts` (docs/ui_contract.md). The dataset in the path must be the one the server was started with.
+
+| Method and path | Returns |
+|---|---|
+| `GET /engine/{ds}/command-center` | `CommandCenterSnapshot`: ledger summary, usage, engine people (a case with provenance, or a role-record clearance), next planned request, activity; plus `counterpartyLeads` (party:* placeholders, never accusable) |
+| `GET /engine/{ds}/people` | `PeopleDirectorySnapshot`: every person with ledger counts, co-actors and the engine status of their lead case |
+| `GET /engine/{ds}/people/{id}` | `PersonDossierSnapshot`: signals (one per evidence row, with entry numbers and/or document ids), held documents with cited fields, why-not-them (role records first), `cases` (slots, vetoes, exposure), offline `reasoningDraft`, the person's planned requests |
+| `GET /engine/{ds}/ledger?filter=&source=&q=&offset=&limit=` | `LedgerQueryResult`, paged server-side (500 rows by default) |
+| `GET /engine/{ds}/entries/{entry}` | One entry, every held document for it with all parsed fields (cited ones flagged), the evidence rows that cite it |
+| `GET /engine/{ds}/documents/{id}/raw` | PDFs and images for the browser viewer (no CSP sandbox); other types keep `sandbox` |
+| `GET /engine/{ds}/request-plan`, `GET /engine/{ds}/usage` | Planner rows as queue items; usage (request_log count, Cortea's free `GET /usage` only under `--live`, cached 30 s) |
+| `POST /engine/{ds}/pbc` | **403 unless `--live`.** Body `{transaction_ids}` (at most 3), header `Idempotency-Key` required; held or already-requested entries are skipped; each new entry goes through `cortea_client.pbc` (its own per-entry Idempotency-Key), is logged in `request_log`, then documents are parsed and detectors rerun (`planner._refresh`, `record_misses`) |
+| `POST /engine/{ds}/accuse` | **403 unless `--live`.** Body `{hypothesis_id, confirm: true}`; 409 unless the replayed status is `accusable`. Payload = person name, employee number, cited entries (max 100), held cited documents (max 20), `llm.write_reasoning` text; logged with the response in `ui_accusation_log`; the hypothesis is marked `accused` on a 2xx |
+
+Exposure (severity) of a case = sum of `entry.amount` over the distinct entries its evidence cites, including entries listed after `| entries:` in free-lead notes; veto rows and `request_found_nothing` rows are left out. Severity: high from 50,000, medium from 10,000 (`SEVERITY_BY_EXPOSURE`). An invoice and its payment both count.
+
 ## Things to know
 
 - **Errors** always look like `{"error": "message"}`. Status 400 is a bad parameter, 404 not found, 405 wrong method, 409 the database is not ready to score or the hypothesis is not accusable (reasoning), 501 a module is not built yet, 500 a bug.

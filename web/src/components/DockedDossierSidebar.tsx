@@ -20,7 +20,7 @@ export function DockedDossierSidebar({
   onOpenEvidence: (entryNumber: string, showFixtureDoc?: boolean) => void;
   onPrepareAccusation: (person: Person, entries: string[], docs: Doc[]) => void;
 }) {
-  const { mode, includeSampleFixture } = useWorkspaceStore();
+  const { mode, includeSampleFixture, reasoningDrafts, setReasoningDraft } = useWorkspaceStore();
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
@@ -48,6 +48,7 @@ export function DockedDossierSidebar({
       ? person.citedEntries
       : (person.sampleEntries ?? []).slice(0, 3);
   const topColleague = whyNotThem[0];
+  const leadCase = data.cases?.[0];
 
   return (
     <aside
@@ -191,10 +192,9 @@ export function DockedDossierSidebar({
                     <button
                       type="button"
                       onClick={() =>
-                        onOpenEvidence(
-                          citedEntries[0] ?? documents[0].entryNumber,
-                          true,
-                        )
+                        data.engineConnected
+                          ? onOpenEvidence(documents[0].entryNumber || citedEntries[0], false)
+                          : onOpenEvidence(citedEntries[0] ?? documents[0].entryNumber, true)
                       }
                       className="measured mt-0.5 min-h-[2rem] text-left text-[var(--text-xs)] font-medium text-ink underline decoration-rule-2 underline-offset-2 hover:text-accent"
                     >
@@ -278,13 +278,22 @@ export function DockedDossierSidebar({
       <div className="border-t border-rule px-6 py-4 space-y-2">
         <button
           type="button"
-          onClick={() => onPrepareAccusation(person, citedEntries, documents)}
+          onClick={() => {
+            if (data.engineConnected && data.reasoningDraft && !reasoningDrafts[person.id]) {
+              setReasoningDraft(person.id, data.reasoningDraft);
+            }
+            onPrepareAccusation(person, citedEntries, documents);
+          }}
           className="btn btn-primary w-full whitespace-nowrap"
         >
           Prepare accusation
         </button>
         <p className="text-center text-[var(--text-xs)] text-muted">
-          0 units used, 0 duplicates
+          {leadCase
+            ? `Proof ${leadCase.proofSlotsFilled}/5${leadCase.nextEmptySlot ? `, next ${leadCase.nextEmptySlot}` : ""}, exposure ${leadCase.exposure.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} over ${leadCase.exposure.entryCount} entries`
+            : data.engineConnected
+              ? "No engine case for this person"
+              : "0 units used, 0 duplicates"}
         </p>
       </div>
     </aside>
