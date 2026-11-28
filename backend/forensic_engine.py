@@ -20,7 +20,7 @@ class ForensicEngine:
 
     def __init__(self, store: DatasetStore):
         self.store = store
-        self.con = store.connect()
+        self.con = store.cursor()
         self._disclosures_by_supplier: dict[str, list[dict[str, str]]] = {}
         self._disclosures_by_person: dict[str, list[dict[str, str]]] = {}
         self._staff_by_empno: dict[str, dict[str, str]] = {}

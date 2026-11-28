@@ -45,7 +45,6 @@ export const Step4Dossier: React.FC<Props> = ({
   const [accusations, setAccusations] = useState<Accusation[]>([]);
   const [loadingAcc, setLoadingAcc] = useState(true);
 
-  // Draft form state
   const [staffQuery, setStaffQuery] = useState('');
   const [selectedPerson, setSelectedPerson] = useState<StaffMember | null>(null);
   const [txInput, setTxInput] = useState('');
@@ -68,9 +67,14 @@ export const Step4Dossier: React.FC<Props> = ({
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((raw) => {
         if (!active) return;
+        const sanitized = raw.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
         const boostStyle =
-          '<style>html{font-size:12pt !important;}body{padding:24px 28px !important;background:#ffffff !important;}</style>';
-        setPreviewHtml(raw.includes('</head>') ? raw.replace('</head>', `${boostStyle}</head>`) : `${boostStyle}${raw}`);
+          '<style>html{font-size:11.5pt !important;}body{padding:24px 28px !important;background:#ffffff !important;}</style>';
+        setPreviewHtml(
+          sanitized.includes('</head>')
+            ? sanitized.replace('</head>', `${boostStyle}</head>`)
+            : `${boostStyle}${sanitized}`,
+        );
       })
       .catch(() => {
         if (active) setPreviewHtml(null);
@@ -109,7 +113,6 @@ export const Step4Dossier: React.FC<Props> = ({
 
   const txList = txInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const docList = docInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-
   const innocentNotes = Object.values(assessments).filter((a) => a.status === 'innocent');
 
   const filteredStaff = useMemo(() => {
@@ -123,7 +126,7 @@ export const Step4Dossier: React.FC<Props> = ({
           s.employee_no.toLowerCase().includes(q) ||
           s.title.toLowerCase().includes(q),
       )
-      .slice(0, 12);
+      .slice(0, 10);
   }, [staffList, staffQuery]);
 
   const handleSuggestDraft = async () => {
@@ -141,7 +144,7 @@ export const Step4Dossier: React.FC<Props> = ({
         text +=
           '\n\nOthers reviewed and ruled out as innocent:\n' +
           innocentNotes
-            .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Performing normal job duties with no personal gain.'}`)
+            .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Normal job duties, no personal gain.'}`)
             .join('\n');
       }
       setReasoning(text);
@@ -201,65 +204,66 @@ export const Step4Dossier: React.FC<Props> = ({
 
   const standingCases = accusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
   const wrongCases = accusations.filter((a) => a.correct === false);
+  const totalFraudAmount = standingCases.reduce((sum, c) => sum + (c.total_amount || 0), 0);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
-      {/* Header + Segmented Mode Toggle */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-5">
+      {/* Clean Header + Mode Switcher */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium tracking-wide text-stone-500 uppercase">
-            Stage 4 of 4 · Conclusion to Source
-          </p>
-          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-stone-900">
-            {mode === 'dossier' ? 'Filed Audit Dossiers' : 'Draft Formal Accusation'}
+          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
+            {mode === 'dossier' ? 'Filed Dossiers' : 'Draft Verdict'}
           </h1>
-          <p className="mt-1 text-base text-stone-600">
+          <p className="mt-1 text-sm text-stone-500">
             {mode === 'dossier'
-              ? 'Walk from each conclusion directly back to the cited ledger entries and original PBC records.'
-              : 'Review your pinned evidence, edit the written reasoning, and submit only when the records prove knowing involvement.'}
+              ? `${standingCases.length} proven ${standingCases.length === 1 ? 'case' : 'cases'} · ${fmtMoney(totalFraudAmount)} total — click any entry or document to verify the source.`
+              : 'Cite the responsible person, ledger entries, and proving documents.'}
           </p>
         </div>
 
-        <div className="flex rounded-lg border border-stone-200 bg-white p-1 text-sm">
+        <div className="flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
           <button
+            type="button"
             onClick={() => {
               setMode('dossier');
               onModeChange?.('dossier');
             }}
-            className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+            className={`rounded-md px-3 py-1.5 font-medium transition ${
               mode === 'dossier' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
             }`}
           >
             Filed Dossiers ({standingCases.length})
           </button>
           <button
+            type="button"
             onClick={() => {
               setMode('draft');
               onModeChange?.('draft');
             }}
-            className={`rounded-md px-3.5 py-1.5 font-medium transition ${
+            className={`rounded-md px-3 py-1.5 font-medium transition ${
               mode === 'draft' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
             }`}
           >
-            Draft New Verdict
+            Draft Verdict
           </button>
         </div>
       </div>
 
-      {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE WALKTHROUGH) */}
+      {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
       {mode === 'dossier' ? (
         <div className="space-y-4">
           {loadingAcc ? (
-            <div className="py-12 text-center text-base text-stone-500">Loading filed dossiers...</div>
+            <div className="py-12 text-center text-sm text-stone-500">Loading dossiers...</div>
           ) : standingCases.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-300 bg-white p-12 text-center">
-              <p className="text-base font-medium text-stone-700">No filed dossiers on {dataset} yet.</p>
-              <p className="mt-1 text-sm text-stone-500">
-                Inspect a lead, pin its proving documents in Step 3, then draft your verdict here.
-              </p>
+              <p className="text-sm font-medium text-stone-700">No filed dossiers on {dataset} yet.</p>
               <button
-                onClick={() => setMode('draft')}
-                className="mt-4 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white"
+                type="button"
+                onClick={() => {
+                  setMode('draft');
+                  onModeChange?.('draft');
+                }}
+                className="mt-4 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white"
               >
                 Draft First Verdict
               </button>
@@ -268,88 +272,85 @@ export const Step4Dossier: React.FC<Props> = ({
             standingCases.map((acc, idx) => (
               <article
                 key={acc.accusation_id}
-                className="rounded-xl border border-stone-200 bg-white p-6 space-y-5"
+                className="rounded-xl border border-stone-200 bg-white p-5 space-y-4"
               >
-                {/* Conclusion Header */}
-                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-100 pb-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3.5">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm text-stone-400">CASE {String(idx + 1).padStart(2, '0')}</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-800">
+                      <span className="font-mono text-xs text-stone-400">
+                        CASE {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
                         <CheckCircle2 className="h-3 w-3" />
                         {acc.correct === true ? 'Confirmed' : 'Standing'}
                       </span>
-                      <span className="font-mono text-sm text-stone-500">{acc.employee_id}</span>
+                      <span className="font-mono text-xs text-stone-500">#{acc.employee_id}</span>
                     </div>
-                    <h2 className="mt-1 text-2xl font-semibold text-stone-900">{acc.name}</h2>
+                    <h2 className="mt-1 text-lg font-semibold text-stone-900">{acc.name}</h2>
                   </div>
 
-                  <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-3">
                     <div className="text-right">
-                      <div className="font-mono text-lg font-semibold text-stone-900 tabular-nums">
+                      <div className="font-mono text-base font-semibold text-stone-900 tabular-nums">
                         {fmtMoney(acc.total_amount || 0)}
                       </div>
-                      <div className="text-sm text-stone-500">
-                        {acc.transaction_ids?.length || 0} entries · {acc.cited_documents?.length || 0} documents
+                      <div className="text-xs text-stone-500">
+                        {acc.transaction_ids?.length || 0} entries · {acc.cited_documents?.length || 0} docs
                       </div>
                     </div>
                     {dataset === 'final' && !acc.withdrawn && (
                       <button
+                        type="button"
                         onClick={() => handleWithdraw(acc.accusation_id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1.5 text-sm font-medium text-stone-600 hover:border-rose-300 hover:text-rose-700"
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-600 hover:border-rose-300 hover:text-rose-700"
                       >
-                        <Trash2 className="h-3.5 w-3.5" /> Withdraw
+                        <Trash2 className="h-3 w-3" /> Withdraw
                       </button>
                     )}
                   </div>
                 </div>
 
-                {/* Written Reasoning */}
-                <div>
-                  <div className="text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                    Auditor’s Conclusion &amp; Reasoning
-                  </div>
-                  <p className="mt-1.5 text-base leading-relaxed whitespace-pre-wrap text-stone-800">
-                    {acc.reasoning || acc.message || 'Accusation filed.'}
-                  </p>
-                </div>
+                <p className="text-sm leading-relaxed whitespace-pre-wrap text-stone-700">
+                  {acc.reasoning || acc.message || 'Accusation filed.'}
+                </p>
 
-                {/* Source Trail: Ledger Entries -> Original PBC Documents */}
-                <div className="grid grid-cols-1 gap-4 border-t border-stone-100 pt-4 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 border-t border-stone-100 pt-3.5 md:grid-cols-2">
                   <div>
-                    <div className="mb-2 text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                      Cited Ledger Entries (Click to Open in Step 3)
+                    <div className="mb-1.5 text-xs font-medium text-stone-500">
+                      Cited Ledger Entries
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {(acc.entry_summaries || []).slice(0, 10).map((e) => (
+                      {(acc.entry_summaries || []).slice(0, 8).map((e) => (
                         <button
                           key={e.entry_id}
+                          type="button"
                           onClick={() => onInspectEntry(e.entry_id)}
-                          className="rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 font-mono text-sm text-stone-800 transition hover:border-stone-900 hover:bg-white"
+                          className="rounded-md border border-stone-200 bg-stone-50 px-2 py-1 font-mono text-xs text-stone-800 transition hover:border-stone-900 hover:bg-white"
                         >
                           {e.entry_id} <span className="text-stone-400">· {fmtMoney(e.total_debit)}</span>
                         </button>
                       ))}
-                      {(acc.entry_summaries?.length || 0) > 10 && (
-                        <span className="self-center font-mono text-sm text-stone-400">
-                          +{(acc.entry_summaries?.length || 0) - 10} more
+                      {(acc.entry_summaries?.length || 0) > 8 && (
+                        <span className="self-center font-mono text-xs text-stone-400">
+                          +{(acc.entry_summaries?.length || 0) - 8} more
                         </span>
                       )}
                     </div>
                   </div>
 
                   <div>
-                    <div className="mb-2 text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                      Original PBC Records (Click to View Source)
+                    <div className="mb-1.5 text-xs font-medium text-stone-500">
+                      Proving Source Documents
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {(acc.cited_documents || []).map((d) => (
                         <button
                           key={d.document_id}
+                          type="button"
                           onClick={() => setPreviewDoc(d)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 font-mono text-sm text-stone-800 transition hover:border-stone-900 hover:bg-white"
+                          className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 font-mono text-xs text-stone-800 transition hover:border-stone-900 hover:bg-white"
                         >
-                          <FileText className="h-3 w-3 text-stone-500" />
+                          <FileText className="h-3 w-3 text-stone-400" />
                           {d.filename}
                         </button>
                       ))}
@@ -361,30 +362,25 @@ export const Step4Dossier: React.FC<Props> = ({
           )}
 
           {wrongCases.length > 0 && (
-            <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4">
-              <div className="text-sm font-semibold text-stone-500 uppercase">
-                Earlier Practice False Accusations ({wrongCases.length})
-              </div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {wrongCases.map((w) => (
-                  <span
-                    key={w.accusation_id}
-                    className="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white px-2.5 py-1 text-sm text-stone-600"
-                  >
-                    <XCircle className="h-3.5 w-3.5 text-rose-500" /> {w.name} ({w.employee_id})
-                  </span>
-                ))}
-              </div>
+            <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-4 py-3 text-xs text-stone-500">
+              <span className="font-medium text-stone-600">Earlier false accusations ({wrongCases.length}):</span>{' '}
+              {wrongCases.map((w, i) => (
+                <span key={w.accusation_id} className="inline-flex items-center gap-1 ml-1.5">
+                  <XCircle className="h-3 w-3 text-rose-500" />
+                  {w.name}
+                  {i < wrongCases.length - 1 ? ',' : ''}
+                </span>
+              ))}
             </div>
           )}
         </div>
       ) : (
-        /* MODE 2: INTERACTIVE VERDICT BUILDER */
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="space-y-5 rounded-xl border border-stone-200 bg-white p-6 lg:col-span-8">
+        /* MODE 2: CLEAN DRAFT VERDICT BUILDER */
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 lg:col-span-8">
             {feedback && (
               <div
-                className={`rounded-lg border px-4 py-3 text-sm ${
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
                   feedback.ok
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
                     : 'border-rose-200 bg-rose-50 text-rose-900'
@@ -394,24 +390,21 @@ export const Step4Dossier: React.FC<Props> = ({
               </div>
             )}
 
-            {/* 1. Suspect */}
-            <div className="space-y-2">
-              <label className="text-sm font-semibold text-stone-900">1. Responsible Person</label>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-stone-800">Responsible Person</label>
               {selectedPerson ? (
-                <div className="flex items-center justify-between rounded-lg border border-stone-300 bg-stone-50 px-3.5 py-2.5 text-sm">
+                <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs">
                   <div>
                     <span className="font-semibold text-stone-900">{selectedPerson.name}</span>
                     <span className="ml-2 font-mono text-stone-500">
                       {selectedPerson.person_id} · #{selectedPerson.employee_no}
                     </span>
-                    <div className="text-sm text-stone-500">
-                      {selectedPerson.title} · {selectedPerson.department}
-                    </div>
+                    <span className="ml-2 text-stone-500">{selectedPerson.title}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setSelectedPerson(null)}
-                    className="text-sm text-stone-500 hover:text-stone-900"
+                    className="text-stone-500 hover:text-stone-900"
                   >
                     Change
                   </button>
@@ -421,11 +414,11 @@ export const Step4Dossier: React.FC<Props> = ({
                   <input
                     value={staffQuery}
                     onChange={(e) => setStaffQuery(e.target.value)}
-                    placeholder="Search staff directory by name, person ID, or title..."
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-stone-900 focus:outline-none"
+                    placeholder="Search staff by name, ID, or title..."
+                    className="w-full rounded-lg border border-stone-200 px-3 py-2 text-xs focus:border-stone-900 focus:outline-none"
                   />
                   {filteredStaff.length > 0 && (
-                    <div className="max-h-44 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
+                    <div className="max-h-40 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
                       {filteredStaff.map((s) => (
                         <button
                           key={s.person_id}
@@ -434,7 +427,7 @@ export const Step4Dossier: React.FC<Props> = ({
                             setSelectedPerson(s);
                             setStaffQuery('');
                           }}
-                          className="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-stone-50"
+                          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-stone-50"
                         >
                           <span>
                             <strong className="text-stone-900">{s.name}</strong>{' '}
@@ -449,105 +442,102 @@ export const Step4Dossier: React.FC<Props> = ({
               )}
             </div>
 
-            {/* 2. Transaction & Document IDs */}
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="space-y-1.5">
-                <label className="text-sm font-semibold text-stone-900">
-                  2. Cited Ledger Entries ({txList.length})
+                <label className="text-xs font-semibold text-stone-800">
+                  Cited Ledger Entries ({txList.length})
                 </label>
                 <textarea
                   rows={3}
                   value={txInput}
                   onChange={(e) => setTxInput(e.target.value)}
-                  placeholder="GJ-2025-0010262, ..."
-                  className="w-full rounded-lg border border-stone-300 p-2.5 font-mono text-sm focus:border-stone-900 focus:outline-none"
+                  placeholder="GJ-2025-0000884, ..."
+                  className="w-full rounded-lg border border-stone-200 p-2.5 font-mono text-xs focus:border-stone-900 focus:outline-none"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-semibold text-stone-900">
-                  3. Pinned PBC Document IDs ({docList.length})
+                <label className="text-xs font-semibold text-stone-800">
+                  Pinned Document IDs ({docList.length})
                 </label>
                 <textarea
                   rows={3}
                   value={docInput}
                   onChange={(e) => setDocInput(e.target.value)}
                   placeholder="doc-..., ..."
-                  className="w-full rounded-lg border border-stone-300 p-2.5 font-mono text-sm focus:border-stone-900 focus:outline-none"
+                  className="w-full rounded-lg border border-stone-200 p-2.5 font-mono text-xs focus:border-stone-900 focus:outline-none"
                 />
               </div>
             </div>
 
-            {/* 3. Reasoning */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-sm font-semibold text-stone-900">
-                  4. Written Reasoning (50 to 4,000 characters · Read by Judges)
+                <label className="text-xs font-semibold text-stone-800">
+                  Written Reasoning (50–4,000 chars)
                 </label>
                 <button
                   type="button"
                   disabled={!selectedPerson || drafting}
                   onClick={handleSuggestDraft}
-                  className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1 text-sm font-medium text-stone-800 hover:border-stone-900 disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-900 disabled:opacity-40"
                 >
-                  <Sparkles className="h-3 w-3" /> {drafting ? 'Drafting...' : 'Suggest Draft from Pinned Evidence'}
+                  <Sparkles className="h-3 w-3" /> {drafting ? 'Drafting...' : 'Auto-Draft from Evidence'}
                 </button>
               </div>
               <textarea
                 rows={7}
                 value={reasoning}
                 onChange={(e) => setReasoning(e.target.value)}
-                placeholder="Explain how the cited ledger entries, PBC documents, and company records tie this person to the fraud — and why innocent staff around them are not to blame..."
-                className="w-full rounded-lg border border-stone-300 p-3 text-base leading-relaxed focus:border-stone-900 focus:outline-none"
+                placeholder="Explain how the cited entries and source documents prove knowing fraud..."
+                className="w-full rounded-lg border border-stone-200 p-3 text-sm leading-relaxed focus:border-stone-900 focus:outline-none"
               />
-              <div className="text-right font-mono text-sm text-stone-400">
-                {reasoning.trim().length} of 4,000 characters
+              <div className="text-right font-mono text-xs text-stone-400">
+                {reasoning.trim().length} / 4,000
               </div>
             </div>
           </div>
 
-          {/* Right: Pre-Submission Audit Sign-Off Checklist */}
-          <div className="space-y-4 lg:col-span-4">
+          <div className="lg:col-span-4">
             <div className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
-              <div className="text-sm font-semibold text-stone-900">Audit Sign-Off Checklist</div>
-              <ul className="space-y-2.5 text-sm">
+              <div className="text-xs font-semibold tracking-wide text-stone-500 uppercase">
+                Pre-Submission Sign-Off
+              </div>
+              <ul className="space-y-2 text-xs">
                 {[
-                  [validChecklist.person, 'Responsible person identified (name and employee ID)'],
-                  [validChecklist.txs, `1 to 100 ledger entry numbers cited (${txList.length})`],
-                  [validChecklist.docs, `1 to 20 received documents pinned (${docList.length})`],
-                  [validChecklist.reason, 'Plain-text reasoning (50 to 4,000 characters)'],
+                  [validChecklist.person, 'Responsible person selected'],
+                  [validChecklist.txs, `1–100 ledger entries cited (${txList.length})`],
+                  [validChecklist.docs, `1–20 source documents pinned (${docList.length})`],
+                  [validChecklist.reason, 'Reasoning 50–4,000 characters'],
                 ].map(([ok, label], i) => (
-                  <li key={i} className="flex items-start gap-2">
+                  <li key={i} className="flex items-center gap-2">
                     <CheckCircle2
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${ok ? 'text-emerald-700' : 'text-stone-300'}`}
+                      className={`h-3.5 w-3.5 shrink-0 ${ok ? 'text-emerald-700' : 'text-stone-300'}`}
                     />
-                    <span className={ok ? 'text-stone-800' : 'text-stone-500'}>{label as string}</span>
+                    <span className={ok ? 'text-stone-800' : 'text-stone-400'}>{label as string}</span>
                   </li>
                 ))}
               </ul>
 
               {innocentNotes.length > 0 && (
-                <div className="rounded-lg bg-stone-50 p-3 text-sm">
-                  <div className="font-semibold text-stone-700">Ruled Out as Innocent:</div>
-                  <ul className="mt-1 space-y-1 text-sm text-stone-600">
-                    {innocentNotes.map((a) => (
-                      <li key={a.person_id}>
-                        • <strong>{a.name}</strong>: {a.note || 'Doing normal job'}
-                      </li>
-                    ))}
-                  </ul>
+                <div className="rounded-lg bg-stone-50 p-3 text-xs text-stone-600 space-y-1">
+                  <div className="font-semibold text-stone-700">Ruled Out as Innocent</div>
+                  {innocentNotes.map((a) => (
+                    <div key={a.person_id}>
+                      • <strong>{a.name}</strong>: {a.note || 'Routine duties'}
+                    </div>
+                  ))}
                 </div>
               )}
 
               <button
                 type="submit"
                 disabled={!allValid || submitting}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-stone-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Submitting...' : `Submit Formal Accusation (${dataset.toUpperCase()})`}
+                {submitting ? 'Submitting...' : `Submit Accusation (${dataset.toUpperCase()})`}
               </button>
-              <p className="text-sm leading-relaxed text-stone-500">
-                Unsupported accusations penalize points. Verify every cited source document directly before submitting.
+              <p className="text-xs leading-relaxed text-stone-500">
+                Accusing an innocent employee costs points. Verify every source document before filing.
               </p>
             </div>
           </div>
@@ -564,21 +554,22 @@ export const Step4Dossier: React.FC<Props> = ({
             className="flex h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3.5">
+            <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
               <div>
-                <div className="font-mono text-base font-semibold text-stone-900">{previewDoc.filename}</div>
-                <div className="font-mono text-sm text-stone-500">{previewDoc.document_id}</div>
+                <div className="font-mono text-sm font-semibold text-stone-900">{previewDoc.filename}</div>
+                <div className="font-mono text-xs text-stone-500">{previewDoc.document_id}</div>
               </div>
               <div className="flex items-center gap-2">
                 <a
                   href={api.documentRawUrl(dataset, previewDoc.document_id)}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-3 py-1.5 text-sm font-medium text-stone-700 hover:border-stone-400"
+                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
                 >
-                  Open Raw <ExternalLink className="h-3.5 w-3.5" />
+                  Open Raw <ExternalLink className="h-3 w-3" />
                 </a>
                 <button
+                  type="button"
                   onClick={() => setPreviewDoc(null)}
                   className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
                 >

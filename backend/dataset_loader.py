@@ -80,6 +80,11 @@ class DatasetStore:
             self._con = con
             return con
 
+    def cursor(self) -> duckdb.DuckDBPyConnection:
+        """Return an independent thread-safe DuckDB cursor for concurrent read queries."""
+        with self.lock:
+            return self.connect().cursor()
+
     def fetchall(self, sql: str, params: list[Any] | None = None) -> list[tuple[Any, ...]]:
         with self.lock:
             con = self.connect()

@@ -18,44 +18,52 @@ import {
   type RouteState,
   type StepNum,
 } from './router';
-import type { DatasetName, Lead, OverviewData, StaffMember, SystemStatus } from './types';
+import type {
+  DatasetName,
+  Lead,
+  NextRecommendedPull,
+  OverviewData,
+  StaffMember,
+  SystemStatus,
+} from './types';
 
-const STEPS: { num: StepNum; label: string; hint: string }[] = [
-  { num: 1, label: 'Leads', hint: '0 units' },
-  { num: 2, label: 'Request Documents', hint: '1 unit gate' },
-  { num: 3, label: 'Inspect Evidence', hint: 'Verify' },
-  { num: 4, label: 'Dossier', hint: 'Verdict' },
+const STEPS: { num: StepNum; label: string }[] = [
+  { num: 1, label: 'Leads' },
+  { num: 2, label: 'Request' },
+  { num: 3, label: 'Inspect' },
+  { num: 4, label: 'Dossiers' },
 ];
 
 export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(() =>
     parseRoute(window.location.pathname, window.location.search),
   );
-  // Keep last inspected entry so clicking Step 3 in the top nav returns to it naturally
   const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
     () => parseRoute(window.location.pathname, window.location.search).inspectEntryId || DEFAULT_INSPECT_ENTRY,
   );
 
-  const navigate = useCallback((nextOrUpdater: RouteState | ((prev: RouteState) => RouteState), opts?: { replace?: boolean }) => {
-    setRoute((prev) => {
-      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
-      if (next.inspectEntryId) {
-        setLastInspectEntryId(next.inspectEntryId);
-      }
-      const targetUrl = buildUrl(next);
-      const currentUrl = window.location.pathname + window.location.search;
-      if (targetUrl !== currentUrl) {
-        if (opts?.replace) {
-          window.history.replaceState(null, '', targetUrl);
-        } else {
-          window.history.pushState(null, '', targetUrl);
+  const navigate = useCallback(
+    (nextOrUpdater: RouteState | ((prev: RouteState) => RouteState), opts?: { replace?: boolean }) => {
+      setRoute((prev) => {
+        const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+        if (next.inspectEntryId) {
+          setLastInspectEntryId(next.inspectEntryId);
         }
-      }
-      return next;
-    });
-  }, []);
+        const targetUrl = buildUrl(next);
+        const currentUrl = window.location.pathname + window.location.search;
+        if (targetUrl !== currentUrl) {
+          if (opts?.replace) {
+            window.history.replaceState(null, '', targetUrl);
+          } else {
+            window.history.pushState(null, '', targetUrl);
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
 
-  // Normalize root "/" (or malformed paths) to canonical URL on first load & listen for Back/Forward
   useEffect(() => {
     const initial = parseRoute(window.location.pathname, window.location.search);
     const canonical = buildUrl(initial);
@@ -90,23 +98,21 @@ export const App: React.FC = () => {
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
+  const [nextPull, setNextPull] = useState<NextRecommendedPull | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Active Investigation Case State (carried across steps 1 -> 2 -> 3 -> 4)
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
   const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
 
-  // Hydrate activeLead directly from the URL's ?lead=<id> so Back/Forward & refresh always stay in sync
   const activeLead = useMemo<Lead | null>(() => {
     if (!route.leadId) return null;
     return leads.find((l) => l.lead_id === route.leadId) ?? null;
   }, [leads, route.leadId]);
 
-  // Persisted cleared-innocent leads per dataset
   const storageKey = `forensicpulse_cleared_${dataset}`;
   const [clearedLeads, setClearedLeads] = useState<Record<string, string>>({});
 
@@ -138,6 +144,7 @@ export const App: React.FC = () => {
         setOverview(null);
         setLeads([]);
         setCategories({});
+        setNextPull(null);
         setStaffList([]);
         return;
       }
@@ -149,6 +156,7 @@ export const App: React.FC = () => {
       setOverview(ov);
       setLeads(ld.leads);
       setCategories(ld.categories);
+      setNextPull(ld.next_recommended_pull ?? null);
       setStaffList(stf.staff);
     } catch (e: any) {
       setError(e.message);
@@ -180,7 +188,6 @@ export const App: React.FC = () => {
     setAssessments({});
   };
 
-  // Route builders for clean SPA <a> links + programmatic navigation
   const makeStepRoute = (targetStep: StepNum, extra?: Partial<RouteState>): RouteState => ({
     dataset,
     step: targetStep,
@@ -282,35 +289,52 @@ export const App: React.FC = () => {
 
   const dsStatus = status?.datasets[dataset];
   const meteredUnits = dsStatus?.usage?.metered_units ?? overview?.usage?.metered_units ?? 0;
-  const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
+  const confirmedCount =
+    dataset === 'final'
+      ? (dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0)
+      : (dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0);
+  const targetCulprits = dataset === 'practice' ? 6 : 20;
 
   const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
+  const dossiersRoute = makeStepRoute(4, { dossierMode: 'dossier', leadId: null, directEntryId: null });
 
   return (
     <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
-      {/* Minimalist Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-stone-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1380px] items-center justify-between gap-4 px-5">
-          {/* Brand + Engagement */}
+      {/* Calm, Minimal Header */}
+      <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-4 px-5">
+          {/* Left: Brand + Dataset Toggle */}
           <div className="flex items-center gap-3">
             <a
               href={buildUrl(homeRoute)}
               onClick={handleSpaLink(homeRoute)}
-              className="text-base font-semibold tracking-tight text-stone-900"
+              className="text-sm font-semibold tracking-tight text-stone-900"
             >
               ForensicPulse
             </a>
-            <span className="hidden text-stone-300 sm:inline">/</span>
-            <span className="hidden text-sm text-stone-500 sm:inline">
-              {overview ? overview.company_name : 'Audit Clue Workspace'}
-            </span>
+            <div className="flex rounded-md border border-stone-200 bg-stone-50 p-0.5 text-xs">
+              {(['practice', 'final'] as DatasetName[]).map((ds) => {
+                const dsRoute = makeDatasetRoute(ds);
+                return (
+                  <a
+                    key={ds}
+                    href={buildUrl(dsRoute)}
+                    onClick={handleSpaLink(dsRoute)}
+                    className={`rounded px-2 py-0.5 font-medium capitalize transition ${
+                      dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
+                    }`}
+                  >
+                    {ds}
+                  </a>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Clean 4-Step Progress Stepper (real <a> links with History API routing) */}
+          {/* Center: Clean Step Navigation */}
           <nav className="hidden items-center gap-1 md:flex" aria-label="Investigation steps">
             {STEPS.map((s) => {
               const active = step === s.num;
-              const completed = step > s.num;
               const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
               return (
                 <a
@@ -321,16 +345,10 @@ export const App: React.FC = () => {
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition ${
                     active
                       ? 'bg-stone-900 font-medium text-white'
-                      : completed
-                        ? 'text-stone-800 hover:bg-stone-100'
-                        : 'text-stone-500 hover:bg-stone-100 hover:text-stone-800'
+                      : 'text-stone-500 hover:bg-stone-100 hover:text-stone-900'
                   }`}
                 >
-                  <span
-                    className={`font-mono text-xs ${
-                      active ? 'text-stone-300' : 'text-stone-400'
-                    }`}
-                  >
+                  <span className={`font-mono text-xs ${active ? 'text-stone-300' : 'text-stone-400'}`}>
                     {s.num}
                   </span>
                   <span>{s.label}</span>
@@ -339,55 +357,46 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Dataset + Quiet Metered Counter + Utility Drawers */}
-          <div className="flex items-center gap-2.5">
-            <div className="flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-sm">
-              {(['practice', 'final'] as DatasetName[]).map((ds) => {
-                const dsRoute = makeDatasetRoute(ds);
-                return (
-                  <a
-                    key={ds}
-                    href={buildUrl(dsRoute)}
-                    onClick={handleSpaLink(dsRoute)}
-                    className={`rounded-md px-2.5 py-0.5 font-medium capitalize transition ${
-                      dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
-                    }`}
-                  >
-                    {ds}
-                  </a>
-                );
-              })}
-            </div>
-
-            <div
-              title="Total metered document request units used"
-              className="hidden items-center gap-1.5 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1 font-mono text-sm text-stone-700 tabular-nums sm:flex"
-            >
-              <span>{meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}</span>
-              <span className="text-stone-300">·</span>
-              <span className="text-emerald-700">{confirmedCount} confirmed</span>
-            </div>
+          {/* Right: Goal Counter + Quiet Utility Drawers */}
+          <div className="flex items-center gap-2">
+            {(dsStatus?.usage || overview?.usage) && (
+              <a
+                href={buildUrl(dossiersRoute)}
+                onClick={handleSpaLink(dossiersRoute)}
+                title="Culprits confirmed vs. metered document units requested"
+                className="hidden items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-stone-700 transition hover:border-stone-300 sm:inline-flex"
+              >
+                <span className="font-mono tabular-nums text-emerald-700">
+                  {confirmedCount}/{targetCulprits} found
+                </span>
+                <span className="text-stone-300">·</span>
+                <span className="font-mono tabular-nums text-stone-600">
+                  {meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}
+                </span>
+              </a>
+            )}
 
             <button
               onClick={() => setDrawer(drawer === 'ledger' ? null : 'ledger')}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-sm font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                 drawer === 'ledger'
                   ? 'border-stone-900 bg-stone-900 text-white'
-                  : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+                  : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
               }`}
             >
-              <Database className={`h-3.5 w-3.5 ${drawer === 'ledger' ? 'text-stone-200' : 'text-stone-500'}`} />
+              <Database className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Ledger</span>
             </button>
+
             <button
               onClick={() => setDrawer(drawer === 'records' ? null : 'records')}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-sm font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                 drawer === 'records'
                   ? 'border-stone-900 bg-stone-900 text-white'
-                  : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+                  : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
               }`}
             >
-              <BookOpen className={`h-3.5 w-3.5 ${drawer === 'records' ? 'text-stone-200' : 'text-stone-500'}`} />
+              <BookOpen className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Records</span>
             </button>
           </div>
@@ -403,7 +412,7 @@ export const App: React.FC = () => {
                 href={buildUrl(target)}
                 onClick={handleSpaLink(target)}
                 aria-current={step === s.num ? 'page' : undefined}
-                className={`rounded-full px-2.5 py-1 text-sm font-medium ${
+                className={`rounded-full px-2.5 py-1 text-xs font-medium ${
                   step === s.num ? 'bg-stone-900 text-white' : 'text-stone-500'
                 }`}
               >
@@ -415,7 +424,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="px-5 py-7">
+      <main className="px-5 py-6">
         {error && (
           <div className="mx-auto mb-5 max-w-5xl rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
             {error}
@@ -423,13 +432,13 @@ export const App: React.FC = () => {
         )}
 
         {!dsStatus?.ready && !loading ? (
-          <div className="mx-auto mt-12 max-w-lg rounded-xl border border-stone-200 bg-white p-8 text-center">
+          <div className="mx-auto mt-14 max-w-md rounded-xl border border-stone-200 bg-white p-8 text-center">
             <CloudDownload className="mx-auto h-8 w-8 text-stone-400" />
             <h2 className="mt-3 text-lg font-semibold text-stone-900">
               Sync <span className="uppercase">{dataset}</span> Engagement Files
             </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-stone-600">
-              Download the free general ledger and company records zip, build the local DuckDB index, and prepare zero-cost triage leads.
+            <p className="mt-1.5 text-sm leading-relaxed text-stone-500">
+              Download the free general ledger and company records to build the local index and prioritize leads at 0 units.
             </p>
             <button
               onClick={handleSync}
@@ -443,10 +452,14 @@ export const App: React.FC = () => {
           <>
             {step === 1 && (
               <Step1Leads
+                dataset={dataset}
                 overview={overview}
                 leads={leads}
                 categories={categories}
+                nextPull={nextPull}
                 clearedLeads={clearedLeads}
+                confirmedCount={confirmedCount}
+                targetCulprits={targetCulprits}
                 loading={loading}
                 onSelectLead={handleSelectLead}
                 onInspectCachedLead={handleInspectCachedLead}
@@ -454,6 +467,7 @@ export const App: React.FC = () => {
                 onRestoreCleared={handleRestoreCleared}
                 onRefresh={() => loadDataset(dataset, true)}
                 onOpenStats={() => setStatsOpen(true)}
+                onOpenDossiers={() => navigate(dossiersRoute)}
               />
             )}
 
@@ -510,6 +524,7 @@ export const App: React.FC = () => {
                     }),
                   )
                 }
+                onBackToLeads={() => navigate(homeRoute)}
                 onBackToStep2={() =>
                   navigate(
                     makeStepRoute(2, {
@@ -551,7 +566,6 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Slide-Over Utility Drawers (Ledger Search & Free Company Records) */}
       <UtilityDrawers
         dataset={dataset}
         mode={drawer}
@@ -559,7 +573,6 @@ export const App: React.FC = () => {
         onInvestigateEntry={handleInvestigateDirectEntry}
       />
 
-      {/* Initial CSV Statistics Modal */}
       <LedgerStatsModal dataset={dataset} open={statsOpen} onClose={() => setStatsOpen(false)} />
     </div>
   );

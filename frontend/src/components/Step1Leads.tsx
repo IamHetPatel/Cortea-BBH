@@ -1,36 +1,29 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
   ArrowRight,
   BarChart3,
-  Boxes,
-  CalendarClock,
   CheckCircle2,
-  Copy,
-  EyeOff,
-  FileSearch,
-  FileSpreadsheet,
-  FileWarning,
-  Landmark,
-  PackageX,
-  Receipt,
+  ChevronDown,
+  ChevronRight,
+  RefreshCw,
   RotateCcw,
   Search,
-  ShieldAlert,
-  TrendingUp,
-  UserX,
-  X,
-  Zap,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
-import { CATEGORY_LABELS, formatLeadDetails } from '../leadFormatter';
-import type { Lead, OverviewData } from '../types';
+import { CATEGORY_LABELS, expandShorthand, extractEntityName } from '../leadFormatter';
+import type { DatasetName, Lead, NextRecommendedPull, OverviewData } from '../types';
 
 interface Props {
+  dataset: DatasetName;
   overview: OverviewData | null;
   leads: Lead[];
   categories: Record<string, number>;
+  nextPull: NextRecommendedPull | null;
   clearedLeads: Record<string, string>;
+  confirmedCount: number;
+  targetCulprits: number;
   loading: boolean;
   onSelectLead: (lead: Lead) => void;
   onInspectCachedLead: (lead: Lead) => void;
@@ -38,48 +31,35 @@ interface Props {
   onRestoreCleared: (leadId: string) => void;
   onRefresh: () => void;
   onOpenStats: () => void;
+  onOpenDossiers: () => void;
 }
+
+type StatusTab = 'review' | 'fraud' | 'cleared' | 'all';
 
 const fmtMoney = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n || 0);
 
-function CategoryIcon({ category, className = 'h-4 w-4' }: { category: string; className?: string }) {
-  switch (category) {
-    case 'ghost_payroll':
-    case 'payroll_anomaly':
-      return <UserX className={className} />;
-    case 'fictitious_receipt':
-      return <PackageX className={className} />;
-    case 'duplicate_payment':
-      return <Copy className={className} />;
-    case 'doa_violation':
-      return <ShieldAlert className={className} />;
-    case 'expense_anomaly':
-      return <Receipt className={className} />;
-    case 'rush_payment':
-      return <Zap className={className} />;
-    case 'period_end_revenue':
-      return <CalendarClock className={className} />;
-    case 'unusual_journal':
-      return <Landmark className={className} />;
-    case 'inventory_shrinkage':
-      return <Boxes className={className} />;
-    case 'price_drift':
-      return <TrendingUp className={className} />;
-    case 'expense_capitalization':
-      return <FileSpreadsheet className={className} />;
-    case 'unknown_vendor':
-      return <FileWarning className={className} />;
-    default:
-      return <FileSearch className={className} />;
+const fmtInt = (n: number) => new Intl.NumberFormat('en-US').format(n || 0);
+
+function getEffectiveBucket(lead: Lead, isUserCleared: boolean): 'review' | 'fraud' | 'cleared' {
+  if (isUserCleared || lead.resolution_status === 'cleared_by_evidence') return 'cleared';
+  if (lead.resolution_status === 'confirmed_culprit') return 'fraud';
+  const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
+  if (!hasDisclosure && (lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0)) {
+    return 'fraud';
   }
+  return 'review';
 }
 
 export const Step1Leads: React.FC<Props> = ({
+  dataset,
   overview,
   leads,
   categories,
+  nextPull,
   clearedLeads,
+  confirmedCount,
+  targetCulprits,
   loading,
   onSelectLead,
   onInspectCachedLead,
@@ -87,530 +67,449 @@ export const Step1Leads: React.FC<Props> = ({
   onRestoreCleared,
   onRefresh,
   onOpenStats,
+  onOpenDossiers,
 }) => {
+  const [statusTab, setStatusTab] = useState<StatusTab>('review');
+  const [selectedCategory, setSelectedCategory] = useState('');
   const [search, setSearch] = useState('');
-  const [selectedCat, setSelectedCat] = useState('');
-  const [showCleared, setShowCleared] = useState(false);
-  const [modalLead, setModalLead] = useState<Lead | null>(null);
-  const [showClearInput, setShowClearInput] = useState(false);
-  const [clearNote, setClearNote] = useState('');
+  const [expandedLeadId, setExpandedLeadId] = useState<string | null>(null);
 
-  const clearedCount = Object.keys(clearedLeads).length;
-  const openCount = Math.max(0, leads.length - clearedCount);
+  const counts = useMemo(() => {
+    let review = 0;
+    let fraud = 0;
+    let cleared = 0;
+    leads.forEach((l) => {
+      const bucket = getEffectiveBucket(l, Boolean(clearedLeads[l.lead_id]));
+      if (bucket === 'review') review += 1;
+      else if (bucket === 'fraud') fraud += 1;
+      else cleared += 1;
+    });
+    return { review, fraud, cleared, all: leads.length };
+  }, [leads, clearedLeads]);
 
-  const enrichedLeads = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return leads
-      .map((lead) => ({ lead, formatted: formatLeadDetails(lead) }))
-      .filter(({ lead, formatted }) => {
-        const isCleared = Boolean(clearedLeads[lead.lead_id]);
-        if (showCleared ? !isCleared : isCleared) return false;
-        if (selectedCat && lead.category !== selectedCat) return false;
-        if (
-          q &&
-          !(formatted.entityName + ' ' + formatted.categoryLabel + ' ' + formatted.cleanDescription)
-            .toLowerCase()
-            .includes(q)
-        ) {
-          return false;
-        }
-        return true;
-      });
-  }, [leads, clearedLeads, showCleared, selectedCat, search]);
-
-  const activeModalFormatted = useMemo(
-    () => (modalLead ? formatLeadDetails(modalLead) : null),
-    [modalLead],
+  // Spotlight: prioritize an unconfirmed, undisclosed smoking-gun lead (0 extra units!), otherwise Goal Complete or VoI next 1-unit request
+  const readyToAccuseLead = useMemo(
+    () =>
+      leads.find(
+        (l) =>
+          !clearedLeads[l.lead_id] &&
+          !(l.declared_disclosure && l.declared_disclosure.length > 0) &&
+          l.resolution_status === 'smoking_gun_ready',
+      ) ?? null,
+    [leads, clearedLeads],
   );
 
-  const reductionPct = overview?.total_lines
-    ? (((overview.total_lines - leads.length) / overview.total_lines) * 100).toFixed(2)
-    : '99.9';
+  const recommendedLead = useMemo(() => {
+    if (!nextPull) return null;
+    const found = leads.find((l) => l.lead_id === nextPull.lead_id);
+    if (!found || clearedLeads[found.lead_id]) return null;
+    return found;
+  }, [leads, nextPull, clearedLeads]);
+
+  const visibleLeads = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return leads
+      .filter((l) => {
+        const isUserCleared = Boolean(clearedLeads[l.lead_id]);
+        const bucket = getEffectiveBucket(l, isUserCleared);
+        if (statusTab !== 'all' && bucket !== statusTab) return false;
+        if (selectedCategory && l.category !== selectedCategory) return false;
+        if (q) {
+          const hay = `${extractEntityName(l)} ${l.title} ${l.description} ${l.category}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        // Order pending review leads by VoI score (ask for less!) then base score
+        if (statusTab === 'review') {
+          const va = a.voi_score ?? a.score;
+          const vb = b.voi_score ?? b.score;
+          if (vb !== va) return vb - va;
+        }
+        // In Fraud tab, put unconfirmed smoking guns before confirmed cases
+        if (statusTab === 'fraud') {
+          const ra = a.resolution_status === 'smoking_gun_ready' ? 1 : 0;
+          const rb = b.resolution_status === 'smoking_gun_ready' ? 1 : 0;
+          if (rb !== ra) return rb - ra;
+        }
+        return b.score - a.score || b.materiality - a.materiality;
+      });
+  }, [leads, clearedLeads, statusTab, selectedCategory, search]);
+
+  const allTargetsFound = confirmedCount >= targetCulprits;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6">
-      {/* 1. Prominent Processing Funnel Banner: Initial Rows -> Leads Flagged */}
-      <div className="rounded-2xl border border-stone-200 bg-white p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium tracking-wide text-stone-500 uppercase">
-              Stage 1 of 4 · Ledger Screening Summary
-            </p>
-            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-stone-900">
-              {overview ? (
-                <>
-                  <span className="font-mono tabular-nums">{openCount}</span> open leads distilled from{' '}
-                  <span className="font-mono tabular-nums">{overview.total_lines.toLocaleString()}</span> ledger rows
-                </>
-              ) : (
-                'Review flagged leads'
-              )}
-            </h1>
-            <p className="mt-1 text-base text-stone-600">
-              {reductionPct}% of raw journal lines were screened out automatically at zero document request cost. Select any card below to inspect the chain of clues before requesting supporting records.
-            </p>
-          </div>
+    <div className="mx-auto max-w-5xl space-y-6">
+      {/* Compact Goal Header */}
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
+            {overview?.company_name || 'Investigation Queue'}
+          </h1>
           <div className="flex items-center gap-2">
             <button
               onClick={onOpenStats}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-sm font-medium text-stone-900 transition hover:border-stone-900"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
             >
-              <BarChart3 className="h-3.5 w-3.5 text-stone-600" />
-              Initial CSV Statistics
+              <BarChart3 className="h-3.5 w-3.5" /> Ledger Stats
             </button>
             <button
               onClick={onRefresh}
               disabled={loading}
-              className="rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-sm font-medium text-stone-700 transition hover:border-stone-400 hover:bg-white disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900 disabled:opacity-40"
             >
-              {loading ? 'Screening ledger...' : 'Re-run screening'}
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
             </button>
           </div>
         </div>
-
-        {/* Visual 3-Step Screening Strip */}
-        {overview && (
-          <div className="mt-5 grid grid-cols-1 gap-3 border-t border-stone-100 pt-5 sm:grid-cols-3">
-            <button
-              type="button"
-              onClick={onOpenStats}
-              className="group flex items-center justify-between rounded-xl border border-transparent bg-stone-50 px-4 py-3 text-left transition hover:border-stone-300 hover:bg-stone-100/80"
-            >
-              <div>
-                <div className="flex items-center gap-1.5 text-sm text-stone-500">
-                  <span>Initial ledger rows processed</span>
-                  <span className="font-medium text-stone-700 underline-offset-2 group-hover:underline">
-                    View statistics
-                  </span>
-                </div>
-                <div className="mt-0.5 font-mono text-2xl font-semibold text-stone-900 tabular-nums">
-                  {overview.total_lines.toLocaleString()}
-                </div>
-              </div>
-              <ArrowRight className="hidden h-4 w-4 text-stone-300 sm:block" />
-            </button>
-
-            <div className="flex items-center justify-between rounded-xl bg-stone-50 px-4 py-3">
-              <div>
-                <div className="text-sm text-stone-500">Distinct journal entries grouped</div>
-                <div className="mt-0.5 font-mono text-2xl font-semibold text-stone-900 tabular-nums">
-                  {overview.total_entries.toLocaleString()}
-                </div>
-              </div>
-              <ArrowRight className="hidden h-4 w-4 text-stone-300 sm:block" />
-            </div>
-
-            <div className="flex items-center justify-between rounded-xl border border-stone-900/10 bg-stone-900 px-4 py-3 text-white">
-              <div>
-                <div className="text-sm text-stone-300">Actionable leads flagged (zero units)</div>
-                <div className="mt-0.5 font-mono text-2xl font-semibold tabular-nums">
-                  {leads.length}{' '}
-                  <span className="font-sans text-sm font-normal text-stone-300">
-                    ({clearedCount} cleared · {overview.accusations_summary.confirmed} confirmed)
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        <p className="text-sm text-stone-500">
+          Find the people behind the fraud, prove it from source documents, and spend as few units as possible.
+          {overview && (
+            <span className="ml-1.5 font-mono text-xs text-stone-400">
+              ({fmtInt(overview.total_entries)} entries screened → {leads.length} leads at 0 units)
+            </span>
+          )}
+        </p>
       </div>
 
-      {/* 2. Quiet Search & Category Filter Row */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="pointer-events-none absolute top-2.5 left-3.5 h-4 w-4 text-stone-400" />
+      {/* Primary Spotlight Card: "What Should I Do Next?" */}
+      {readyToAccuseLead ? (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-rose-200 bg-rose-50/60 px-5 py-4">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-rose-700 uppercase">
+              <AlertCircle className="h-3.5 w-3.5" />
+              Evidence Proves Fraud · 0 Extra Units Needed
+            </div>
+            <div className="text-base font-semibold text-stone-900">
+              {extractEntityName(readyToAccuseLead)}
+              <span className="ml-2 text-sm font-normal text-stone-600">
+                · {CATEGORY_LABELS[readyToAccuseLead.category] || readyToAccuseLead.category}
+              </span>
+            </div>
+            <p className="text-sm text-stone-700 line-clamp-1">
+              {readyToAccuseLead.smoking_guns[0]?.label || expandShorthand(readyToAccuseLead.description)}
+            </p>
+          </div>
+          <button
+            onClick={() => onInspectCachedLead(readyToAccuseLead)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-800"
+          >
+            Inspect &amp; Draft Verdict <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+      ) : allTargetsFound ? (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/60 px-5 py-4">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-emerald-800 uppercase">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Goal Complete on {dataset} · {confirmedCount} of {targetCulprits} Culprits Confirmed
+            </div>
+            <p className="text-sm text-emerald-950/80">
+              All {targetCulprits} target cases have been proven and filed. Walk through each dossier from conclusion back to source documents, or inspect any remaining lead below.
+            </p>
+          </div>
+          <button
+            onClick={onOpenDossiers}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-900"
+          >
+            Review Filed Dossiers <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+      ) : recommendedLead && nextPull ? (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-5 py-4 shadow-xs">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tracking-wide text-stone-500 uppercase">
+              <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+              Next Recommended Request · 1 Metered Unit
+              <span className="font-mono font-normal text-stone-400">({nextPull.entry_id})</span>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-base font-semibold text-stone-900">
+                {extractEntityName(recommendedLead)}
+              </span>
+              <span className="text-xs text-stone-500">
+                {CATEGORY_LABELS[recommendedLead.category] || recommendedLead.category}
+              </span>
+              <span className="font-mono text-xs font-medium text-stone-700 tabular-nums">
+                {fmtMoney(recommendedLead.materiality)}
+              </span>
+            </div>
+            <p className="text-sm text-stone-600 line-clamp-1">
+              {expandShorthand(recommendedLead.description)}
+            </p>
+          </div>
+          <button
+            onClick={() => onSelectLead(recommendedLead)}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-800"
+          >
+            Review &amp; Request (1 unit) <ArrowRight className="h-4 w-4" />
+          </button>
+        </section>
+      ) : null}
+
+      {/* Single-Row Minimal Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Clean Status Tabs */}
+        <div className="flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
+          {(
+            [
+              ['review', 'To Review', counts.review],
+              ['fraud', 'Fraud Found', counts.fraud],
+              ['cleared', 'Cleared', counts.cleared],
+              ['all', 'All', counts.all],
+            ] as [StatusTab, string, number][]
+          ).map(([key, label, count]) => (
+            <button
+              key={key}
+              onClick={() => setStatusTab(key)}
+              className={`rounded-md px-3 py-1.5 font-medium transition ${
+                statusTab === key
+                  ? 'bg-stone-900 text-white'
+                  : 'text-stone-600 hover:text-stone-900'
+              }`}
+            >
+              {label}
+              <span className={`ml-1.5 font-mono ${statusTab === key ? 'text-stone-300' : 'text-stone-400'}`}>
+                {count}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {/* Search + Clean Category Dropdown */}
+        <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+          <div className="relative w-full sm:w-56">
+            <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-stone-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by person, supplier, or issue category..."
-              className="w-full rounded-xl border border-stone-200 bg-white py-2.5 pr-4 pl-10 text-base text-stone-900 placeholder-stone-400 focus:border-stone-900 focus:outline-none"
+              placeholder="Filter leads..."
+              className="w-full rounded-lg border border-stone-200 bg-white py-1.5 pr-3 pl-8 text-xs text-stone-900 placeholder-stone-400 focus:border-stone-900 focus:outline-none"
             />
           </div>
-          <button
-            onClick={() => setShowCleared((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition ${
-              showCleared
-                ? 'border-stone-900 bg-stone-900 text-white'
-                : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
-            }`}
-          >
-            <EyeOff className="h-3.5 w-3.5" />
-            Cleared leads ({clearedCount})
-          </button>
-        </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            onClick={() => setSelectedCat('')}
-            className={`rounded-full px-3 py-1 text-sm font-medium transition ${
-              selectedCat === ''
-                ? 'bg-stone-900 text-white'
-                : 'border border-stone-200 bg-white text-stone-600 hover:border-stone-400'
-            }`}
-          >
-            All categories
-          </button>
-          {Object.entries(categories)
-            .sort((a, b) => b[1] - a[1])
-            .map(([cat, count]) => (
-              <button
-                key={cat}
-                onClick={() => setSelectedCat(selectedCat === cat ? '' : cat)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium transition ${
-                  selectedCat === cat
-                    ? 'bg-stone-900 text-white'
-                    : 'border border-stone-200 bg-white text-stone-600 hover:border-stone-400'
-                }`}
-              >
-                <CategoryIcon category={cat} className="h-3 w-3 opacity-75" />
-                {CATEGORY_LABELS[cat] || cat}
-                <span className="opacity-60">{count}</span>
-              </button>
-            ))}
+          <div className="relative">
+            <select
+              aria-label="Filter by category"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="appearance-none rounded-lg border border-stone-200 bg-white py-1.5 pr-7 pl-2.5 text-xs text-stone-700 focus:border-stone-900 focus:outline-none"
+            >
+              <option value="">All categories ({leads.length})</option>
+              {Object.entries(categories)
+                .sort((a, b) => b[1] - a[1])
+                .map(([cat, count]) => (
+                  <option key={cat} value={cat}>
+                    {CATEGORY_LABELS[cat] || cat.replace(/_/g, ' ')} ({count})
+                  </option>
+                ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute top-2 right-2 h-3.5 w-3.5 text-stone-400" />
+          </div>
         </div>
       </div>
 
-      {/* 3. Minimalist Lead Card Grid (Icon + Name + Category — No Text Clutter!) */}
-      {enrichedLeads.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-14 text-center text-base text-stone-500">
-          {showCleared
-            ? 'No leads have been marked as cleared yet.'
-            : 'No leads match your current filter.'}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {enrichedLeads.slice(0, 48).map(({ lead, formatted }) => {
-            const isCached = lead.uncached_rec_cost === 0 && lead.cached_rec_count > 0;
-            const hasEvidenceMatch = lead.smoking_guns.length > 0;
-            const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
-            const clearNote = clearedLeads[lead.lead_id];
-
-            return (
-              <div
-                key={lead.lead_id}
+      {/* Scannable Editorial Lead List */}
+      <div className="overflow-hidden rounded-xl border border-stone-200 bg-white">
+        {loading && leads.length === 0 ? (
+          <div className="py-16 text-center text-sm text-stone-500">Screening general ledger...</div>
+        ) : visibleLeads.length === 0 ? (
+          <div className="py-16 text-center text-sm text-stone-500">
+            No leads in this view.
+            {(search || selectedCategory) && (
+              <button
                 onClick={() => {
-                  setShowClearInput(false);
-                  setClearNote('');
-                  setModalLead(lead);
+                  setSearch('');
+                  setSelectedCategory('');
                 }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setModalLead(lead);
-                  }
-                }}
-                className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 transition duration-150 hover:-translate-y-0.5 hover:border-stone-400 hover:shadow-md"
+                className="ml-2 font-medium text-stone-900 underline underline-offset-2"
               >
-                <div>
-                  {/* Icon + Status Dot */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div
-                      className={`flex h-10 w-10 items-center justify-center rounded-xl border transition ${
-                        hasEvidenceMatch
-                          ? 'border-rose-200 bg-rose-50 text-rose-700'
-                          : hasDisclosure
-                            ? 'border-amber-200 bg-amber-50 text-amber-800'
-                            : 'border-stone-200 bg-stone-50 text-stone-700 group-hover:border-stone-900 group-hover:bg-stone-900 group-hover:text-white'
-                      }`}
-                    >
-                      <CategoryIcon category={lead.category} className="h-5 w-5" />
-                    </div>
+                Reset filters
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-stone-100">
+            {visibleLeads.map((lead) => {
+              const entityName = extractEntityName(lead);
+              const catLabel = CATEGORY_LABELS[lead.category] || lead.category.replace(/_/g, ' ');
+              const cleanDesc = expandShorthand(lead.description);
+              const userClearNote = clearedLeads[lead.lead_id];
+              const isCleared = Boolean(userClearNote) || lead.resolution_status === 'cleared_by_evidence';
+              const isConfirmed = lead.resolution_status === 'confirmed_culprit';
+              const isSmokingGun = lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0;
+              const docsReady = lead.cached_total_count > 0 || (lead.uncached_rec_cost === 0 && lead.cached_rec_count > 0);
+              const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
+              const expanded = expandedLeadId === lead.lead_id;
+              const isTopRecommended = nextPull?.lead_id === lead.lead_id && !isCleared && !isConfirmed;
 
-                    <div className="flex flex-col items-end gap-1">
-                      {hasEvidenceMatch && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-sm font-medium text-rose-700">
-                          <AlertCircle className="h-3 w-3" /> Evidence match
-                        </span>
-                      )}
-                      {!hasEvidenceMatch && hasDisclosure && (
-                        <span className="rounded-full bg-amber-50 px-3 py-1 text-sm font-medium text-amber-800">
-                          Disclosed interest
-                        </span>
-                      )}
-                    </div>
-                  </div>
+              const dotColor = isConfirmed
+                ? 'bg-emerald-600'
+                : isSmokingGun
+                  ? 'bg-rose-600'
+                  : isCleared
+                    ? 'bg-stone-300'
+                    : docsReady
+                      ? 'bg-amber-500'
+                      : 'bg-stone-400';
 
-                  {/* Clean Entity Name as Title + Category */}
-                  <h3 className="mt-4 truncate text-lg font-semibold tracking-tight text-stone-900">
-                    {formatted.entityName}
-                  </h3>
-                  <p className="mt-0.5 text-sm font-medium text-stone-500">{formatted.categoryLabel}</p>
-                </div>
-
-                {/* Quiet Minimal Footer */}
-                <div className="mt-5 flex items-center justify-between border-t border-stone-100 pt-3">
-                  <span className="font-mono text-sm font-medium text-stone-700 tabular-nums">
-                    {fmtMoney(lead.materiality)}
-                  </span>
-                  {showCleared ? (
+              return (
+                <div key={lead.lead_id} className="transition hover:bg-stone-50/70">
+                  <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                    {/* Left: Expandable summary */}
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRestoreCleared(lead.lead_id);
-                      }}
-                      className="inline-flex items-center gap-1 text-sm font-medium text-stone-600 hover:text-stone-900"
+                      onClick={() => setExpandedLeadId(expanded ? null : lead.lead_id)}
+                      className="flex min-w-0 flex-1 items-start gap-3 text-left"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" /> Re-open
+                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-sm font-semibold text-stone-900">{entityName}</span>
+                          <span className="text-xs text-stone-500">{catLabel}</span>
+                          {isTopRecommended && (
+                            <span className="rounded bg-stone-900 px-1.5 py-0.5 text-[11px] font-medium text-white">
+                              Top pick
+                            </span>
+                          )}
+                          {hasDisclosure && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
+                              Disclosed
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate text-xs text-stone-500">
+                          {isSmokingGun && lead.smoking_guns[0]
+                            ? lead.smoking_guns[0].label
+                            : cleanDesc}
+                        </p>
+                      </div>
+                      <span className="mt-1 hidden text-stone-300 sm:inline">
+                        {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                      </span>
                     </button>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-sm font-medium text-stone-400 transition group-hover:text-stone-900">
-                      View clues <ArrowRight className="h-3.5 w-3.5" />
-                    </span>
+
+                    {/* Right: Amount + Status + Single Action */}
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span className="hidden w-24 text-right font-mono text-xs font-medium text-stone-700 tabular-nums sm:inline">
+                        {fmtMoney(lead.materiality)}
+                      </span>
+
+                      <span
+                        className={`hidden w-28 text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-block ${
+                          isConfirmed
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : isSmokingGun
+                              ? 'bg-rose-50 text-rose-800'
+                              : isCleared
+                                ? 'bg-stone-100 text-stone-600'
+                                : docsReady
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-stone-100 text-stone-600'
+                        }`}
+                      >
+                        {isConfirmed
+                          ? 'Confirmed'
+                          : isSmokingGun
+                            ? 'Fraud found'
+                            : isCleared
+                              ? 'Cleared'
+                              : docsReady
+                                ? 'Docs ready'
+                                : '1 unit'}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => (docsReady ? onInspectCachedLead(lead) : onSelectLead(lead))}
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                          docsReady
+                            ? 'border border-stone-300 bg-white text-stone-900 hover:border-stone-900'
+                            : 'bg-stone-900 text-white hover:bg-stone-800'
+                        }`}
+                      >
+                        {docsReady ? 'Inspect' : 'Request'}
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Clean Inline Expansion (Replaces Giant Blocking Modal!) */}
+                  {expanded && (
+                    <div className="border-t border-stone-100 bg-stone-50/60 px-9 py-3.5 text-xs text-stone-600 space-y-2.5">
+                      <p className="leading-relaxed text-stone-700">{cleanDesc}</p>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-stone-500">
+                        <span>
+                          Entries: <strong className="font-mono text-stone-700">{lead.all_transaction_ids.length}</strong>
+                        </span>
+                        {lead.recommended_pbc_ids[0] && (
+                          <span>
+                            1st pull: <strong className="font-mono text-stone-700">{lead.recommended_pbc_ids[0]}</strong>
+                          </span>
+                        )}
+                        {lead.voi_reason && (
+                          <span className="text-stone-500">· {lead.voi_reason}</span>
+                        )}
+                      </div>
+
+                      {hasDisclosure && (
+                        <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-900">
+                          <strong>Disclosure on file:</strong> {lead.declared_disclosure![0].employee_raw} declared{' '}
+                          {lead.declared_disclosure![0].supplier_name} on {lead.declared_disclosure![0].filed_on} (
+                          {lead.declared_disclosure![0].nature}).
+                        </div>
+                      )}
+
+                      {userClearNote && (
+                        <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-emerald-900">
+                          <span>
+                            <strong>Cleared note:</strong> {userClearNote}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onRestoreCleared(lead.lead_id)}
+                            className="inline-flex items-center gap-1 font-medium text-stone-700 hover:text-stone-900"
+                          >
+                            <RotateCcw className="h-3 w-3" /> Restore
+                          </button>
+                        </div>
+                      )}
+
+                      {!isCleared && !isConfirmed && (
+                        <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onClearLead(
+                                lead.lead_id,
+                                hasDisclosure
+                                  ? 'Cleared: disclosed interest on company register'
+                                  : 'Cleared as legitimate without requesting documents',
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-stone-500 hover:text-emerald-800"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" /> Mark as cleared (0 units)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSelectLead(lead)}
+                            className="font-medium text-stone-700 hover:text-stone-900"
+                          >
+                            Choose entry in Request Gate →
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
-
-                {clearNote && (
-                  <div className="mt-2 truncate text-sm text-emerald-700">
-                    Cleared: {clearNote}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 4. Almost-Fullscreen Lead Detail Popup (Chain of Events Stepper + Categorized Clues) */}
-      {modalLead && activeModalFormatted && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/45 p-3 backdrop-blur-[2px] sm:p-6"
-          onClick={() => setModalLead(null)}
-        >
-          <div
-            className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-[#FAFAF9] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Popup Header */}
-            <div className="flex items-start justify-between gap-4 border-b border-stone-200 bg-white px-7 py-5">
-              <div className="flex items-center gap-4">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-stone-200 bg-stone-50 text-stone-900">
-                  <CategoryIcon category={modalLead.category} className="h-6 w-6" />
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-sm font-medium text-stone-700">
-                      {activeModalFormatted.categoryLabel}
-                    </span>
-                    <span className="font-mono text-sm font-semibold text-stone-900 tabular-nums">
-                      {fmtMoney(modalLead.materiality)}
-                    </span>
-                    <span className="text-sm text-stone-500">
-                      · {modalLead.all_transaction_ids.length}{' '}
-                      {modalLead.all_transaction_ids.length === 1 ? 'related entry' : 'related entries'}
-                    </span>
-                  </div>
-                  <h2 className="mt-1 text-3xl font-semibold tracking-tight text-stone-900">
-                    {activeModalFormatted.entityName}
-                  </h2>
-                </div>
-              </div>
-
-              <button
-                onClick={() => setModalLead(null)}
-                aria-label="Close lead details"
-                className="rounded-xl p-2 text-stone-400 transition hover:bg-stone-100 hover:text-stone-900"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {/* Popup Scrollable Body */}
-            <div className="flex-1 space-y-6 overflow-y-auto px-7 py-6">
-              {/* Section A: Chain of Events Stepper */}
-              <section className="rounded-2xl border border-stone-200 bg-white p-6">
-                <div className="mb-5">
-                  <p className="text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                    How This Lead Surfaced
-                  </p>
-                  <h3 className="mt-0.5 text-lg font-semibold text-stone-900">
-                    Chain of Events Leading to This Assumption
-                  </h3>
-                </div>
-
-                {/* Horizontal Stepper on Desktop, Vertical on Mobile */}
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-                  {activeModalFormatted.eventChain.map((stepItem, i) => {
-                    const isVerified = stepItem.status === 'verified';
-                    const isCaution = stepItem.status === 'caution';
-                    const isPending = stepItem.status === 'pending';
-
-                    return (
-                      <div key={stepItem.stepNumber} className="relative flex flex-col">
-                        {/* Connector Line */}
-                        {i < activeModalFormatted.eventChain.length - 1 && (
-                          <div className="pointer-events-none absolute top-4 left-9 hidden h-px w-[calc(100%-2rem)] bg-stone-200 md:block" />
-                        )}
-
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className={`relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
-                              isVerified
-                                ? 'bg-emerald-700 text-white'
-                                : isCaution
-                                  ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-300'
-                                  : isPending
-                                    ? 'border border-dashed border-stone-300 bg-white text-stone-500'
-                                    : 'bg-stone-900 text-white'
-                            }`}
-                          >
-                            {isVerified ? (
-                              <CheckCircle2 className="h-4 w-4" />
-                            ) : isCaution ? (
-                              <AlertTriangle className="h-4 w-4" />
-                            ) : (
-                              stepItem.stepNumber
-                            )}
-                          </div>
-                          <span className="text-sm font-medium text-stone-400 uppercase">
-                            Step {stepItem.stepNumber}
-                          </span>
-                        </div>
-
-                        <div className="mt-3 flex-1 rounded-xl border border-stone-200/80 bg-stone-50/70 p-3.5">
-                          <div className="text-sm font-semibold text-stone-900">{stepItem.title}</div>
-                          <p className="mt-1.5 text-sm leading-relaxed text-stone-600">{stepItem.detail}</p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Section B: Categorized Clues */}
-              <section className="space-y-3">
-                <div>
-                  <p className="text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                    Structured Clues
-                  </p>
-                  <h3 className="mt-0.5 text-lg font-semibold text-stone-900">
-                    All Clues Grouped by Category
-                  </h3>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  {activeModalFormatted.clueGroups.map((group) => (
-                    <div
-                      key={group.category}
-                      className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3"
-                    >
-                      <div className="border-b border-stone-100 pb-2.5 text-sm font-semibold tracking-wide text-stone-900 uppercase">
-                        {group.category}
-                      </div>
-                      <ul className="space-y-2.5">
-                        {group.clues.map((clue, idx) => (
-                          <li key={idx} className="flex items-start gap-2 text-sm leading-relaxed text-stone-700">
-                            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-stone-400" />
-                            <span>{clue}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Section C: Sample Ledger Entry Numbers */}
-              {modalLead.all_transaction_ids.length > 0 && (
-                <section className="rounded-2xl border border-stone-200 bg-white p-5">
-                  <div className="text-sm font-semibold tracking-wide text-stone-500 uppercase">
-                    Linked General Ledger Entries
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {modalLead.all_transaction_ids.slice(0, 14).map((entryId) => {
-                      const isRec = modalLead.recommended_pbc_ids.includes(entryId);
-                      return (
-                        <span
-                          key={entryId}
-                          className={`rounded-lg border px-2.5 py-1 font-mono text-sm ${
-                            isRec
-                              ? 'border-stone-900 bg-stone-900 text-white'
-                              : 'border-stone-200 bg-stone-50 text-stone-700'
-                          }`}
-                        >
-                          {entryId}
-                          {isRec && <span className="ml-1.5 font-sans text-xs opacity-80">(recommended)</span>}
-                        </span>
-                      );
-                    })}
-                    {modalLead.all_transaction_ids.length > 14 && (
-                      <span className="self-center text-sm text-stone-500">
-                        and {modalLead.all_transaction_ids.length - 14} additional entries
-                      </span>
-                    )}
-                  </div>
-                </section>
-              )}
-            </div>
-
-            {/* Popup Action Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-200 bg-white px-7 py-4">
-              <div>
-                {!showClearInput ? (
-                  <button
-                    onClick={() => setShowClearInput(true)}
-                    className="rounded-lg border border-stone-200 px-3.5 py-2 text-sm font-medium text-stone-600 transition hover:border-emerald-400 hover:text-emerald-800"
-                  >
-                    Mark lead as cleared (innocent)
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      value={clearNote}
-                      onChange={(e) => setClearNote(e.target.value)}
-                      placeholder="Brief reason why this lead is legitimate..."
-                      className="w-64 rounded-lg border border-stone-300 px-3 py-1.5 text-sm focus:border-stone-900 focus:outline-none"
-                    />
-                    <button
-                      onClick={() => {
-                        onClearLead(modalLead.lead_id, clearNote.trim() || 'Cleared after clue review');
-                        setModalLead(null);
-                      }}
-                      className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-800"
-                    >
-                      Confirm clear
-                    </button>
-                    <button
-                      onClick={() => setShowClearInput(false)}
-                      className="text-sm text-stone-500 hover:text-stone-900"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                {modalLead.uncached_rec_cost === 0 && modalLead.cached_rec_count > 0 && (
-                  <button
-                    onClick={() => {
-                      const target = modalLead;
-                      setModalLead(null);
-                      onInspectCachedLead(target);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-base font-medium text-stone-900 transition hover:border-stone-900"
-                  >
-                    Inspect documents directly
-                  </button>
-                )}
-                <button
-                  onClick={() => {
-                    const target = modalLead;
-                    setModalLead(null);
-                    onSelectLead(target);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-stone-900 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-stone-800"
-                >
-                  Continue to Stage 2: Request Documents <ArrowRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
+              );
+            })}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 };

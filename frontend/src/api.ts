@@ -3,7 +3,7 @@ import type {
   DatasetName,
   EntryDetail,
   EvidenceGraph,
-  Lead,
+  LeadsResponse,
   LedgerEntry,
   OverviewData,
   PBCDocument,
@@ -49,7 +49,7 @@ export const api = {
     if (params?.q) sp.set('q', params.q);
     if (params?.refresh) sp.set('refresh', 'true');
     const qs = sp.toString();
-    return apiFetch<{ dataset: DatasetName; total: number; categories: Record<string, number>; leads: Lead[] }>(
+    return apiFetch<LeadsResponse>(
       `/api/datasets/${ds}/leads${qs ? `?${qs}` : ''}`,
     );
   },

@@ -70,6 +70,30 @@ export interface OverviewData {
   accusations_summary: { total: number; confirmed: number; wrong: number };
 }
 
+export type LeadResolutionStatus =
+  | 'pending'
+  | 'pulled_needs_review'
+  | 'smoking_gun_ready'
+  | 'cleared_by_evidence'
+  | 'confirmed_culprit';
+
+export interface NextRecommendedPull {
+  lead_id: string;
+  title: string;
+  category: string;
+  entry_id: string;
+  voi_score: number;
+  voi_reason: string;
+  cost_units: number;
+}
+
+export interface CategoryPosterior {
+  posterior_precision: number;
+  hits: number;
+  misses: number;
+  pulls: number;
+}
+
 export interface Lead {
   lead_id: string;
   category: string;
@@ -87,6 +111,21 @@ export interface Lead {
   uncached_rec_cost: number;
   cached_total_count: number;
   smoking_guns: { code: string; label: string }[];
+  corroborating_detectors?: string[];
+  resolution_status?: LeadResolutionStatus;
+  entity_key?: string;
+  voi_score?: number;
+  voi_reason?: string;
+}
+
+export interface LeadsResponse {
+  dataset: DatasetName;
+  total: number;
+  categories: Record<string, number>;
+  leads: Lead[];
+  next_recommended_pull?: NextRecommendedPull | null;
+  category_posteriors?: Record<string, CategoryPosterior>;
+  pending_leads_count?: number;
 }
 
 export interface LedgerEntry {
