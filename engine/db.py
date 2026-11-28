@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS entry (
     party_id        TEXT,                  -- supplier-xxxxx / customer-xxxxxx when the name matches a list
     ref             TEXT,                  -- invoice / claim / payslip reference parsed from memo
     employee_no     TEXT,                  -- employee number parsed from memo (payroll, expenses, sales rep)
-    employee_id     TEXT                   -- p-xxxxx resolved from employee_no
+    employee_id     TEXT,                  -- p-xxxxx resolved from employee_no
+    memo_kind       TEXT                   -- memo pattern that matched: ap_invoice, ap_adjustment, ap_payment, wire, ... NULL if none
 );
 CREATE INDEX IF NOT EXISTS ix_entry_source   ON entry(source);
 CREATE INDEX IF NOT EXISTS ix_entry_party    ON entry(party_name, ref);
@@ -145,6 +146,18 @@ CREATE TABLE IF NOT EXISTS request_log (
 );
 """
 
+# Columns added after the first release, as (table, column, declaration). SCHEMA already has
+# them for new databases; connect() adds them to a database created before the change.
+ADDED_COLUMNS = (("entry", "memo_kind", "TEXT"),)
+
+
+def migrate(con: sqlite3.Connection) -> None:
+    """Add any column of ADDED_COLUMNS that an older database lacks."""
+    for table, column, decl in ADDED_COLUMNS:
+        have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+        if column not in have:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
 
 def db_path(dataset: str) -> pathlib.Path:
     return ROOT / "data" / dataset / "engine.sqlite"
@@ -159,4 +172,5 @@ def connect(dataset: str) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(SCHEMA)
+    migrate(con)
     return con
