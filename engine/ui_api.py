@@ -780,7 +780,10 @@ def _cortea_units(data: Any) -> Optional[int]:
 
 
 def usage_view(settings: Any, con: sqlite3.Connection, live: bool, total_entries: int) -> Dict[str, Any]:
-    local = int(con.execute("SELECT COUNT(*) FROM request_log").fetchone()[0])
+    # Entries asked for or held: requests made through cortea_client directly (outside the planner or
+    # this API) cache documents but write no request_log row, so count both, as the planner does.
+    local = int(con.execute("SELECT COUNT(*) FROM (SELECT entry_number FROM entry_document"
+                            " UNION SELECT entry_number FROM request_log)").fetchone()[0])
     out: Dict[str, Any] = {
         "meteredUnits": local,
         "requestsThisMinute": RATE.count(),

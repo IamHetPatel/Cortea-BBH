@@ -234,9 +234,13 @@ def summary(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -
         "persons": count("person"),
         "documents_held": count("document"),
         "documents_parsed": int(con.execute("SELECT COUNT(*) FROM document WHERE parsed = 1").fetchone()[0]),
+        "documents_extracted_by_model": int(con.execute(
+            "SELECT COUNT(*) FROM document WHERE parsed = 2").fetchone()[0]),
         "entries_with_documents": int(con.execute(
             "SELECT COUNT(DISTINCT entry_number) FROM entry_document").fetchone()[0]),
-        "units_spent": count("request_log"),
+        # entries held or asked for: cortea_client requests made outside the planner write no request_log row
+        "units_spent": int(con.execute("SELECT COUNT(*) FROM (SELECT entry_number FROM entry_document"
+                                       " UNION SELECT entry_number FROM request_log)").fetchone()[0]),
         "hypotheses": {"total": len(results), "by_status": by_status},
         "prior_db": round(results[0].prior_db, 2) if results else None,
     }

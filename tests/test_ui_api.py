@@ -189,7 +189,7 @@ class UiApiTest(unittest.TestCase):
         self.assertEqual(data["people"][0]["id"], SUSPECT)
         summary = data["ledgerSummary"]
         self.assertEqual((summary["entryCount"], summary["lineCount"], summary["staffDirectoryCount"]), (8, 16, 30))
-        self.assertEqual(data["usage"]["meteredUnits"], 1)            # request_log, not live
+        self.assertEqual(data["usage"]["meteredUnits"], 2)            # held + requested entries, not live
         self.assertFalse(data["usage"]["liveApi"])
         for event in data["activity"]:
             self.assertTrue(event.get("entryNumbers") or event.get("documentIds"), event)
@@ -274,7 +274,7 @@ class UiApiTest(unittest.TestCase):
             self.assertNotIn(item["entryNumber"], {INVOICE, NEW4})     # held or already requested
             self.assertLessEqual(item["expectedGain"], 1.0)
         status, use = self.live.call("/engine/temp/usage")
-        self.assertEqual((use["meteredUnits"], use["unitsSource"], use["localUnits"]), (7, "cortea", 1))
+        self.assertEqual((use["meteredUnits"], use["unitsSource"], use["localUnits"]), (7, "cortea", 2))
 
     # ---------------------------------------------------------------- the live gate
     def test_posts_answer_403_without_live_and_touch_nothing(self) -> None:
