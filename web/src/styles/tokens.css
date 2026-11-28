@@ -46,17 +46,17 @@
   --z-toast: 500;
   --z-tooltip: 600;
 
-  /* Default: Console paper (light colourway, faint warm tint) */
-  --color-paper: oklch(98% 0.008 85);
-  --color-paper-2: oklch(95.5% 0.008 85);
-  --color-paper-3: oklch(92.5% 0.009 85);
+  /* Default: Console paper (warm alabaster canvas, crisp elevated sheet) */
+  --color-paper: oklch(97.2% 0.006 85);
+  --color-paper-2: oklch(99.3% 0.002 85);
+  --color-paper-3: oklch(94.8% 0.006 85);
 
-  --color-ink: oklch(19% 0.01 60);
-  --color-ink-2: oklch(32% 0.01 60);
-  --color-muted: oklch(46% 0.01 60);
+  --color-ink: oklch(18% 0.01 60);
+  --color-ink-2: oklch(34% 0.01 60);
+  --color-muted: oklch(48% 0.01 60);
 
-  --color-rule: oklch(86% 0.009 85);
-  --color-rule-2: oklch(72% 0.011 85);
+  --color-rule: oklch(89% 0.007 85);
+  --color-rule-2: oklch(78% 0.009 85);
 
   --color-accent: oklch(45% 0.14 70);
   --color-accent-ink: oklch(98.5% 0.005 85);

@@ -1,24 +1,18 @@
-import { useState, type ReactNode } from "react";
-import { NavLink } from "react-router-dom";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink } from "react-router-dom";
 import {
-  Activity,
   AlertTriangle,
-  Command,
   Compass,
-  FileSearch,
   GitFork,
   Keyboard,
-  LayoutDashboard,
-  ListChecks,
-  Menu,
   Monitor,
   Moon,
+  MoreHorizontal,
   Palette,
+  Search,
   ShieldAlert,
   Sun,
   Trophy,
-  Users,
-  X,
 } from "lucide-react";
 import type { Usage, WorkspaceMode } from "@/api/types";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -26,20 +20,16 @@ import { CorteaLogo } from "@/components/CorteaLogo";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Command Center", icon: LayoutDashboard, ready: true },
-  { to: "/people", label: "People and Dossiers", icon: Users, ready: true },
-  { to: "/evidence", label: "Evidence and Ledger", icon: FileSearch, ready: true },
-  { to: "/requests", label: "Request Planner", icon: ListChecks, ready: true },
-  { to: "/scoreboard", label: "Scoreboard and Replay", icon: Trophy, ready: true },
-  { to: "/graph", label: "Relationship Graph", icon: GitFork, ready: true },
-  { to: "/design", label: "Design System", icon: Palette, ready: true },
+const PRIMARY_TABS = [
+  { to: "/", label: "Investigate" },
+  { to: "/evidence", label: "Ledger" },
+  { to: "/requests", label: "Requests" },
 ];
 
 const MODES: { id: WorkspaceMode; label: string }[] = [
   { id: "fixture", label: "Fixture" },
-  { id: "practice-live", label: "Practice-live" },
-  { id: "final-live", label: "Final-live" },
+  { id: "practice-live", label: "Practice" },
+  { id: "final-live", label: "Final" },
 ];
 
 export function AppShell({
@@ -58,8 +48,6 @@ export function AppShell({
     toggleColorMode,
     presentationMode,
     togglePresentationMode,
-    navOpen,
-    setNavOpen,
     setCommandPaletteOpen,
     setShortcutsOpen,
     guidedDemoOpen,
@@ -67,11 +55,25 @@ export function AppShell({
     setGuidedDemoStep,
   } = useWorkspaceStore();
 
+  const [menuOpen, setMenuOpen] = useState(false);
   const [finalConfirmOpen, setFinalConfirmOpen] = useState(false);
   const [finalConfirmInput, setFinalConfirmInput] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDocClick(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [menuOpen]);
 
   function handleModeSelect(target: WorkspaceMode) {
     if (target === "final-live" && mode !== "final-live") {
+      setMenuOpen(false);
       setFinalConfirmInput("");
       setFinalConfirmOpen(true);
       return;
@@ -87,267 +89,240 @@ export function AppShell({
     }
   }
 
-  const reqMin = usage?.requestsThisMinute ?? 0;
-  const maxReqMin = usage?.maxRequestsPerMinute ?? 60;
-  const inFlight = usage?.inFlight ?? 0;
-  const maxInFlight = usage?.maxInFlight ?? 4;
   const meteredUnits = mode === "fixture" ? 0 : (usage?.meteredUnits ?? 0);
-  const isBackoff = Boolean(usage?.retryAfterSeconds && usage.retryAfterSeconds > 0);
 
   return (
     <div className="min-h-screen bg-paper text-ink">
-      {/* Persistent live-mode safety banner */}
+      {/* Persistent safety bar only in live API modes */}
       {mode !== "fixture" && (
         <div
           role="status"
-          className={`border-b px-4 py-2 text-[var(--text-sm)] font-medium ${
+          className={`border-b px-4 py-2 text-[var(--text-xs)] font-medium ${
             mode === "final-live"
               ? "border-bad bg-bad-soft text-bad"
               : "border-accent bg-accent-soft text-accent"
           }`}
         >
-          <div className="mx-auto flex max-w-[var(--container)] flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="mx-auto flex max-w-[72rem] flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
                 {mode === "final-live"
-                  ? "Final-live mode active: every PBC request spends scored units and accusations stand until withdrawn."
-                  : "Practice-live mode active: requests hit the Cortea practice API (Anron Manufacturing, instant feedback)."}
+                  ? "Final-live active: PBC requests spend scored units and accusations stand until withdrawn."
+                  : "Practice-live active: connected to Cortea practice API (instant feedback)."}
               </span>
-            </div>
+            </span>
             <button
               type="button"
               onClick={() => setMode("fixture")}
-              className="btn min-h-[1.75rem] px-2.5 py-1 text-[var(--text-xs)]"
+              className="btn min-h-[1.75rem] px-2.5 py-0.5 text-[var(--text-xs)]"
             >
-              Return to Fixture mode
+              Return to Fixture
             </button>
           </div>
         </div>
       )}
 
-      {/* Compact top bar */}
+      {/* Calm, minimal 56px top navigation bar */}
       <header className="sticky top-0 z-[var(--z-sticky-nav)] border-b border-rule bg-paper-2">
-        <div className="mx-auto flex max-w-[var(--container)] flex-wrap items-center justify-between gap-3 px-4 py-2.5 lg:px-6">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setNavOpen(!navOpen)}
-              className="btn lg:hidden"
-              aria-label={navOpen ? "Close navigation menu" : "Open navigation menu"}
-              aria-expanded={navOpen}
-            >
-              {navOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
-            <NavLink to="/" className="flex items-center gap-2.5 text-ink no-underline">
-              <CorteaLogo className="h-5 w-auto text-ink" />
-              <span className="h-4 w-px bg-rule" aria-hidden="true" />
-              <span className="text-[var(--text-sm)] font-medium tracking-[-0.02em] text-ink-2">
-                Audit Clue
-              </span>
-            </NavLink>
-          </div>
+        <div className="mx-auto flex h-14 max-w-[72rem] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
+          {/* Left: Official Cortea mark */}
+          <NavLink to="/" className="flex shrink-0 items-center gap-2 text-ink no-underline">
+            <CorteaLogo className="h-3.5 w-auto text-ink sm:h-4" />
+            <span className="hidden h-3.5 w-px bg-rule sm:inline-block" aria-hidden="true" />
+            <span className="hidden text-[var(--text-sm)] font-medium text-ink-2 sm:inline">
+              Audit Clue
+            </span>
+          </NavLink>
 
-          {/* Mode switch */}
-          <div
-            role="group"
-            aria-label="Workspace API mode"
-            className="inline-flex items-center rounded-[var(--radius-pill)] border border-rule bg-paper-3 p-0.5"
-          >
-            {MODES.map((item) => {
-              const active = mode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleModeSelect(item.id)}
-                  aria-pressed={active}
-                  className={`min-h-[1.875rem] rounded-[var(--radius-chip)] px-2.5 py-1 text-[var(--text-xs)] font-medium transition-colors duration-[var(--dur-micro)] ${
-                    active
-                      ? item.id === "final-live"
-                        ? "bg-bad-soft text-bad"
-                        : item.id === "practice-live"
-                          ? "bg-accent text-accent-ink"
-                          : "bg-paper-2 text-ink"
-                      : "text-muted hover:text-ink"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
+          {/* Center: 3 primary workspace tabs */}
+          <nav aria-label="Primary navigation" className="flex h-full items-center gap-2.5 sm:gap-7">
+            {PRIMARY_TABS.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.to === "/"}
+                className={({ isActive }) =>
+                  `relative flex h-full items-center text-[var(--text-xs)] font-medium no-underline transition-colors duration-[var(--dur-micro)] sm:text-[var(--text-sm)] ${
+                    isActive ? "text-ink" : "text-muted hover:text-ink"
+                  }`
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <span>{item.label}</span>
+                    {isActive && (
+                      <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />
+                    )}
+                  </>
+                )}
+              </NavLink>
+            ))}
+          </nav>
 
-          {/* Telemetry & view controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex items-center gap-2 rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)]"
-              title="Metered document request units"
+          {/* Right: quiet metered units + Search + Workspace settings popover */}
+          <div className="flex items-center gap-1 sm:gap-2">
+            <Link
+              to="/requests"
+              className="hidden items-center gap-1.5 rounded-[var(--radius-chip)] border border-rule bg-paper px-2.5 py-1 text-[var(--text-xs)] text-ink-2 no-underline hover:border-rule-2 hover:text-ink sm:inline-flex"
+              title="Metered PBC units spent"
             >
-              <span className="text-muted">Units</span>
               <span className="num font-medium text-ink">{meteredUnits}</span>
-            </div>
-
-            <div
-              className="hidden items-center gap-2 rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] sm:inline-flex"
-              title="Standing accusations"
-            >
-              <span className="text-muted">Accused</span>
-              <span className="num font-medium text-ink">{standingAccusations}</span>
-            </div>
-
-            <div
-              className={`hidden items-center gap-1.5 rounded-[var(--radius-chip)] border px-2.5 py-1 text-[var(--text-xs)] md:inline-flex ${
-                isBackoff
-                  ? "border-bad bg-bad-soft text-bad"
-                  : "border-rule bg-paper-3 text-ink-2"
-              }`}
-              title="API rate limit window and concurrency"
-            >
-              <Activity className="h-3.5 w-3.5 shrink-0 text-cool" aria-hidden="true" />
-              {isBackoff ? (
-                <span>429 retry {usage?.retryAfterSeconds}s</span>
-              ) : (
-                <span>
-                  {reqMin}/{maxReqMin} min, {inFlight}/{maxInFlight} in flight
-                </span>
+              <span className="text-muted">units</span>
+              {standingAccusations > 0 && (
+                <>
+                  <span className="h-3 w-px bg-rule" aria-hidden="true" />
+                  <span className="num font-medium text-cool">{standingAccusations}</span>
+                  <span className="text-muted">accused</span>
+                </>
               )}
-            </div>
+            </Link>
 
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
-              title="Open command palette (Cmd/Ctrl+K)"
-              aria-label="Open command palette"
+              className="hidden h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper hover:text-ink sm:inline-flex"
+              aria-label="Search workspace (Cmd+K)"
+              title="Search (Cmd/Ctrl+K)"
             >
-              <Command className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Search</span>
+              <Search className="h-4 w-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!guidedDemoOpen) setGuidedDemoStep(0);
-                setGuidedDemoOpen(!guidedDemoOpen);
-              }}
-              aria-pressed={guidedDemoOpen}
-              className={`btn min-h-[2rem] px-2.5 text-[var(--text-xs)] ${
-                guidedDemoOpen ? "border-accent bg-accent-soft text-accent" : ""
-              }`}
-              title="Toggle 2-minute Guided Demo walkthrough"
-            >
-              <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Demo</span>
-            </button>
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen(!menuOpen)}
+                aria-expanded={menuOpen}
+                aria-label="Workspace settings and tools"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper hover:text-ink"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              className="btn hidden min-h-[2rem] px-2 text-[var(--text-xs)] sm:inline-flex"
-              title="Keyboard shortcuts (?)"
-              aria-label="Keyboard shortcuts"
-            >
-              <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            </button>
+              {menuOpen && (
+                <div className="overlay-surface absolute right-0 mt-2 w-64 p-3 space-y-3 z-[var(--z-dropdown)]">
+                  {/* API Mode */}
+                  <div>
+                    <p className="px-1.5 text-[var(--text-xs)] font-medium text-muted">
+                      API mode
+                    </p>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-[var(--radius-pill)] border border-rule bg-paper-3 p-0.5">
+                      {MODES.map((m) => {
+                        const active = mode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => handleModeSelect(m.id)}
+                            className={`min-h-[1.875rem] rounded-[var(--radius-chip)] px-2 py-1 text-[var(--text-xs)] font-medium ${
+                              active
+                                ? m.id === "final-live"
+                                  ? "bg-bad-soft text-bad"
+                                  : m.id === "practice-live"
+                                    ? "bg-accent text-accent-ink"
+                                    : "bg-paper-2 text-ink"
+                                : "text-muted hover:text-ink"
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-            <button
-              type="button"
-              onClick={togglePresentationMode}
-              aria-pressed={presentationMode}
-              className={`btn min-h-[2rem] px-2.5 text-[var(--text-xs)] ${
-                presentationMode ? "border-accent bg-accent-soft text-accent" : ""
-              }`}
-              title="Toggle 125% stage presentation scale"
-            >
-              <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Stage 125%</span>
-            </button>
+                  {/* Secondary views */}
+                  <div className="border-t border-rule pt-2 space-y-0.5">
+                    <Link
+                      to="/scoreboard"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <Trophy className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Scoreboard and Replay</span>
+                    </Link>
+                    <Link
+                      to="/graph"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <GitFork className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Relationship Graph</span>
+                    </Link>
+                    <Link
+                      to="/design"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <Palette className="h-4 w-4 text-muted" aria-hidden="true" />
+                      <span>Design System</span>
+                    </Link>
+                  </div>
 
-            <button
-              type="button"
-              onClick={toggleColorMode}
-              className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
-              aria-label={`Switch to ${colorMode === "dark" ? "paper light" : "graphite dark"} mode`}
-              title="Switch between Graphite (dark) and Paper (light)"
-            >
-              {colorMode === "dark" ? (
-                <>
-                  <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">Paper</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">Graphite</span>
-                </>
+                  {/* Display & Demo toggles */}
+                  <div className="border-t border-rule pt-2 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!guidedDemoOpen) setGuidedDemoStep(0);
+                        setGuidedDemoOpen(!guidedDemoOpen);
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[2.25rem] w-full items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
+                    >
+                      <Compass className="h-4 w-4 text-accent" aria-hidden="true" />
+                      <span>{guidedDemoOpen ? "Stop Guided Demo" : "Start Guided Demo"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleColorMode}
+                      className="flex min-h-[2.25rem] w-full items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
+                    >
+                      {colorMode === "dark" ? (
+                        <Sun className="h-4 w-4 text-muted" aria-hidden="true" />
+                      ) : (
+                        <Moon className="h-4 w-4 text-muted" aria-hidden="true" />
+                      )}
+                      <span>
+                        {colorMode === "dark" ? "Paper (light)" : "Graphite (dark)"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={togglePresentationMode}
+                      className="flex min-h-[2.25rem] w-full items-center justify-between rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Monitor className="h-4 w-4 text-muted" aria-hidden="true" />
+                        <span>Stage 125%</span>
+                      </span>
+                      <span className="text-[var(--text-xs)] text-muted">
+                        {presentationMode ? "On" : "Off"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShortcutsOpen(true);
+                        setMenuOpen(false);
+                      }}
+                      className="flex min-h-[2.25rem] w-full items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
+                    >
+                      <Keyboard className="h-4 w-4 text-muted" aria-hidden="true" />
+                      <span>Shortcuts (?)</span>
+                    </button>
+                  </div>
+                </div>
               )}
-            </button>
+            </div>
           </div>
         </div>
       </header>
 
-      {/* Main layout: collapsible rail + workspace */}
-      <div className="mx-auto grid max-w-[var(--container)] grid-cols-1 lg:grid-cols-[14rem_minmax(0,1fr)]">
-        {/* Navigation rail */}
-        <aside
-          aria-label="Workspace navigation"
-          className={`${
-            navOpen ? "block" : "hidden"
-          } border-b border-rule bg-paper-2 lg:block lg:min-h-[calc(100vh-3.5rem)] lg:border-r lg:border-b-0`}
-        >
-          <nav className="flex flex-col gap-1 p-3">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              if (!item.ready) {
-                return (
-                  <span
-                    key={item.to}
-                    aria-disabled="true"
-                    className="flex min-h-[2.375rem] cursor-not-allowed items-center justify-between rounded-[var(--radius-pill)] border border-transparent px-3 py-2 text-[var(--text-sm)] font-medium text-muted opacity-65"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>{item.label}</span>
-                    </span>
-                    <span className="text-[var(--text-xs)] text-muted">Soon</span>
-                  </span>
-                );
-              }
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === "/"}
-                  onClick={() => setNavOpen(false)}
-                  className={({ isActive }) =>
-                    `flex min-h-[2.375rem] items-center justify-between rounded-[var(--radius-pill)] border px-3 py-2 text-[var(--text-sm)] font-medium no-underline transition-colors duration-[var(--dur-micro)] ${
-                      isActive
-                        ? "border-accent bg-accent-soft text-accent"
-                        : "border-transparent text-ink-2 hover:border-rule hover:bg-paper-3 hover:text-ink"
-                    }`
-                  }
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span>{item.label}</span>
-                  </span>
-                </NavLink>
-              );
-            })}
-          </nav>
-
-          <div className="mx-3 mt-4 border-t border-rule pt-3 text-[var(--text-xs)] text-muted">
-            <p className="text-ink-2 font-medium">Audit principle</p>
-            <p className="mt-1 leading-relaxed">
-              Suspicion is a lead, not a verdict. Every finding links from conclusion to ledger entry to source document.
-            </p>
-          </div>
-        </aside>
-
-        {/* Main content */}
-        <main className="min-w-0 px-4 py-6 lg:px-8 lg:py-7">{children}</main>
-      </div>
+      {/* Spacious centred single-column canvas */}
+      <main className="mx-auto max-w-[72rem] px-4 py-8 sm:px-6">
+        {children}
+      </main>
 
       <CommandPalette />
       <GuidedDemoOverlay />
@@ -361,7 +336,7 @@ export function AppShell({
           className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
           style={{ background: "var(--color-scrim)" }}
         >
-          <div className="overlay-surface w-full max-w-md p-5">
+          <div className="overlay-surface w-full max-w-md p-6">
             <div className="flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-bad" aria-hidden="true" />
               <div className="min-w-0">
@@ -369,7 +344,7 @@ export function AppShell({
                   Confirm Final-live mode
                 </h2>
                 <p className="mt-2 text-[var(--text-sm)] text-ink-2">
-                  In Final-live mode, every PBC document request spends scored metered units and every accusation stands on the Final leaderboard until withdrawn.
+                  Every PBC request spends scored metered units and every accusation stands until withdrawn.
                 </p>
                 <label
                   htmlFor="final-confirm-input"
@@ -386,7 +361,7 @@ export function AppShell({
                   className="console-input mt-1.5 font-mono"
                   autoFocus
                 />
-                <div className="mt-4 flex items-center justify-end gap-2">
+                <div className="mt-5 flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => setFinalConfirmOpen(false)}

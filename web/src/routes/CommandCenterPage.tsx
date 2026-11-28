@@ -1,20 +1,18 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
-  Database,
-  FileSpreadsheet,
+  ChevronRight,
   FlaskConical,
   RefreshCw,
-  Send,
-  ShieldCheck,
+  Search,
 } from "lucide-react";
 import { getAdapter } from "@/api/client";
-import type { ActivityEvent, PersonStatus } from "@/api/types";
-import { CitationChip } from "@/components/CitationChip";
+import type { Person } from "@/api/types";
+import { CaseDossierDrawer } from "@/components/CaseDossierDrawer";
+import { EntryInspectorDrawer } from "@/components/EntryInspectorDrawer";
 import { FixtureTag } from "@/components/FixtureTag";
 import { MonthlyVolumeChart } from "@/components/MonthlyVolumeChart";
 import { SeverityMeter } from "@/components/SeverityMeter";
@@ -30,39 +28,99 @@ function formatTimestamp(iso: string): string {
 }
 
 export function CommandCenterPage() {
-  const { mode, includeSampleFixture, setIncludeSampleFixture, setMode } =
-    useWorkspaceStore();
+  const {
+    mode,
+    includeSampleFixture,
+    setIncludeSampleFixture,
+    sessionAccusations,
+    setMode,
+  } = useWorkspaceStore();
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
-  const [selectedCitation, setSelectedCitation] = useState<{
-    kind: string;
-    value: string;
-  } | null>(null);
-  const [requestFeedback, setRequestFeedback] = useState<string | null>(null);
-  const [requestPending, setRequestPending] = useState(false);
-  const [localEvents, setLocalEvents] = useState<ActivityEvent[]>([]);
+  const [activeTab, setActiveTab] = useState<"people" | "ledger" | "activity">("people");
+  const [search, setSearch] = useState("");
+  const [dept, setDept] = useState("all");
+  const [openPersonId, setOpenPersonId] = useState<string | null>(null);
+  const [inspectEntryId, setInspectEntryId] = useState<string | null>(null);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ["command-center", mode, dataset, includeSampleFixture],
-    queryFn: () =>
-      adapter.getCommandCenter(dataset, { includeSampleFixture }),
+    queryFn: () => adapter.getCommandCenter(dataset, { includeSampleFixture }),
   });
+
+  const { data: peopleDir } = useQuery({
+    queryKey: ["people-directory", mode, dataset, includeSampleFixture],
+    queryFn: () => adapter.getPeopleDirectory(dataset, { includeSampleFixture }),
+  });
+
+  const { data: inspectedLedger } = useQuery({
+    queryKey: ["ledger-single", mode, dataset, inspectEntryId],
+    queryFn: () =>
+      adapter.queryLedgerEntries(dataset, { query: inspectEntryId ?? "" }),
+    enabled: Boolean(inspectEntryId),
+  });
+
+  const inspectedEntry = useMemo(() => {
+    if (!inspectEntryId || !inspectedLedger) return null;
+    return (
+      inspectedLedger.rows.find((r) => r.entryNumber === inspectEntryId) ??
+      inspectedLedger.rows[0] ??
+      null
+    );
+  }, [inspectEntryId, inspectedLedger]);
+
+  const peopleList: Person[] = useMemo(() => {
+    const raw = peopleDir?.people ?? [];
+    const active = raw
+      .filter((p) => (p.entriesPrepared ?? 0) > 0 || (p.entriesApproved ?? 0) > 0 || p.isFixture)
+      .map((p) => {
+        const localAcc = sessionAccusations[p.id];
+        if (localAcc?.status === "standing") {
+          return { ...p, status: "accused" as const };
+        }
+        return p;
+      });
+    // Put fixture-flagged / ready people first so demo clicks are effortless
+    active.sort((a, b) => {
+      const rank = (p: Person) =>
+        p.status === "ready" ? 3 : p.status === "accused" ? 2 : p.isFixture ? 1 : 0;
+      const diff = rank(b) - rank(a);
+      if (diff !== 0) return diff;
+      return (b.entriesPrepared ?? 0) + (b.entriesApproved ?? 0) - ((a.entriesPrepared ?? 0) + (a.entriesApproved ?? 0));
+    });
+    return active;
+  }, [peopleDir, sessionAccusations]);
+
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of peopleList) {
+      if (p.department) set.add(p.department);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [peopleList]);
+
+  const filteredPeople = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return peopleList.filter((p) => {
+      if (dept !== "all" && p.department !== dept) return false;
+      if (q) {
+        const hay = `${p.id} ${p.name} ${p.role} ${p.department}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [peopleList, search, dept]);
 
   if (isLoading) {
     return (
-      <div className="space-y-6" aria-busy="true" aria-label="Loading Command Center">
+      <div className="space-y-6" aria-busy="true" aria-label="Loading workspace">
         <div className="skeleton-block h-10 w-64" />
         <div className="console-panel p-6">
-          <div className="skeleton-block h-40 w-full" />
+          <div className="skeleton-block h-44 w-full" />
         </div>
-        <div className="console-seam-grid grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="p-4">
-              <div className="skeleton-block h-3.5 w-24" />
-              <div className="skeleton-block mt-3 h-7 w-28" />
-            </div>
-          ))}
+        <div className="console-panel p-6">
+          <div className="skeleton-block h-64 w-full" />
         </div>
       </div>
     );
@@ -74,9 +132,9 @@ export function CommandCenterPage() {
         <div className="flex items-start gap-3">
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-bad" aria-hidden="true" />
           <div className="min-w-0">
-            <h2>Could not load Command Center</h2>
+            <h2>Could not load investigation workspace</h2>
             <p className="mt-1.5 text-[var(--text-sm)] text-ink-2">
-              {error instanceof Error ? error.message : "Unknown error loading workspace snapshot."}
+              {error instanceof Error ? error.message : "Unknown error loading workspace."}
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               <button type="button" onClick={() => refetch()} className="btn btn-primary">
@@ -84,12 +142,8 @@ export function CommandCenterPage() {
                 <span>Retry</span>
               </button>
               {mode !== "fixture" && (
-                <button
-                  type="button"
-                  onClick={() => setMode("fixture")}
-                  className="btn"
-                >
-                  Switch to Fixture mode
+                <button type="button" onClick={() => setMode("fixture")} className="btn">
+                  Return to Fixture
                 </button>
               )}
             </div>
@@ -99,144 +153,79 @@ export function CommandCenterPage() {
     );
   }
 
-  const { ledgerSummary, usage, people, nextBestRequest, activity } = data;
-  const combinedActivity = [...localEvents, ...activity];
-
-  const statusCounts: Record<PersonStatus, number> = {
-    unproven: people.filter((p) => p.status === "unproven").length,
-    ready: people.filter((p) => p.status === "ready").length,
-    accused: people.filter((p) => p.status === "accused").length,
-    cleared: people.filter((p) => p.status === "cleared").length,
-  };
-
-  async function handleExecuteNextRequest() {
-    if (!nextBestRequest) return;
-    setRequestPending(true);
-    setRequestFeedback(null);
-    try {
-      const uncached = nextBestRequest.candidateEntryNumbers.filter(
-        (id) => !nextBestRequest.cachedEntryNumbers.includes(id),
-      );
-      const batch = uncached.slice(0, 3);
-      const key = `pbc-${nextBestRequest.id}-${Date.now()}`;
-      const result = await adapter.requestPbcBatch(dataset, batch, key);
-      const msg = result.dryRun
-        ? `Fixture dry-run completed for ${result.requested.join(", ")} (0 metered units spent, nothing sent to Cortea).`
-        : `Requested ${result.requested.length} entries (${result.unitsSpent} metered units spent).`;
-      setRequestFeedback(msg);
-      setLocalEvents((prev) => [
-        {
-          id: `act-local-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          kind: "pbc_requested",
-          actor: result.dryRun ? "Fixture dry-run" : "Auditor",
-          summary: msg,
-          entryNumbers: result.requested,
-          unitsDelta: result.unitsSpent,
-          isFixture: result.dryRun,
-        },
-        ...prev,
-      ]);
-    } catch (err) {
-      setRequestFeedback(
-        err instanceof Error ? err.message : "Failed to submit PBC batch.",
-      );
-    } finally {
-      setRequestPending(false);
-    }
-  }
-
-  const unitsNotRequestedPct =
-    usage.naiveBaselineUnits > 0
-      ? Math.max(
-          0,
-          ((usage.naiveBaselineUnits - usage.meteredUnits) /
-            usage.naiveBaselineUnits) *
-            100,
-        )
-      : 0;
+  const { ledgerSummary, usage, activity } = data;
 
   return (
-    <div className="space-y-6">
-      {/* Page header */}
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-rule pb-4">
+    <div className="space-y-8">
+      {/* Calm executive header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1>Command Center</h1>
-          <p className="mt-1 text-[var(--text-sm)] text-ink-2">
-            {ledgerSummary.companyName} ({dataset === "final" ? "Final dataset" : "Practice dataset, FY2025"})
+          <h1>{ledgerSummary.companyName}</h1>
+          <p className="mt-1 text-[var(--text-sm)] text-muted">
+            {dataset === "final" ? "Final engagement" : "Practice engagement, FY2025"}
+            {", "}
+            {ledgerSummary.dateRange.start} to {ledgerSummary.dateRange.end}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex min-h-[2rem] max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[var(--radius-chip)] border border-rule bg-paper-2 px-3 py-1 text-[var(--text-xs)] font-medium text-ink-2"
-            title={`Source: ${ledgerSummary.sourceFile}`}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-cool" aria-hidden="true" />
-            <span>Practice ledger</span>
-            <span className="h-3 w-px bg-rule" aria-hidden="true" />
-            <span>FY2025</span>
-            <span className="h-3 w-px bg-rule" aria-hidden="true" />
-            <span className="tabular-nums text-ink">
-              {ledgerSummary.entryCount.toLocaleString()} entries
-            </span>
-          </div>
 
-          {mode === "fixture" && includeSampleFixture && (
+        <div className="flex items-center gap-2">
+          {includeSampleFixture && <FixtureTag />}
+          {mode === "fixture" && (
             <button
               type="button"
-              onClick={() => setIncludeSampleFixture(false)}
-              className="btn min-h-[2rem] text-[var(--text-xs)]"
+              onClick={() => setIncludeSampleFixture(!includeSampleFixture)}
+              className="btn min-h-[2.125rem] text-[var(--text-xs)] whitespace-nowrap"
             >
-              Clear sample fixture
+              <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{includeSampleFixture ? "Clear fixture" : "Load sample fixture"}</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Inline citation inspector when any chip is clicked */}
-      {selectedCitation && (
-        <div
-          role="status"
-          className="console-well flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-[var(--text-xs)]"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-cool">{selectedCitation.kind}</span>
-            <span className="measured text-ink">{selectedCitation.value}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSelectedCitation(null)}
-            className="btn min-h-[2rem] px-2.5 py-0.5 text-[var(--text-xs)]"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {/* Single calm hero card: focal numbers + 13-month posting volume */}
+      <section className="console-panel p-6" aria-label="Ledger overview">
+        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-end">
+          <div className="space-y-5 lg:col-span-4">
+            <div>
+              <p className="text-[var(--text-xs)] font-medium text-muted">
+                General ledger entries
+              </p>
+              <p className="hero-figure mt-1.5 text-ink">
+                {ledgerSummary.entryCount.toLocaleString()}
+              </p>
+              <p className="mt-1 text-[var(--text-xs)] text-muted">
+                Across{" "}
+                <span className="num text-ink-2">
+                  {ledgerSummary.lineCount.toLocaleString()}
+                </span>{" "}
+                posted lines (13-month export)
+              </p>
+            </div>
 
-      {/* Hero visual: primary focal figure + 13-month posting volume bar chart */}
-      <section className="console-panel p-5" aria-labelledby="ledger-hero-heading">
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12 xl:items-end">
-          <div className="space-y-2 xl:col-span-4">
-            <h2 id="ledger-hero-heading" className="text-[var(--text-sm)] font-medium text-muted">
-              General ledger entries under review
-            </h2>
-            <p className="hero-figure text-ink">
-              {ledgerSummary.entryCount.toLocaleString()}
-            </p>
-            <p className="text-[var(--text-sm)] text-ink-2">
-              Distinct Entry numbers across{" "}
-              <span className="num font-medium text-ink">
-                {ledgerSummary.lineCount.toLocaleString()}
-              </span>{" "}
-              posted lines.
-            </p>
-            <p className="pt-1 text-[var(--text-xs)] text-muted">
-              Export spans 13 posting months ({ledgerSummary.dateRange.start} to{" "}
-              {ledgerSummary.dateRange.end}), including January 2026 post-year-end entries.
-            </p>
+            <div className="grid grid-cols-3 gap-4 border-t border-rule pt-4 text-[var(--text-xs)]">
+              <div>
+                <span className="text-muted">Staff</span>
+                <p className="num mt-0.5 text-[var(--text-md)] font-medium text-ink">
+                  {ledgerSummary.staffDirectoryCount ?? 350}
+                </p>
+              </div>
+              <div>
+                <span className="text-muted">Approvers</span>
+                <p className="num mt-0.5 text-[var(--text-md)] font-medium text-ink">
+                  {ledgerSummary.distinctApprovers}
+                </p>
+              </div>
+              <div>
+                <span className="text-muted">Units spent</span>
+                <p className="num mt-0.5 text-[var(--text-md)] font-medium text-ink">
+                  {usage.meteredUnits}
+                </p>
+              </div>
+            </div>
           </div>
 
-          <div className="xl:col-span-8">
+          <div className="lg:col-span-8">
             <MonthlyVolumeChart
               data={ledgerSummary.monthlyEntries ?? []}
               dateStart={ledgerSummary.dateRange.start}
@@ -244,541 +233,296 @@ export function CommandCenterPage() {
             />
           </div>
         </div>
-
-        {/* Balanced 4-tile scope strip (2x2 on phone/tablet, 4x1 on desktop — zero empty cells) */}
-        <div className="console-seam-grid mt-5 grid-cols-2 lg:grid-cols-4">
-          <div className="p-3.5">
-            <p className="text-[var(--text-xs)] font-medium text-muted">
-              Ledger lines
-            </p>
-            <p className="num mt-1 text-[var(--text-lg)] font-medium text-ink">
-              {ledgerSummary.lineCount.toLocaleString()}
-            </p>
-          </div>
-
-          <div className="p-3.5">
-            <p className="text-[var(--text-xs)] font-medium text-muted">
-              Posting date range
-            </p>
-            <p className="num mt-1 text-[var(--text-sm)] font-medium text-ink">
-              {ledgerSummary.dateRange.start} to {ledgerSummary.dateRange.end}
-            </p>
-          </div>
-
-          <div className="p-3.5">
-            <p className="text-[var(--text-xs)] font-medium text-muted">
-              Distinct preparers
-            </p>
-            <p className="num mt-1 text-[var(--text-lg)] font-medium text-ink">
-              {ledgerSummary.distinctPreparers.toLocaleString()}
-            </p>
-          </div>
-
-          <div className="p-3.5">
-            <p className="text-[var(--text-xs)] font-medium text-muted">
-              Distinct approvers
-            </p>
-            <p className="num mt-1 text-[var(--text-lg)] font-medium text-ink">
-              {ledgerSummary.distinctApprovers.toLocaleString()}
-            </p>
-          </div>
-        </div>
       </section>
 
-      {/* What the ledger shows: descriptive facts only, never findings */}
-      {ledgerSummary.descriptiveFacts && ledgerSummary.descriptiveFacts.length > 0 && (
-        <section aria-labelledby="ledger-facts-heading" className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 id="ledger-facts-heading">What the ledger shows</h2>
-              <span className="inline-flex items-center rounded-[var(--radius-chip)] border border-rule-2 bg-paper-3 px-2 py-1 text-[var(--text-xs)] font-medium text-muted">
-                Descriptive, not findings
-              </span>
-            </div>
-            <span className="text-[var(--text-xs)] text-muted">
-              No ranking or accusation is inferred from these counts
-            </span>
-          </div>
-
-          <div className="console-seam-grid grid-cols-1 md:grid-cols-2">
-            {ledgerSummary.descriptiveFacts.map((fact) => (
-              <div key={fact.id} className="flex flex-col justify-between gap-3 p-4">
-                <div>
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="text-[var(--text-sm)] font-medium text-ink">
-                      {fact.label}
-                    </p>
-                    <span className="num text-[var(--text-sm)] font-medium text-cool">
-                      {fact.value}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-[var(--text-xs)] text-ink-2">
-                    {fact.detail}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2.5">
-                  <CitationChip
-                    value={fact.citation}
-                    kind={fact.citationKind}
-                    onClick={() =>
-                      setSelectedCitation({
-                        kind: "Descriptive ledger citation",
-                        value: `${fact.citation} (${fact.label})`,
-                      })
-                    }
-                  />
-                  <Link
-                    to={
-                      fact.ledgerFilter === "top-preparers"
-                        ? "/people?sort=entriesPrepared&dir=desc"
-                        : `/evidence?filter=${encodeURIComponent(fact.ledgerFilter)}`
-                    }
-                    className="inline-flex min-h-[2rem] items-center gap-1.5 text-[var(--text-xs)] font-medium text-ink-2 hover:text-accent"
-                  >
-                    <span>{fact.filterLabel}</span>
-                    <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  </Link>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Metered Efficiency + People Status */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12" aria-label="Investigation metrics">
-        <div className="console-panel p-5 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2>Metered units vs naive baseline</h2>
-            <span className="text-[var(--text-xs)] font-medium text-cool">
-              {mode === "fixture" ? "Fixture mode (0 spent)" : "Live GET /usage"}
-            </span>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="console-well p-3.5">
-              <p className="text-[var(--text-xs)] font-medium text-muted">
-                Metered units used
-              </p>
-              <p className="stat-figure mt-1.5 text-ink">
-                {usage.meteredUnits.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[var(--text-xs)] text-muted">
-                1 unit per Entry number requested
-              </p>
-            </div>
-
-            <div className="console-well p-3.5">
-              <p className="text-[var(--text-xs)] font-medium text-muted">
-                Naive baseline
-              </p>
-              <p className="stat-figure mt-1.5 text-ink-2">
-                {usage.naiveBaselineUnits.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[var(--text-xs)] text-muted">
-                entry count × 1 unit
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-3 text-[var(--text-xs)] text-ink-2">
-            {usage.meteredUnits > 0 ? (
-              <span>
-                Units not requested vs requesting every entry:{" "}
-                <strong className="num font-medium text-ink">
-                  {unitsNotRequestedPct.toFixed(2)}%
-                </strong>
-              </span>
-            ) : (
-              <span className="text-muted">
-                No metered document requests made yet.
-              </span>
-            )}
-            <span className="text-muted">
-              Team batch cap: max 3 IDs per request
-            </span>
-          </div>
-        </div>
-
-        <div className="console-panel p-5 lg:col-span-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2>People by investigation status</h2>
-            {data.isFixtureData && <FixtureTag />}
-          </div>
-          <p className="mt-1 text-[var(--text-xs)] text-muted">
-            Cleared colleagues are tracked alongside suspects to prevent false accusations.
-          </p>
-
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {/* Single tabbed workspace: People | Ledger overview | Activity */}
+      <section className="console-panel overflow-hidden" aria-label="Investigation workspace">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-rule px-6">
+          <div className="flex items-center gap-6">
             {(
               [
-                { key: "unproven", label: "Unproven" },
-                { key: "ready", label: "Ready to accuse" },
-                { key: "accused", label: "Accused" },
-                { key: "cleared", label: "Cleared" },
+                { id: "people", label: `People (${peopleList.length})` },
+                { id: "ledger", label: "Ledger signals" },
+                { id: "activity", label: "Activity" },
               ] as const
-            ).map((bucket) => (
-              <div
-                key={bucket.key}
-                className="console-well flex items-center justify-between gap-2 px-3.5 py-2.5"
+            ).map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`relative min-h-[3rem] whitespace-nowrap py-3.5 text-[var(--text-sm)] font-medium transition-colors duration-[var(--dur-micro)] ${
+                    active ? "text-ink" : "text-muted hover:text-ink-2"
+                  }`}
+                >
+                  {t.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === "people" && (
+            <div className="flex flex-wrap items-center gap-2 py-2.5">
+              <div className="relative w-56">
+                <label htmlFor="inv-search" className="visually-hidden">
+                  Search people
+                </label>
+                <Search
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  id="inv-search"
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter name or ID..."
+                  className="console-input min-h-[2rem] py-1 pl-8 text-[var(--text-xs)]"
+                />
+              </div>
+              <label htmlFor="inv-dept" className="visually-hidden">
+                Department
+              </label>
+              <select
+                id="inv-dept"
+                value={dept}
+                onChange={(e) => setDept(e.target.value)}
+                className="console-input min-h-[2rem] w-40 py-1 text-[var(--text-xs)]"
               >
-                <StatusBadge status={bucket.key} />
-                <span className="num text-[var(--text-lg)] font-medium text-ink">
-                  {statusCounts[bucket.key]}
+                <option value="all">All departments</option>
+                {departments.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Tab 1: People — click any row to slide open Case Dossier Drawer */}
+        {activeTab === "people" && (
+          <div>
+            {!data.engineConnected && !includeSampleFixture && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-paper-3 px-6 py-2.5 text-[var(--text-xs)] text-ink-2">
+                <span>
+                  Real staff and ledger counts loaded. Click any person to open their dossier drawer; connect the engine or load a sample fixture to score hypotheses.
                 </span>
               </div>
-            ))}
-          </div>
-        </div>
-      </section>
+            )}
 
-      {/* Main work grid: Ranked Suspects + Next Best Request */}
-      <section className="grid grid-cols-1 gap-4 xl:grid-cols-12" aria-label="Suspects and request planner">
-        {/* Ranked suspects */}
-        <div className="console-panel p-5 xl:col-span-8">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2>Ranked people and leads</h2>
-              <p className="mt-0.5 text-[var(--text-xs)] text-muted">
-                Ordered by posterior confidence. Every row carries a ledger or document citation.
-              </p>
-            </div>
-            {data.isFixtureData && <FixtureTag />}
-          </div>
-
-          {people.length === 0 ? (
-            <div className="console-well mt-4 p-6">
-              <div className="flex items-start gap-3">
-                <Database className="mt-0.5 h-5 w-5 shrink-0 text-cool" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <h3>No engine output connected yet</h3>
-                  <p className="mt-1.5 max-w-[58ch] break-words text-[var(--text-sm)] text-ink-2">
-                    Real practice ledger statistics are loaded above, but the Python detection engine has not published suspect scores yet. No findings are invented.
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIncludeSampleFixture(true)}
-                      className="btn btn-primary"
+            {/* Desktop table */}
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full border-collapse text-left text-[var(--text-sm)]">
+                <thead>
+                  <tr className="border-b border-rule text-[var(--text-xs)] font-medium text-muted">
+                    <th className="min-w-[240px] px-6 py-3 font-medium">Person</th>
+                    <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 text-right font-medium">Prepared</th>
+                    <th className="px-4 py-3 text-right font-medium">Approved</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    {includeSampleFixture && (
+                      <th className="px-4 py-3 font-medium">Severity</th>
+                    )}
+                    <th className="w-10 px-4 py-3" aria-label="Open" />
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-rule">
+                  {filteredPeople.slice(0, 20).map((person) => (
+                    <tr
+                      key={person.id}
+                      onClick={() => setOpenPersonId(person.id)}
+                      className="cursor-pointer transition-colors duration-[var(--dur-micro)] hover:bg-paper-3"
                     >
-                      <FlaskConical className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Load sample fixture</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Desktop & tablet table (>= 768px) */}
-              <div className="mt-4 hidden overflow-x-auto md:block">
-                <table className="w-full border-collapse text-left text-[var(--text-sm)]">
-                  <thead>
-                    <tr className="border-b border-rule text-[var(--text-xs)] font-medium text-muted">
-                      <th className="min-w-[220px] py-2.5 pr-3 font-medium">Person</th>
-                      <th className="py-2.5 pr-3 font-medium">Status</th>
-                      <th className="py-2.5 pr-3 font-medium">Severity</th>
-                      <th className="py-2.5 pr-3 text-right font-medium">Confidence</th>
-                      <th className="py-2.5 font-medium">Citations</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-rule">
-                    {people.map((person) => (
-                      <tr key={person.id} className="align-top">
-                        <td className="min-w-[220px] py-3 pr-3">
-                          <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="font-medium text-ink">{person.name}</span>
-                            <span className="measured text-[var(--text-xs)] text-muted">
-                              {person.id}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 text-[var(--text-xs)] text-muted">
-                            {person.role}, {person.department}
-                          </p>
-                        </td>
-                        <td className="py-3 pr-3">
-                          <StatusBadge status={person.status} />
-                        </td>
-                        <td className="py-3 pr-3">
+                      <td className="px-6 py-3.5">
+                        <div className="flex items-baseline gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenPersonId(person.id);
+                            }}
+                            className="min-h-[2rem] whitespace-nowrap text-left font-medium text-ink hover:text-accent"
+                          >
+                            {person.staffMatched ? person.name : "ID only"}
+                          </button>
+                          <span className="measured text-[var(--text-xs)] text-muted">
+                            {person.id}
+                          </span>
+                          {person.isFixture && <FixtureTag />}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-[var(--text-xs)] text-ink-2">
+                        {person.role}, {person.department}
+                      </td>
+                      <td className="num px-4 py-3.5 text-right text-[var(--text-xs)] font-medium text-ink">
+                        {(person.entriesPrepared ?? 0).toLocaleString()}
+                      </td>
+                      <td className="num px-4 py-3.5 text-right text-[var(--text-xs)] font-medium text-ink">
+                        {(person.entriesApproved ?? 0).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <StatusBadge status={person.status} />
+                      </td>
+                      {includeSampleFixture && (
+                        <td className="px-4 py-3.5">
                           {person.severity ? (
                             <SeverityMeter level={person.severity} />
                           ) : (
                             <span className="text-[var(--text-xs)] text-muted">None</span>
                           )}
                         </td>
-                        <td className="num py-3 pr-3 text-right font-medium text-ink">
-                          {person.suspicion !== null
-                            ? `${Math.round(person.suspicion * 100)}%`
-                            : "None"}
-                        </td>
-                        <td className="py-3">
-                          <div className="flex flex-wrap gap-1.5">
-                            {person.citedEntries.map((entry) => (
-                              <CitationChip
-                                key={entry}
-                                value={entry}
-                                kind="entry"
-                                onClick={() =>
-                                  setSelectedCitation({
-                                    kind: "Synthetic fixture entry",
-                                    value: `${entry} (Sample fixture placeholder for ${person.name})`,
-                                  })
-                                }
-                              />
-                            ))}
-                            {person.citedDocuments.map((docId) => (
-                              <CitationChip
-                                key={docId}
-                                value={docId}
-                                kind="document"
-                                onClick={() =>
-                                  setSelectedCitation({
-                                    kind: "Synthetic fixture document",
-                                    value: `${docId} (Sample fixture placeholder for ${person.name})`,
-                                  })
-                                }
-                              />
-                            ))}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Phone stacked cards (< 768px) */}
-              <div className="mt-4 space-y-3 md:hidden">
-                {people.map((person) => (
-                  <div key={person.id} className="console-well p-3.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-baseline gap-2">
-                          <span className="font-medium text-ink">{person.name}</span>
-                          <span className="measured text-[var(--text-xs)] text-muted">
-                            {person.id}
-                          </span>
-                        </div>
-                        <p className="text-[var(--text-xs)] text-muted">
-                          {person.role}, {person.department}
-                        </p>
-                      </div>
-                      <StatusBadge status={person.status} />
-                    </div>
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-2.5">
-                      {person.severity ? (
-                        <SeverityMeter level={person.severity} />
-                      ) : (
-                        <span className="text-[var(--text-xs)] text-muted">No severity</span>
                       )}
-                      <span className="num text-[var(--text-sm)] font-medium text-ink">
-                        {person.suspicion !== null
-                          ? `${Math.round(person.suspicion * 100)}% confidence`
-                          : "No engine score"}
+                      <td className="px-4 py-3.5 text-right text-muted">
+                        <ChevronRight className="ml-auto h-4 w-4" aria-hidden="true" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile stacked rows (< 768px) */}
+            <div className="divide-y divide-rule md:hidden">
+              {filteredPeople.slice(0, 20).map((person) => (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() => setOpenPersonId(person.id)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-paper-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="font-medium text-ink">
+                        {person.staffMatched ? person.name : "ID only"}
+                      </span>
+                      <span className="measured text-[var(--text-xs)] text-muted">
+                        {person.id}
                       </span>
                     </div>
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {person.citedEntries.map((entry) => (
-                        <CitationChip
-                          key={entry}
-                          value={entry}
-                          kind="entry"
-                          onClick={() =>
-                            setSelectedCitation({
-                              kind: "Synthetic fixture entry",
-                              value: `${entry} (Sample fixture placeholder for ${person.name})`,
-                            })
-                          }
-                        />
-                      ))}
-                      {person.citedDocuments.map((docId) => (
-                        <CitationChip
-                          key={docId}
-                          value={docId}
-                          kind="document"
-                          onClick={() =>
-                            setSelectedCitation({
-                              kind: "Synthetic fixture document",
-                              value: `${docId} (Sample fixture placeholder for ${person.name})`,
-                            })
-                          }
-                        />
-                      ))}
-                    </div>
+                    <p className="mt-0.5 truncate text-[var(--text-xs)] text-muted">
+                      {person.role}, {(person.entriesPrepared ?? 0).toLocaleString()} prep,{" "}
+                      {(person.entriesApproved ?? 0).toLocaleString()} appr
+                    </p>
                   </div>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Next Best Request */}
-        <div className="console-panel p-5 xl:col-span-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2>Next best request</h2>
-            {nextBestRequest?.isFixture && <FixtureTag />}
-          </div>
-          <p className="mt-0.5 text-[var(--text-xs)] text-muted">
-            Highest expected information gain per metered unit (max 3 IDs per batch).
-          </p>
-
-          {!nextBestRequest ? (
-            <div className="console-well mt-4 p-4">
-              <p className="text-[var(--text-sm)] font-medium text-ink">
-                No queued PBC candidates
-              </p>
-              <p className="mt-1 text-[var(--text-xs)] text-ink-2">
-                Connect the Python request planner or load the sample fixture to preview cost-checked batches.
-              </p>
-              <button
-                type="button"
-                onClick={() => setIncludeSampleFixture(true)}
-                className="btn mt-3 w-full"
-              >
-                <FlaskConical className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Load sample fixture</span>
-              </button>
+                  <StatusBadge status={person.status} />
+                </button>
+              ))}
             </div>
-          ) : (
-            <div className="mt-4 space-y-4">
-              <div className="console-well p-3.5">
-                <p className="text-[var(--text-xs)] font-medium text-muted">
-                  Target person
-                </p>
-                <p className="mt-1 text-[var(--text-sm)] font-medium text-ink">
-                  {nextBestRequest.personName ?? "Unassigned lead"}
-                </p>
-                <p className="mt-1.5 text-[var(--text-xs)] text-ink-2">
-                  {nextBestRequest.rationale}
-                </p>
-              </div>
 
-              <div>
-                <p className="text-[var(--text-xs)] font-medium text-muted">
-                  Candidate Entry numbers (max 3)
-                </p>
-                <ul className="mt-2 space-y-1.5">
-                  {nextBestRequest.candidateEntryNumbers.slice(0, 3).map((entryId) => {
-                    const isCached = nextBestRequest.cachedEntryNumbers.includes(entryId);
-                    return (
-                      <li
-                        key={entryId}
-                        className="flex items-center justify-between gap-2 rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1.5"
-                      >
-                        <span className="measured text-[var(--text-xs)] text-ink">
-                          {entryId}
-                        </span>
-                        {isCached ? (
-                          <span className="inline-flex items-center gap-1 text-[var(--text-xs)] text-ok">
-                            <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Cached, free</span>
-                          </span>
-                        ) : (
-                          <span className="text-[var(--text-xs)] font-medium text-accent">
-                            1 unit
-                          </span>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-
-              <div className="rounded-[var(--radius-pill)] border border-accent bg-accent-soft px-3 py-2 text-[var(--text-xs)] font-medium text-accent">
-                Spends {nextBestRequest.estimatedUnits} units.{" "}
-                {nextBestRequest.cachedEntryNumbers.length} already cached, free.
-              </div>
-
-              <button
-                type="button"
-                onClick={handleExecuteNextRequest}
-                disabled={requestPending}
-                className="btn btn-primary w-full"
-              >
-                <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {filteredPeople.length > 20 && (
+              <div className="flex items-center justify-between border-t border-rule px-6 py-3 text-[var(--text-xs)] text-muted">
                 <span>
-                  {mode === "fixture"
-                    ? "Simulate batch (Fixture, 0 units)"
-                    : `Request batch (${nextBestRequest.estimatedUnits} units)`}
+                  Showing top 20 of <span className="num text-ink">{filteredPeople.length}</span> active people
                 </span>
-                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
-              </button>
-
-              {requestFeedback && (
-                <div
-                  role="status"
-                  className="console-well flex items-start gap-2 p-3 text-[var(--text-xs)] text-ink-2"
+                <Link
+                  to="/people"
+                  className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
                 >
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
-                  <span>{requestFeedback}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Activity Log */}
-      <section className="console-panel p-5" aria-labelledby="activity-log-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="activity-log-heading">Audit activity log</h2>
-          <span className="text-[var(--text-xs)] text-muted">
-            Chronological record of ledger ingestion, cached lookups, and API actions
-          </span>
-        </div>
-
-        <ol className="audit-spine mt-4 space-y-4">
-          {combinedActivity.map((event) => (
-            <li key={event.id} className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2.5 text-[var(--text-xs)]">
-                <span className="measured text-cool">
-                  {formatTimestamp(event.timestamp)}
-                </span>
-                <span className="font-medium text-accent">{event.actor}</span>
-                {typeof event.unitsDelta === "number" && (
-                  <span className="text-muted">
-                    {event.unitsDelta === 0
-                      ? "0 units"
-                      : `+${event.unitsDelta} units`}
-                  </span>
-                )}
-                {event.isFixture && <FixtureTag />}
+                  <span>View full directory</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
               </div>
-              <p className="text-[var(--text-sm)] text-ink">{event.summary}</p>
-              {(event.entryNumbers?.length || event.documentIds?.length) && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {event.entryNumbers?.map((entryId) => (
-                    <CitationChip
-                      key={entryId}
-                      value={entryId}
-                      kind="entry"
-                      onClick={() =>
-                        setSelectedCitation({
-                          kind: "Ledger entry",
-                          value: `${entryId} (from activity log)`,
-                        })
+            )}
+          </div>
+        )}
+
+        {/* Tab 2: What the ledger shows (Descriptive, not findings) */}
+        {activeTab === "ledger" && (
+          <div className="p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center rounded-[var(--radius-chip)] border border-rule-2 bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] font-medium text-muted">
+                Descriptive, not findings
+              </span>
+              <span className="text-[var(--text-xs)] text-muted">
+                Derived from real ledger rows without ranking or blaming anyone
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {(ledgerSummary.descriptiveFacts ?? []).map((fact) => (
+                <div
+                  key={fact.id}
+                  className="flex flex-col justify-between gap-3 rounded-[var(--radius-pill)] border border-rule bg-paper p-4"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-[var(--text-sm)] font-medium text-ink">
+                        {fact.label}
+                      </p>
+                      <span className="num text-[var(--text-sm)] font-medium text-cool">
+                        {fact.value}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[var(--text-xs)] text-muted">
+                      {fact.detail}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-rule pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setInspectEntryId(fact.citation)}
+                      className="citation-chip"
+                    >
+                      <span>{fact.citation}</span>
+                    </button>
+                    <Link
+                      to={
+                        fact.ledgerFilter === "top-preparers"
+                          ? "/people?sort=entriesPrepared&dir=desc"
+                          : `/evidence?filter=${encodeURIComponent(fact.ledgerFilter)}`
                       }
-                    />
-                  ))}
-                  {event.documentIds?.map((docId) => (
-                    <CitationChip
-                      key={docId}
-                      value={docId}
-                      kind="document"
-                      onClick={() =>
-                        setSelectedCitation({
-                          kind: "Document",
-                          value: `${docId} (from activity log)`,
-                        })
-                      }
-                    />
-                  ))}
+                      className="inline-flex min-h-[2rem] items-center gap-1 text-[var(--text-xs)] font-medium text-ink-2 hover:text-accent"
+                    >
+                      <span>{fact.filterLabel}</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  </div>
                 </div>
-              )}
-            </li>
-          ))}
-        </ol>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Activity log */}
+        {activeTab === "activity" && (
+          <div className="p-6">
+            <ol className="audit-spine space-y-4">
+              {activity.map((event) => (
+                <li key={event.id} className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[var(--text-xs)]">
+                    <span className="measured text-cool">
+                      {formatTimestamp(event.timestamp)}
+                    </span>
+                    <span className="font-medium text-accent">{event.actor}</span>
+                    {event.isFixture && <FixtureTag />}
+                  </div>
+                  <p className="text-[var(--text-sm)] text-ink">{event.summary}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
       </section>
+
+      {/* Progressive-disclosure slide-over drawers */}
+      <CaseDossierDrawer
+        personId={openPersonId}
+        onClose={() => setOpenPersonId(null)}
+        onInspectEntry={(entryId) => {
+          setOpenPersonId(null);
+          setInspectEntryId(entryId);
+        }}
+      />
+
+      <EntryInspectorDrawer
+        entry={inspectedEntry}
+        onClose={() => setInspectEntryId(null)}
+      />
     </div>
   );
 }
