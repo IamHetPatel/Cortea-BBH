@@ -1,0 +1,278 @@
+import { expect, test, type Page } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const REVIEW_DIR = path.resolve(process.cwd(), 'tests/golden-screenshots');
+
+function ensureReviewDir() {
+  fs.mkdirSync(REVIEW_DIR, { recursive: true });
+}
+
+async function attachErrorGuard(page: Page) {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      const txt = msg.text();
+      // Sandboxed static HTML document previews intentionally block any script execution
+      if (txt.includes("Blocked script execution in 'about:srcdoc'")) return;
+      errors.push(`console.error: ${txt}`);
+    }
+  });
+  return errors;
+}
+
+async function captureGolden(page: Page, name: string) {
+  ensureReviewDir();
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(REVIEW_DIR, `${name}.png`), fullPage: false });
+  await expect(page).toHaveScreenshot(`${name}.png`);
+}
+
+test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
+  test('01 — Leads Queue: clean goal header, tabs, inline expansion, no modal clutter', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+    // Goal counter visible in header
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    // Status tabs visible
+    await expect(page.getByRole('button', { name: /To Review/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Fraud Leads/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Cleared/i })).toBeVisible();
+
+    await captureGolden(page, '01-leads-queue');
+
+    // Interactive check: switch to Fraud Leads tab & verify 7 leads vs 6 API-confirmed accusations clarity + tooltip
+    await page.getByRole('button', { name: /Fraud Leads/i }).click();
+    await expect(page.getByText(/linked across/i)).toBeVisible();
+    await expect(page.getByText(/→ Lucas K\. Fairmore/i).first()).toBeVisible();
+    // Hover over a Confirmed badge to verify the API correct: true explanation tooltip renders visibly
+    const secondConfirmed = page.getByText(/^Confirmed$/).nth(1);
+    await secondConfirmed.hover();
+    await expect(page.getByRole('tooltip', { name: /correct: true/i }).first()).toBeVisible();
+    await captureGolden(page, '01b-leads-fraud-tab');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('02 — Request Gate: calm 1-unit confirmation & collapsible cluster picker', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+
+    // Click the first "Request" button in the To Review list
+    const firstRequestBtn = page.getByRole('button', { name: /^Request$/i }).first();
+    await expect(firstRequestBtn).toBeVisible();
+    await firstRequestBtn.click();
+
+    await expect(page).toHaveURL(/\/practice\/request\?lead=/);
+    await expect(page.getByText(/Recommended 1-Unit Request/i)).toBeVisible();
+    await expect(page.getByRole('button', { name: /Request 1 Unit & Inspect/i })).toBeVisible();
+
+    await captureGolden(page, '02-request-gate');
+
+    // Expand secondary entry chooser if present
+    const moreBtn = page.getByRole('button', { name: /Choose a different or additional entry/i });
+    if (await moreBtn.isVisible()) {
+      await moreBtn.click();
+      await captureGolden(page, '02b-request-gate-expanded');
+    }
+
+    expect(errors).toEqual([]);
+  });
+
+  test('03 — Inspect Innocent Look-Alike (Torwick): emerald verdict, clickable check pills & People tab', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/inspect/GJ-2025-0032522');
+    await expect(page.getByRole('heading', { name: 'GJ-2025-0032522' })).toBeVisible();
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    await expect(page.getByText(/Likely Not Fraud/i)).toBeVisible();
+
+    // Click the first passing check pill to reveal its inline detail & jump to the document
+    const bankCheck = page.getByRole('button', { name: /Bank Account Unchanged & Verified/i });
+    await expect(bankCheck).toBeVisible();
+    await bankCheck.click();
+    await expect(page.getByText(/Opened:/i)).toBeVisible();
+
+    await captureGolden(page, '03-inspect-innocent-torwick');
+
+    // Switch left rail to People & Entry tab -> shows innocent clerk attribution
+    await page.getByRole('button', { name: /People & Entry/i }).click();
+    await expect(page.getByText(/Keyer Only/i).first()).toBeVisible();
+
+    await captureGolden(page, '03b-inspect-people-tab');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('04 — Inspect True Fraud (Cyrus / Jorbrook): rose verdict, failed check & document viewer', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/inspect/GJ-2025-0000884');
+    await expect(page.getByRole('heading', { name: 'GJ-2025-0000884' })).toBeVisible();
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    await expect(page.getByText(/Fraud Indicated/i)).toBeVisible();
+
+    // Click the failed approval override check pill to highlight detail
+    const spoofCheck = page.getByRole('button', { name: /Spoofed \/ Out-of-Workflow Approval Override/i });
+    await expect(spoofCheck).toBeVisible();
+    await spoofCheck.click();
+    await expect(page.getByText(/Opened:/i)).toBeVisible();
+
+    await captureGolden(page, '04-inspect-fraud-cyrus');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('05 — Filed Dossiers & Draft Verdict: conclusion to source & clean form', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/dossier');
+    await expect(page.getByRole('heading', { name: /Filed Dossiers/i })).toBeVisible();
+    await expect(page.getByText(/CASE 01/i)).toBeVisible();
+    await expect(page.getByText(/Confirmed/i).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: /2 false accusations/i })).toBeVisible();
+
+    await captureGolden(page, '05-dossier-filed');
+
+    // Verify "+N more" button expands all cited entries inline and collapses cleanly
+    const moreEntriesBtn = page.getByRole('button', { name: /^\+\d+ more$/ }).first();
+    await expect(moreEntriesBtn).toBeVisible();
+    await moreEntriesBtn.click();
+    await expect(page.getByRole('button', { name: /^Show less$/ }).first()).toBeVisible();
+    await page.getByRole('button', { name: /^Show less$/ }).first().click();
+
+    // Scroll to the False Accusations section to verify count, accused names, and submitted reasoning
+    const falseHeading = page.getByRole('heading', { name: /False Accusations \(2\)/i });
+    await falseHeading.scrollIntoViewIfNeeded();
+    await expect(falseHeading).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Leslie K\. Dunman/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /Mei P\. Hartson/i })).toBeVisible();
+    await captureGolden(page, '05b-dossier-false-accusations');
+
+    await page.getByRole('button', { name: /Draft Verdict/i }).click();
+    await expect(page).toHaveURL(/\/practice\/dossier\/draft$/);
+    await expect(page.getByText(/Pre-Submission Sign-Off/i)).toBeVisible();
+
+    await captureGolden(page, '06-dossier-draft');
+
+    // Verify Pre-Submission False-Accusation Safety Gate warns on Mei P. Hartson + Torwick entry
+    await page.getByPlaceholder(/Search staff by name/i).fill('Mei P. Hartson');
+    await page.getByRole('button', { name: /Mei P\. Hartson/i }).click();
+    await page.getByPlaceholder(/GJ-2025-0000884/i).fill('GJ-2025-0032522');
+    await expect(page.getByText(/High False-Accusation Risk/i)).toBeVisible();
+    await expect(page.getByText(/Keyer Only/i)).toBeVisible();
+    await captureGolden(page, '06b-draft-safety-gate');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('06 — Browser Back/Forward history navigation works cleanly across all steps', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page).toHaveURL(/\/practice\/leads$/);
+
+    // Navigate via top nav links
+    await page.getByRole('link', { name: /3\s*Inspect/i }).click();
+    await expect(page).toHaveURL(/\/practice\/inspect\//);
+
+    await page.getByRole('link', { name: /4\s*Dossiers/i }).click();
+    await expect(page).toHaveURL(/\/practice\/dossier$/);
+    await expect(page.getByRole('heading', { name: /Filed Dossiers/i })).toBeVisible();
+
+    // Browser Back -> Inspect
+    await page.goBack();
+    await expect(page).toHaveURL(/\/practice\/inspect\//);
+
+    // Browser Back -> Leads
+    await page.goBack();
+    await expect(page).toHaveURL(/\/practice\/leads$/);
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+
+    // Browser Forward -> Inspect
+    await page.goForward();
+    await expect(page).toHaveURL(/\/practice\/inspect\//);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('07 — 3-Dots Tools Menu & Dev Pipeline Inspector (Rows -> 20 Methods -> Leads)', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+
+    // Open the 3-dots menu
+    const menuBtn = page.getByRole('button', { name: /Tools and developer menu/i });
+    await expect(menuBtn).toBeVisible();
+    await menuBtn.click();
+
+    await expect(page.getByRole('menuitem', { name: /Ledger Explorer/i })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Company Records/i })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Pipeline Inspector/i })).toBeVisible();
+    await captureGolden(page, '07a-tools-menu');
+
+    // Open Dev Pipeline Inspector
+    await page.getByRole('menuitem', { name: /Pipeline Inspector/i }).click();
+    await expect(page).toHaveURL(/drawer=dev/);
+    await expect(page.getByRole('heading', { name: /Dev Pipeline Inspector/i })).toBeVisible();
+    await expect(page.getByText(/All Methods \(20\)/i)).toBeVisible();
+
+    // Expand method #01 to inspect its sample outputs (and assert zero detector errors!)
+    await page.getByRole('button', { name: /3-Way Match Bypass/i }).click();
+    await expect(page.getByText(/_detect_goods_three_way_match_failures\(\)/i)).toBeVisible();
+    await expect(page.getByText(/Error:/i)).toHaveCount(0);
+    await captureGolden(page, '07b-dev-pipeline-inspector');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('08 — Autonomy Settings (Manual Co-Pilot, Assisted Investigation, Full Autopilot)', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+    // Default Manual Co-Pilot shows proposed next document & evidence chain
+    await expect(page.getByText(/Manual Co-Pilot/i)).toBeVisible();
+    const proposedTrigger = page.getByText(/Proposed Next Document/i);
+    await expect(proposedTrigger).toBeVisible();
+    await expect(page.getByRole('button', { name: /Load Next Document/i })).toBeVisible();
+
+    // Hovering Proposed Next Document reveals the ledger line preview (Memo, Preparer, Journal Lines)
+    await proposedTrigger.hover();
+    const entryTooltip = page.getByRole('tooltip').filter({ hasText: /Journal Lines/i });
+    await expect(entryTooltip).toBeVisible();
+    await captureGolden(page, '08c-proposed-doc-hover');
+
+    // Open Autonomy Settings via the "Change mode" button
+    await page.getByRole('button', { name: /Change mode/i }).click();
+    await expect(page.getByRole('dialog', { name: /Autonomy Settings/i })).toBeVisible();
+
+    // Select Assisted Investigation (middle mode: auto-docs, human approves accusations)
+    await page.getByRole('radio', { name: /Assisted Investigation/i }).click();
+    await expect(page.getByText('Safety Guardrails', { exact: true })).toBeVisible();
+    await captureGolden(page, '08a-autonomy-settings');
+
+    // Close modal -> Leads page reflects Assisted mode cleanly
+    await page.getByRole('button', { name: /^Done$/i }).click();
+    await expect(page.getByRole('button', { name: /^Run Assisted$/i })).toBeVisible();
+    await captureGolden(page, '08b-assisted-mode');
+
+    // Switch to Full Autopilot and verify strict multi-doc guardrail option appears
+    await page.getByRole('button', { name: /Change mode/i }).click();
+    await page.getByRole('radio', { name: /Full Autopilot/i }).click();
+    await expect(page.getByText(/Require ≥2 independent document types/i)).toBeVisible();
+    await page.getByRole('button', { name: /^Done$/i }).click();
+    await expect(page.getByRole('button', { name: /^Start Autopilot$/i })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+});

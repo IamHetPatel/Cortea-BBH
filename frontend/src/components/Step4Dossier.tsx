@@ -1,0 +1,947 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { api } from '../api';
+import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
+import { InfoTooltip } from './InfoTooltip';
+import type { PersonAssessment } from './Step3InspectEvidence';
+
+interface Props {
+  dataset: DatasetName;
+  staffList: StaffMember[];
+  initialTxIds: string[];
+  initialDocIds: string[];
+  assessments: Record<string, PersonAssessment>;
+  initialMode: 'dossier' | 'draft';
+  onModeChange?: (mode: 'dossier' | 'draft') => void;
+  onInspectEntry: (entryId: string) => void;
+  onAccusationsChanged: () => void;
+  onResetCaseDraft: () => void;
+}
+
+const fmtMoney = (n: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n || 0);
+
+export const Step4Dossier: React.FC<Props> = ({
+  dataset,
+  staffList,
+  initialTxIds,
+  initialDocIds,
+  assessments,
+  initialMode,
+  onModeChange,
+  onInspectEntry,
+  onAccusationsChanged,
+  onResetCaseDraft,
+}) => {
+  const [mode, setMode] = useState<'dossier' | 'draft'>(initialMode);
+  const [accusations, setAccusations] = useState<Accusation[]>([]);
+  const [loadingAcc, setLoadingAcc] = useState(true);
+
+  const [staffQuery, setStaffQuery] = useState('');
+  const [selectedPerson, setSelectedPerson] = useState<StaffMember | null>(null);
+  const [txInput, setTxInput] = useState('');
+  const [docInput, setDocInput] = useState('');
+  const [reasoning, setReasoning] = useState('');
+  const [drafting, setDrafting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ document_id: string; filename: string; content_type?: string } | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
+  const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
+  const [safetyCheck, setSafetyCheck] = useState<AccusationSafetyCheck | null>(null);
+  const [checkingSafety, setCheckingSafety] = useState(false);
+  const [overrideRisk, setOverrideRisk] = useState(false);
+
+  useEffect(() => {
+    setPreviewHtml(null);
+    if (!previewDoc) return;
+    const isHtml =
+      (previewDoc.content_type || '').toLowerCase().includes('html') || /\.html?$/i.test(previewDoc.filename);
+    if (!isHtml) return;
+    let active = true;
+    fetch(api.documentRawUrl(dataset, previewDoc.document_id))
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((raw) => {
+        if (!active) return;
+        const sanitized = raw.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
+        const boostStyle =
+          '<style>html{font-size:11.5pt !important;}body{padding:24px 28px !important;background:#ffffff !important;}</style>';
+        setPreviewHtml(
+          sanitized.includes('</head>')
+            ? sanitized.replace('</head>', `${boostStyle}</head>`)
+            : `${boostStyle}${sanitized}`,
+        );
+      })
+      .catch(() => {
+        if (active) setPreviewHtml(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dataset, previewDoc?.document_id]);
+
+  const loadAccusations = () => {
+    setLoadingAcc(true);
+    api
+      .getAccusations(dataset)
+      .then((res) => setAccusations(res.accusations || []))
+      .catch(() => setAccusations([]))
+      .finally(() => setLoadingAcc(false));
+  };
+
+  useEffect(() => {
+    loadAccusations();
+  }, [dataset]);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialTxIds.length > 0) setTxInput(Array.from(new Set(initialTxIds)).join(', '));
+    if (initialDocIds.length > 0) setDocInput(Array.from(new Set(initialDocIds)).join(', '));
+    const markedSuspect = Object.values(assessments).find((a) => a.status === 'suspect');
+    if (markedSuspect && staffList.length) {
+      const found = staffList.find((s) => s.person_id === markedSuspect.person_id);
+      if (found) setSelectedPerson(found);
+    }
+  }, [initialTxIds, initialDocIds, assessments, staffList]);
+
+  const txList = txInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  const docList = docInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  const innocentNotes = Object.values(assessments).filter((a) => a.status === 'innocent');
+
+  // Automatic zero-cost Pre-Submission False-Accusation Safety Check
+  useEffect(() => {
+    setOverrideRisk(false);
+    if (mode !== 'draft' || !selectedPerson || txList.length === 0) {
+      setSafetyCheck(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setCheckingSafety(true);
+      api
+        .preflightAccusation(dataset, {
+          person_id: selectedPerson.person_id,
+          transaction_ids: txList,
+          document_ids: docList,
+        })
+        .then((res) => {
+          if (active) setSafetyCheck(res);
+        })
+        .catch(() => {
+          if (active) setSafetyCheck(null);
+        })
+        .finally(() => {
+          if (active) setCheckingSafety(false);
+        });
+    }, 220);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dataset, mode, selectedPerson?.person_id, txInput, docInput]);
+
+  const filteredStaff = useMemo(() => {
+    const q = staffQuery.trim().toLowerCase();
+    if (!q) return [];
+    return staffList
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.person_id.toLowerCase().includes(q) ||
+          s.employee_no.toLowerCase().includes(q) ||
+          s.title.toLowerCase().includes(q),
+      )
+      .slice(0, 10);
+  }, [staffList, staffQuery]);
+
+  const handleSuggestDraft = async () => {
+    if (!selectedPerson) return;
+    setDrafting(true);
+    setFeedback(null);
+    try {
+      const res = await api.draftReasoning(dataset, {
+        person_id: selectedPerson.person_id,
+        transaction_ids: txList,
+        document_ids: docList,
+      });
+      let text = res.reasoning;
+      if (innocentNotes.length > 0) {
+        text +=
+          '\n\nOthers reviewed and ruled out as innocent:\n' +
+          innocentNotes
+            .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Normal job duties, no personal gain.'}`)
+            .join('\n');
+      }
+      setReasoning(text);
+    } catch (e: any) {
+      setFeedback({ ok: false, msg: e.message });
+    } finally {
+      setDrafting(false);
+    }
+  };
+
+  const validChecklist = {
+    person: Boolean(selectedPerson),
+    txs: txList.length >= 1 && txList.length <= 100,
+    docs: docList.length >= 1 && docList.length <= 20,
+    reason: reasoning.trim().length >= 50 && reasoning.trim().length <= 4000,
+  };
+  const highRiskBlocked = safetyCheck?.verdict === 'high_false_accusation_risk' && !overrideRisk;
+  const allValid =
+    validChecklist.person &&
+    validChecklist.txs &&
+    validChecklist.docs &&
+    validChecklist.reason &&
+    !highRiskBlocked;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPerson || !allValid) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const res = await api.submitAccusation(dataset, {
+        name: selectedPerson.name,
+        employee_id: selectedPerson.employee_no || selectedPerson.person_id,
+        transaction_ids: txList,
+        document_ids: docList,
+        reasoning: reasoning.trim(),
+      });
+      setFeedback({
+        ok: res.correct !== false,
+        msg: res.message || `Accusation submitted (${res.accusation_id}).`,
+      });
+      loadAccusations();
+      onAccusationsChanged();
+      if (res.correct !== false) {
+        onResetCaseDraft();
+      }
+    } catch (e: any) {
+      setFeedback({ ok: false, msg: e.message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleWithdraw = async (id: string) => {
+    try {
+      await api.withdrawAccusation(dataset, id);
+      loadAccusations();
+      onAccusationsChanged();
+    } catch (e: any) {
+      setFeedback({ ok: false, msg: e.message });
+    }
+  };
+
+  const standingCases = accusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
+  const wrongCases = accusations.filter((a) => a.correct === false);
+  const withdrawnCases = accusations.filter((a) => Boolean(a.withdrawn));
+  const totalFraudAmount = standingCases.reduce((sum, c) => sum + (c.total_amount || 0), 0);
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      {/* Clean Header + Mode Switcher */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
+            {mode === 'dossier' ? 'Filed Dossiers' : 'Draft Verdict'}
+          </h1>
+          <p className="mt-1 text-sm text-stone-500">
+            {mode === 'dossier' ? (
+              <>
+                <span className="font-medium text-emerald-800">
+                  {standingCases.length} {dataset === 'practice' ? 'API-confirmed' : 'standing'}
+                </span>
+                {wrongCases.length > 0 && (
+                  <>
+                    {' · '}
+                    <a
+                      href="#false-accusations"
+                      className="font-medium text-rose-700 underline decoration-rose-300 underline-offset-2 hover:text-rose-900"
+                    >
+                      {wrongCases.length} false {wrongCases.length === 1 ? 'accusation' : 'accusations'}
+                    </a>
+                  </>
+                )}
+                {withdrawnCases.length > 0 && (
+                  <>
+                    {' · '}
+                    <a
+                      href="#withdrawn-accusations"
+                      className="font-medium text-stone-600 underline decoration-stone-300 underline-offset-2 hover:text-stone-900"
+                    >
+                      {withdrawnCases.length} withdrawn
+                    </a>
+                  </>
+                )}
+                {' · '}
+                {fmtMoney(totalFraudAmount)} total — click any entry or document to verify the source.
+              </>
+            ) : (
+              'Cite the responsible person, ledger entries, and proving documents.'
+            )}
+          </p>
+        </div>
+
+        <div className="flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('dossier');
+              onModeChange?.('dossier');
+            }}
+            className={`rounded-md px-3 py-1.5 font-medium transition ${
+              mode === 'dossier' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            Filed Dossiers ({standingCases.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('draft');
+              onModeChange?.('draft');
+            }}
+            className={`rounded-md px-3 py-1.5 font-medium transition ${
+              mode === 'draft' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+            }`}
+          >
+            Draft Verdict
+          </button>
+        </div>
+      </div>
+
+      {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
+      {mode === 'dossier' ? (
+        <div className="space-y-4">
+          {loadingAcc ? (
+            <div className="py-12 text-center text-sm text-stone-500">Loading dossiers...</div>
+          ) : standingCases.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-stone-300 bg-white p-12 text-center">
+              <p className="text-sm font-medium text-stone-700">No filed dossiers on {dataset} yet.</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('draft');
+                  onModeChange?.('draft');
+                }}
+                className="mt-4 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white"
+              >
+                Draft First Verdict
+              </button>
+            </div>
+          ) : (
+            standingCases.map((acc, idx) => (
+              <article
+                key={acc.accusation_id}
+                className="rounded-xl border border-stone-200 bg-white p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3.5">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-stone-400">
+                        CASE {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <InfoTooltip
+                        align="left"
+                        content={
+                          acc.correct === true
+                            ? 'Confirmed by the Audit Clue API (correct: true). This accusation has been verified as a real culprit.'
+                            : 'Submitted to the Audit Clue API and currently standing (not yet graded). Only API-verified cases with correct: true are marked Confirmed.'
+                        }
+                      >
+                        <span
+                          tabIndex={0}
+                          className={`inline-flex cursor-help items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+                            acc.correct === true
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-stone-100 text-stone-700'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span className="underline decoration-dotted underline-offset-2">
+                            {acc.correct === true ? 'Confirmed' : 'Standing'}
+                          </span>
+                        </span>
+                      </InfoTooltip>
+                      <span className="font-mono text-xs text-stone-500">#{acc.employee_id}</span>
+                    </div>
+                    <h2 className="mt-1 text-lg font-semibold text-stone-900">{acc.name}</h2>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <div className="text-right">
+                      <div className="font-mono text-base font-semibold text-stone-900 tabular-nums">
+                        {fmtMoney(acc.total_amount || 0)}
+                      </div>
+                      <div className="text-xs text-stone-500">
+                        {acc.transaction_ids?.length || 0} entries · {acc.cited_documents?.length || 0} docs
+                      </div>
+                    </div>
+                    {dataset === 'final' && !acc.withdrawn && (
+                      <button
+                        type="button"
+                        onClick={() => handleWithdraw(acc.accusation_id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-600 hover:border-rose-300 hover:text-rose-700"
+                      >
+                        <Trash2 className="h-3 w-3" /> Withdraw
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <p className="text-sm leading-relaxed whitespace-pre-wrap text-stone-700">
+                  {acc.reasoning || acc.message || 'Accusation filed.'}
+                </p>
+
+                <div className="grid grid-cols-1 gap-4 border-t border-stone-100 pt-3.5 md:grid-cols-2">
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-stone-500">
+                      Cited Ledger Entries
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(expandedEntries[acc.accusation_id]
+                        ? acc.entry_summaries || []
+                        : (acc.entry_summaries || []).slice(0, 8)
+                      ).map((e) => (
+                        <button
+                          key={e.entry_id}
+                          type="button"
+                          onClick={() => onInspectEntry(e.entry_id)}
+                          className="rounded-md border border-stone-200 bg-stone-50 px-2 py-1 font-mono text-xs text-stone-800 transition hover:border-stone-900 hover:bg-white"
+                        >
+                          {e.entry_id} <span className="text-stone-400">· {fmtMoney(e.total_debit)}</span>
+                        </button>
+                      ))}
+                      {(acc.entry_summaries?.length || 0) > 8 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedEntries((prev) => ({
+                              ...prev,
+                              [acc.accusation_id]: !prev[acc.accusation_id],
+                            }))
+                          }
+                          className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                        >
+                          {expandedEntries[acc.accusation_id]
+                            ? 'Show less'
+                            : `+${(acc.entry_summaries?.length || 0) - 8} more`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-stone-500">
+                      Proving Source Documents
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(acc.cited_documents || []).map((d) => (
+                        <button
+                          key={d.document_id}
+                          type="button"
+                          onClick={() => setPreviewDoc(d)}
+                          className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 font-mono text-xs text-stone-800 transition hover:border-stone-900 hover:bg-white"
+                        >
+                          <FileText className="h-3 w-3 text-stone-400" />
+                          {d.filename}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </article>
+            ))
+          )}
+
+          {wrongCases.length > 0 && (
+            <section id="false-accusations" className="space-y-3 pt-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-stone-200 pt-5">
+                <div>
+                  <h2 className="text-base font-semibold text-stone-900">
+                    False Accusations ({wrongCases.length})
+                  </h2>
+                  <p className="text-xs text-stone-500">
+                    Accusations graded <code className="font-mono">correct: false</code> by the Audit Clue API — shown with who was accused and the submitted reasoning.
+                  </p>
+                </div>
+              </div>
+
+              {wrongCases.map((w, idx) => (
+                <article
+                  key={w.accusation_id}
+                  className="rounded-xl border border-rose-200/80 bg-rose-50/30 p-5 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-rose-200/60 pb-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-stone-400">
+                          FALSE {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <InfoTooltip
+                          align="left"
+                          content="The Audit Clue API returned correct: false for this accusation. Accusing an innocent employee costs points."
+                        >
+                          <span
+                            tabIndex={0}
+                            className="inline-flex cursor-help items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800"
+                          >
+                            <XCircle className="h-3 w-3" />
+                            <span className="underline decoration-dotted underline-offset-2">
+                              False (API: correct: false)
+                            </span>
+                          </span>
+                        </InfoTooltip>
+                        {w.employee_id && (
+                          <span className="font-mono text-xs text-stone-500">#{w.employee_id}</span>
+                        )}
+                      </div>
+                      <h3 className="mt-1 text-lg font-semibold text-stone-900">{w.name}</h3>
+                    </div>
+
+                    <div className="text-right">
+                      <div className="font-mono text-base font-semibold text-stone-800 tabular-nums">
+                        {fmtMoney(w.total_amount || 0)}
+                      </div>
+                      <div className="text-xs text-stone-500">
+                        {w.transaction_ids?.length || 0} entries · {w.cited_documents?.length || 0} docs
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-stone-500">Submitted Reasoning (Why Accused)</div>
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap text-stone-700">
+                      {w.reasoning || w.message || 'No reasoning recorded.'}
+                    </p>
+                  </div>
+
+                  {((w.entry_summaries?.length || 0) > 0 || (w.cited_documents?.length || 0) > 0) && (
+                    <div className="grid grid-cols-1 gap-4 border-t border-rose-200/60 pt-3 md:grid-cols-2">
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Ledger Entries</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(expandedEntries[w.accusation_id]
+                            ? w.entry_summaries || []
+                            : (w.entry_summaries || []).slice(0, 6)
+                          ).map((e) => (
+                            <button
+                              key={e.entry_id}
+                              type="button"
+                              onClick={() => onInspectEntry(e.entry_id)}
+                              className="rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs text-stone-700 transition hover:border-stone-900"
+                            >
+                              {e.entry_id} <span className="text-stone-400">· {fmtMoney(e.total_debit)}</span>
+                            </button>
+                          ))}
+                          {(w.entry_summaries?.length || 0) > 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedEntries((prev) => ({
+                                  ...prev,
+                                  [w.accusation_id]: !prev[w.accusation_id],
+                                }))
+                              }
+                              className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                            >
+                              {expandedEntries[w.accusation_id]
+                                ? 'Show less'
+                                : `+${(w.entry_summaries?.length || 0) - 6} more`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Documents</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(expandedDocs[w.accusation_id]
+                            ? w.cited_documents || []
+                            : (w.cited_documents || []).slice(0, 6)
+                          ).map((d) => (
+                            <button
+                              key={d.document_id}
+                              type="button"
+                              onClick={() => setPreviewDoc(d)}
+                              className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs text-stone-700 transition hover:border-stone-900"
+                            >
+                              <FileText className="h-3 w-3 text-stone-400" />
+                              {d.filename}
+                            </button>
+                          ))}
+                          {(w.cited_documents?.length || 0) > 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDocs((prev) => ({
+                                  ...prev,
+                                  [w.accusation_id]: !prev[w.accusation_id],
+                                }))
+                              }
+                              className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                            >
+                              {expandedDocs[w.accusation_id]
+                                ? 'Show less'
+                                : `+${(w.cited_documents?.length || 0) - 6} more`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </section>
+          )}
+
+          {withdrawnCases.length > 0 && (
+            <section id="withdrawn-accusations" className="space-y-3 pt-4">
+              <div className="border-t border-stone-200 pt-5">
+                <h2 className="text-base font-semibold text-stone-900">
+                  Withdrawn Accusations ({withdrawnCases.length})
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Accusations previously submitted on {dataset} and later withdrawn.
+                </p>
+              </div>
+              {withdrawnCases.map((w) => (
+                <article
+                  key={w.accusation_id}
+                  className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-stone-900">{w.name}</span>
+                      {w.employee_id && <span className="font-mono text-xs text-stone-500">#{w.employee_id}</span>}
+                      <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-medium text-stone-700">
+                        Withdrawn
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs text-stone-500">
+                      {w.transaction_ids?.length || 0} entries
+                    </span>
+                  </div>
+                  {w.reasoning && (
+                    <p className="text-xs leading-relaxed text-stone-600">{w.reasoning}</p>
+                  )}
+                </article>
+              ))}
+            </section>
+          )}
+        </div>
+      ) : (
+        /* MODE 2: CLEAN DRAFT VERDICT BUILDER */
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 lg:col-span-8">
+            {feedback && (
+              <div
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                  feedback.ok
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                }`}
+              >
+                {feedback.msg}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-stone-800">Responsible Person</label>
+              {selectedPerson ? (
+                <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs">
+                  <div>
+                    <span className="font-semibold text-stone-900">{selectedPerson.name}</span>
+                    <span className="ml-2 font-mono text-stone-500">
+                      {selectedPerson.person_id} · #{selectedPerson.employee_no}
+                    </span>
+                    <span className="ml-2 text-stone-500">{selectedPerson.title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPerson(null)}
+                    className="text-stone-500 hover:text-stone-900"
+                  >
+                    Change
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <input
+                    value={staffQuery}
+                    onChange={(e) => setStaffQuery(e.target.value)}
+                    placeholder="Search staff by name, ID, or title..."
+                    className="w-full rounded-lg border border-stone-200 px-3 py-2 text-xs focus:border-stone-900 focus:outline-none"
+                  />
+                  {filteredStaff.length > 0 && (
+                    <div className="max-h-40 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-200">
+                      {filteredStaff.map((s) => (
+                        <button
+                          key={s.person_id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPerson(s);
+                            setStaffQuery('');
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-stone-50"
+                        >
+                          <span>
+                            <strong className="text-stone-900">{s.name}</strong>{' '}
+                            <span className="font-mono text-stone-400">{s.person_id}</span>
+                          </span>
+                          <span className="text-stone-500">{s.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-stone-800">
+                  Cited Ledger Entries ({txList.length})
+                </label>
+                <textarea
+                  rows={3}
+                  value={txInput}
+                  onChange={(e) => setTxInput(e.target.value)}
+                  placeholder="GJ-2025-0000884, ..."
+                  className="w-full rounded-lg border border-stone-200 p-2.5 font-mono text-xs focus:border-stone-900 focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-stone-800">
+                  Pinned Document IDs ({docList.length})
+                </label>
+                <textarea
+                  rows={3}
+                  value={docInput}
+                  onChange={(e) => setDocInput(e.target.value)}
+                  placeholder="doc-..., ..."
+                  className="w-full rounded-lg border border-stone-200 p-2.5 font-mono text-xs focus:border-stone-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-semibold text-stone-800">
+                  Written Reasoning (50–4,000 chars)
+                </label>
+                <button
+                  type="button"
+                  disabled={!selectedPerson || drafting}
+                  onClick={handleSuggestDraft}
+                  className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-900 disabled:opacity-40"
+                >
+                  <Sparkles className="h-3 w-3" /> {drafting ? 'Drafting...' : 'Auto-Draft from Evidence'}
+                </button>
+              </div>
+              <textarea
+                rows={7}
+                value={reasoning}
+                onChange={(e) => setReasoning(e.target.value)}
+                placeholder="Explain how the cited entries and source documents prove knowing fraud..."
+                className="w-full rounded-lg border border-stone-200 p-3 text-sm leading-relaxed focus:border-stone-900 focus:outline-none"
+              />
+              <div className="text-right font-mono text-xs text-stone-400">
+                {reasoning.trim().length} / 4,000
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-4">
+            <div className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
+              <div className="text-xs font-semibold tracking-wide text-stone-500 uppercase">
+                Pre-Submission Sign-Off
+              </div>
+              <ul className="space-y-2 text-xs">
+                {[
+                  [validChecklist.person, 'Responsible person selected'],
+                  [validChecklist.txs, `1–100 ledger entries cited (${txList.length})`],
+                  [validChecklist.docs, `1–20 source documents pinned (${docList.length})`],
+                  [validChecklist.reason, 'Reasoning 50–4,000 characters'],
+                ].map(([ok, label], i) => (
+                  <li key={i} className="flex items-center gap-2">
+                    <CheckCircle2
+                      className={`h-3.5 w-3.5 shrink-0 ${ok ? 'text-emerald-700' : 'text-stone-300'}`}
+                    />
+                    <span className={ok ? 'text-stone-800' : 'text-stone-400'}>{label as string}</span>
+                  </li>
+                ))}
+              </ul>
+
+              {innocentNotes.length > 0 && (
+                <div className="rounded-lg bg-stone-50 p-3 text-xs text-stone-600 space-y-1">
+                  <div className="font-semibold text-stone-700">Ruled Out as Innocent</div>
+                  {innocentNotes.map((a) => (
+                    <div key={a.person_id}>
+                      • <strong>{a.name}</strong>: {a.note || 'Routine duties'}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Hard Pre-Submission False-Accusation Safety Gate */}
+              {checkingSafety && (
+                <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-500">
+                  Verifying factual contradictions &amp; person attribution...
+                </div>
+              )}
+              {!checkingSafety && safetyCheck && (
+                <div
+                  className={`rounded-lg border p-3 text-xs space-y-2 ${
+                    safetyCheck.verdict === 'safe_to_submit'
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                      : safetyCheck.verdict === 'high_false_accusation_risk'
+                        ? 'border-rose-200 bg-rose-50/80 text-rose-950'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-950'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {safetyCheck.verdict === 'safe_to_submit' ? (
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : safetyCheck.verdict === 'high_false_accusation_risk' ? (
+                      <AlertCircle className="h-3.5 w-3.5 text-rose-700" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                    )}
+                    <span>
+                      {safetyCheck.verdict === 'safe_to_submit'
+                        ? 'Factual Contradiction & Attribution Verified'
+                        : safetyCheck.verdict === 'high_false_accusation_risk'
+                          ? 'High False-Accusation Risk'
+                          : 'Additional Verification Recommended'}
+                    </span>
+                  </div>
+
+                  {safetyCheck.blockers.length > 0 && (
+                    <ul className="space-y-1 text-[11px] leading-relaxed text-rose-900">
+                      {safetyCheck.blockers.map((b, i) => (
+                        <li key={i}>• {b}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {safetyCheck.warnings.length > 0 && (
+                    <ul className="space-y-1 text-[11px] leading-relaxed text-amber-900">
+                      {safetyCheck.warnings.map((w, i) => (
+                        <li key={i}>• {w}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {safetyCheck.contradictions.length > 0 && (
+                    <div className="text-[11px] text-emerald-900">
+                      <strong>Proof:</strong> {safetyCheck.contradictions.map((c) => c.label).slice(0, 2).join('; ')}
+                    </div>
+                  )}
+
+                  {safetyCheck.collusion_signals.length > 0 && (
+                    <div className="rounded bg-white/80 px-2 py-1 text-[11px] text-rose-800">
+                      <strong>Convergence alert:</strong> {safetyCheck.collusion_signals[0].label}
+                    </div>
+                  )}
+
+                  {safetyCheck.verdict === 'high_false_accusation_risk' && (
+                    <label className="flex cursor-pointer items-start gap-2 border-t border-rose-200/70 pt-2 text-[11px] text-rose-900">
+                      <input
+                        type="checkbox"
+                        checked={overrideRisk}
+                        onChange={(e) => setOverrideRisk(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-rose-700"
+                      />
+                      <span>I have manually verified contradicting evidence outside this check</span>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={!allValid || submitting}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {submitting ? 'Submitting...' : `Submit Accusation (${dataset.toUpperCase()})`}
+              </button>
+              <p className="text-xs leading-relaxed text-stone-500">
+                Accusing an innocent employee costs points. Verify every source document before filing.
+              </p>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Clean Source Document Preview Modal */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-6 backdrop-blur-[1px]"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            className="flex h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
+              <div>
+                <div className="font-mono text-sm font-semibold text-stone-900">{previewDoc.filename}</div>
+                <div className="font-mono text-xs text-stone-500">{previewDoc.document_id}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={api.documentRawUrl(dataset, previewDoc.document_id)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                >
+                  Open Raw <ExternalLink className="h-3 w-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            {previewHtml ? (
+              <iframe
+                title={previewDoc.filename}
+                srcDoc={previewHtml}
+                sandbox="allow-same-origin"
+                className="flex-1 bg-white"
+              />
+            ) : (
+              <iframe
+                title={previewDoc.filename}
+                src={api.documentRawUrl(dataset, previewDoc.document_id)}
+                className="flex-1 bg-white"
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

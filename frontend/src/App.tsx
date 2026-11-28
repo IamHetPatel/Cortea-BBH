@@ -1,0 +1,826 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, BookOpen, CloudDownload, Cpu, Database, MoreVertical, SlidersHorizontal } from 'lucide-react';
+import { api } from './api';
+import { AutonomySettingsModal } from './components/AutonomySettingsModal';
+import { DevPipelineDrawer } from './components/DevPipelineDrawer';
+import { InfoTooltip } from './components/InfoTooltip';
+import { LedgerStatsModal } from './components/LedgerStatsModal';
+import { Step1Leads } from './components/Step1Leads';
+import { Step2RequestPBC } from './components/Step2RequestPBC';
+import { Step3InspectEvidence, type PersonAssessment } from './components/Step3InspectEvidence';
+import { Step4Dossier } from './components/Step4Dossier';
+import { UtilityDrawers } from './components/UtilityDrawers';
+import {
+  DEFAULT_INSPECT_ENTRY,
+  buildUrl,
+  getDocumentTitle,
+  isPlainLeftClick,
+  parseRoute,
+  type DossierMode,
+  type DrawerMode,
+  type RouteState,
+  type StepNum,
+} from './router';
+import type {
+  AccusationProposal,
+  AutonomySettings,
+  DatasetName,
+  Lead,
+  NextRecommendedPull,
+  OverviewData,
+  StaffMember,
+  SystemStatus,
+} from './types';
+
+const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
+  mode: 'manual',
+  autoClearLookalikes: true,
+  requireMultiDocForAutoAccuse: true,
+};
+
+const AUTONOMY_STORAGE_KEY = 'forensicpulse_autonomy_settings';
+
+const STEPS: { num: StepNum; label: string }[] = [
+  { num: 1, label: 'Leads' },
+  { num: 2, label: 'Request' },
+  { num: 3, label: 'Inspect' },
+  { num: 4, label: 'Dossiers' },
+];
+
+export const App: React.FC = () => {
+  const [route, setRoute] = useState<RouteState>(() =>
+    parseRoute(window.location.pathname, window.location.search),
+  );
+  const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
+    () => parseRoute(window.location.pathname, window.location.search).inspectEntryId || DEFAULT_INSPECT_ENTRY,
+  );
+
+  const navigate = useCallback(
+    (nextOrUpdater: RouteState | ((prev: RouteState) => RouteState), opts?: { replace?: boolean }) => {
+      setRoute((prev) => {
+        const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+        if (next.inspectEntryId) {
+          setLastInspectEntryId(next.inspectEntryId);
+        }
+        const targetUrl = buildUrl(next);
+        const currentUrl = window.location.pathname + window.location.search;
+        if (targetUrl !== currentUrl) {
+          if (opts?.replace) {
+            window.history.replaceState(null, '', targetUrl);
+          } else {
+            window.history.pushState(null, '', targetUrl);
+          }
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const initial = parseRoute(window.location.pathname, window.location.search);
+    const canonical = buildUrl(initial);
+    if (window.location.pathname + window.location.search !== canonical) {
+      window.history.replaceState(null, '', canonical);
+    }
+
+    const onPopState = () => {
+      const parsed = parseRoute(window.location.pathname, window.location.search);
+      if (parsed.inspectEntryId) {
+        setLastInspectEntryId(parsed.inspectEntryId);
+      }
+      setRoute(parsed);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    document.title = getDocumentTitle(route);
+  }, [route]);
+
+  const dataset = route.dataset;
+  const step = route.step;
+  const drawer = route.drawer;
+  const statsOpen = route.statsOpen;
+  const directEntryId = route.directEntryId;
+  const inspectEntryId = route.inspectEntryId || lastInspectEntryId || DEFAULT_INSPECT_ENTRY;
+  const dossierMode = route.dossierMode;
+
+  const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [categories, setCategories] = useState<Record<string, number>>({});
+  const [nextPull, setNextPull] = useState<NextRecommendedPull | null>(null);
+  const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autonomySettings, setAutonomySettings] = useState<AutonomySettings>(() => {
+    try {
+      const raw = localStorage.getItem(AUTONOMY_STORAGE_KEY);
+      if (raw) return { ...DEFAULT_AUTONOMY_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_AUTONOMY_SETTINGS;
+  });
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateAutonomySettings = (next: AutonomySettings) => {
+    setAutonomySettings(next);
+    try {
+      localStorage.setItem(AUTONOMY_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
+  const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
+  const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
+
+  const activeLead = useMemo<Lead | null>(() => {
+    if (!route.leadId) return null;
+    return leads.find((l) => l.lead_id === route.leadId) ?? null;
+  }, [leads, route.leadId]);
+
+  const storageKey = `forensicpulse_cleared_${dataset}`;
+  const [clearedLeads, setClearedLeads] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      setClearedLeads(saved ? JSON.parse(saved) : {});
+    } catch {
+      setClearedLeads({});
+    }
+  }, [storageKey]);
+
+  const persistCleared = (next: Record<string, string>) => {
+    setClearedLeads(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const loadDataset = useCallback(async (ds: DatasetName, refreshLeads = false) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const st = await api.getStatus();
+      setStatus(st);
+      if (!st.datasets[ds]?.ready) {
+        setOverview(null);
+        setLeads([]);
+        setCategories({});
+        setNextPull(null);
+        setStaffList([]);
+        return;
+      }
+      const [ov, ld, stf] = await Promise.all([
+        api.getOverview(ds),
+        api.getLeads(ds, { refresh: refreshLeads }),
+        api.getStaff(ds),
+      ]);
+      setOverview(ov);
+      setLeads(ld.leads);
+      setCategories(ld.categories);
+      setNextPull(ld.next_recommended_pull ?? null);
+      setStaffList(stf.staff);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDataset(dataset);
+  }, [dataset, loadDataset]);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      await api.syncDataset(dataset, false);
+      await loadDataset(dataset, true);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const resetCaseDraft = () => {
+    setCitedTxIds([]);
+    setPinnedDocIds([]);
+    setAssessments({});
+  };
+
+  const makeStepRoute = (targetStep: StepNum, extra?: Partial<RouteState>): RouteState => ({
+    dataset,
+    step: targetStep,
+    leadId: targetStep === 2 || targetStep === 3 ? route.leadId : null,
+    directEntryId: targetStep === 2 ? route.directEntryId : null,
+    inspectEntryId: targetStep === 3 ? inspectEntryId : null,
+    docId: targetStep === 3 ? route.docId : null,
+    dossierMode: targetStep === 4 ? (extra?.dossierMode ?? 'dossier') : 'dossier',
+    drawer: null,
+    statsOpen: false,
+    ...extra,
+  });
+
+  const makeDatasetRoute = (ds: DatasetName): RouteState => ({
+    dataset: ds,
+    step: 1,
+    leadId: null,
+    directEntryId: null,
+    inspectEntryId: null,
+    docId: null,
+    dossierMode: 'dossier',
+    drawer: null,
+    statsOpen: false,
+  });
+
+  const handleSpaLink = (next: RouteState) => (e: React.MouseEvent) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    navigate(next);
+  };
+
+  const handleSelectLead = (lead: Lead) => {
+    resetCaseDraft();
+    navigate(
+      makeStepRoute(2, {
+        leadId: lead.lead_id,
+        directEntryId: null,
+      }),
+    );
+  };
+
+  const handleInspectCachedLead = (lead: Lead) => {
+    const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+    resetCaseDraft();
+    if (primary) {
+      setCitedTxIds([primary]);
+      navigate(
+        makeStepRoute(3, {
+          leadId: lead.lead_id,
+          directEntryId: null,
+          inspectEntryId: primary,
+          docId: null,
+        }),
+      );
+    } else {
+      navigate(
+        makeStepRoute(2, {
+          leadId: lead.lead_id,
+          directEntryId: null,
+        }),
+      );
+    }
+  };
+
+  const handleInvestigateDirectEntry = (entryId: string) => {
+    resetCaseDraft();
+    navigate(
+      makeStepRoute(2, {
+        leadId: null,
+        directEntryId: entryId,
+        inspectEntryId: entryId,
+        drawer: null,
+      }),
+    );
+  };
+
+  const handleClearLead = (leadId: string, note: string) => {
+    persistCleared({ ...clearedLeads, [leadId]: note });
+    navigate(makeStepRoute(1, { leadId: null, directEntryId: null }));
+  };
+
+  const handleClearLeadSilent = (leadId: string, note: string) => {
+    setClearedLeads((prev) => {
+      const next = { ...prev, [leadId]: note };
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleEditProposalInDraft = (prop: AccusationProposal) => {
+    setCitedTxIds(prop.transaction_ids);
+    setPinnedDocIds(prop.document_ids);
+    const nextAssess: Record<string, PersonAssessment> = {
+      [prop.suspect.person_id]: {
+        person_id: prop.suspect.person_id,
+        name: prop.suspect.name,
+        roleHint: prop.suspect.title,
+        status: 'suspect',
+        note: prop.suspect.benefit[0] || prop.suspect.knowledge[0] || '',
+      },
+    };
+    prop.innocent_staff.forEach((p) => {
+      nextAssess[p.person_id] = {
+        person_id: p.person_id,
+        name: p.name,
+        roleHint: p.title,
+        status: 'innocent',
+        note: 'Routine execution duties with no personal benefit.',
+      };
+    });
+    setAssessments(nextAssess);
+    navigate(makeStepRoute(4, { dossierMode: 'draft' }));
+  };
+
+  const handleRestoreCleared = (leadId: string) => {
+    const next = { ...clearedLeads };
+    delete next[leadId];
+    persistCleared(next);
+  };
+
+  const setDrawer = (nextDrawer: DrawerMode) => {
+    navigate((prev) => ({ ...prev, drawer: nextDrawer, statsOpen: false }));
+  };
+
+  const setStatsOpen = (open: boolean) => {
+    navigate((prev) => ({ ...prev, statsOpen: open, drawer: open ? null : prev.drawer }));
+  };
+
+  const handleDossierModeChange = (nextMode: DossierMode) => {
+    navigate((prev) => ({ ...prev, step: 4, dossierMode: nextMode }));
+  };
+
+  const dsStatus = status?.datasets[dataset];
+  const meteredUnits = dsStatus?.usage?.metered_units ?? overview?.usage?.metered_units ?? 0;
+  // Strictly count accusations graded correct: true by the Audit Clue API
+  const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
+  const standingCount = dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0;
+  const targetCulprits = dataset === 'practice' ? 6 : 20;
+
+  const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
+  const dossiersRoute = makeStepRoute(4, { dossierMode: 'dossier', leadId: null, directEntryId: null });
+
+  return (
+    <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
+      {/* Calm, Minimal Header */}
+      <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-4 px-5">
+          {/* Left: Brand + Dataset Toggle */}
+          <div className="flex items-center gap-3">
+            <a
+              href={buildUrl(homeRoute)}
+              onClick={handleSpaLink(homeRoute)}
+              className="text-sm font-semibold tracking-tight text-stone-900"
+            >
+              ForensicPulse
+            </a>
+            <div className="flex rounded-md border border-stone-200 bg-stone-50 p-0.5 text-xs">
+              {(['practice', 'final'] as DatasetName[]).map((ds) => {
+                const dsRoute = makeDatasetRoute(ds);
+                return (
+                  <a
+                    key={ds}
+                    href={buildUrl(dsRoute)}
+                    onClick={handleSpaLink(dsRoute)}
+                    className={`rounded px-2 py-0.5 font-medium capitalize transition ${
+                      dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
+                    }`}
+                  >
+                    {ds}
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Center: Clean Step Navigation */}
+          <nav className="hidden items-center gap-1 md:flex" aria-label="Investigation steps">
+            {STEPS.map((s) => {
+              const active = step === s.num;
+              const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
+              return (
+                <a
+                  key={s.num}
+                  href={buildUrl(target)}
+                  onClick={handleSpaLink(target)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition ${
+                    active
+                      ? 'bg-stone-900 font-medium text-white'
+                      : 'text-stone-500 hover:bg-stone-100 hover:text-stone-900'
+                  }`}
+                >
+                  <span className={`font-mono text-xs ${active ? 'text-stone-300' : 'text-stone-400'}`}>
+                    {s.num}
+                  </span>
+                  <span>{s.label}</span>
+                </a>
+              );
+            })}
+          </nav>
+
+          {/* Right: Goal Counter + Quiet Utility Drawers */}
+          <div className="flex items-center gap-2">
+            {(dsStatus?.usage || overview?.usage) && (
+              <InfoTooltip
+                align="right"
+                position="bottom"
+                content={
+                  dataset === 'practice'
+                    ? `Confirmed means the Audit Clue API graded the accusation correct: true (${confirmedCount} of ${targetCulprits} practice culprits).`
+                    : `${standingCount} of ${targetCulprits} standing accusations submitted to the Final API (ungraded until final scoring).`
+                }
+              >
+                <a
+                  href={buildUrl(dossiersRoute)}
+                  onClick={handleSpaLink(dossiersRoute)}
+                  className="hidden items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-stone-700 transition hover:border-stone-300 sm:inline-flex"
+                >
+                  <span className="font-mono tabular-nums text-emerald-700">
+                    {dataset === 'practice'
+                      ? `${confirmedCount}/${targetCulprits} confirmed`
+                      : `${standingCount}/${targetCulprits} filed`}
+                  </span>
+                  <span className="text-stone-300">·</span>
+                  <span className="font-mono tabular-nums text-stone-600">
+                    {meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}
+                  </span>
+                </a>
+              </InfoTooltip>
+            )}
+
+            {/* Unified 3-Dots Tools & Dev Menu */}
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                aria-label="Tools and developer menu"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((v) => !v)}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                  menuOpen || drawer || statsOpen
+                    ? 'border-stone-900 bg-stone-900 text-white'
+                    : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
+                }`}
+              >
+                <MoreVertical className="h-4 w-4" />
+              </button>
+
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50"
+                >
+                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+                    Workspace Tools
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'ledger' ? null : 'ledger');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'ledger' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <Database className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Ledger Explorer</div>
+                      <div className="text-[11px] text-stone-400">Search all journal entries</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'records' ? null : 'records');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'records' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Company Records</div>
+                      <div className="text-[11px] text-stone-400">Policies, staff &amp; disclosures</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setStatsOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Ledger Statistics</div>
+                      <div className="text-[11px] text-stone-400">Trends &amp; distributions</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-stone-500" />
+                      <div>
+                        <div className="font-medium text-stone-900">Autonomy Settings</div>
+                        <div className="text-[11px] text-stone-400">Manual, Assisted, or Autopilot</div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-medium capitalize text-stone-600">
+                      {autonomySettings.mode}
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-stone-100" />
+
+                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+                    Developer Mode
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'dev' ? null : 'dev');
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'dev' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Cpu className="h-3.5 w-3.5 text-stone-700" />
+                      <div>
+                        <div className="font-medium text-stone-900">Pipeline Inspector</div>
+                        <div className="text-[11px] text-stone-400">
+                          {overview
+                            ? `${Math.round(overview.total_lines / 1000)}k rows → ${leads.length} leads`
+                            : 'Per-method breakdown'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white">
+                      DEV
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Mobile Stepper */}
+        <div className="flex justify-center gap-1 border-t border-stone-100 px-3 py-1.5 md:hidden">
+          {STEPS.map((s) => {
+            const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
+            return (
+              <a
+                key={s.num}
+                href={buildUrl(target)}
+                onClick={handleSpaLink(target)}
+                aria-current={step === s.num ? 'page' : undefined}
+                className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                  step === s.num ? 'bg-stone-900 text-white' : 'text-stone-500'
+                }`}
+              >
+                {s.num}. {s.label}
+              </a>
+            );
+          })}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="px-5 py-6">
+        {error && (
+          <div className="mx-auto mb-5 max-w-5xl rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+            {error}
+          </div>
+        )}
+
+        {!dsStatus?.ready && !loading ? (
+          <div className="mx-auto mt-14 max-w-md rounded-xl border border-stone-200 bg-white p-8 text-center">
+            <CloudDownload className="mx-auto h-8 w-8 text-stone-400" />
+            <h2 className="mt-3 text-lg font-semibold text-stone-900">
+              Sync <span className="uppercase">{dataset}</span> Engagement Files
+            </h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-stone-500">
+              Download the free general ledger and company records to build the local index and prioritize leads at 0 units.
+            </p>
+            <button
+              onClick={handleSync}
+              disabled={syncing}
+              className="mt-5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800 disabled:opacity-40"
+            >
+              {syncing ? 'Downloading & Indexing...' : `Download ${dataset.toUpperCase()} Files (Free)`}
+            </button>
+          </div>
+        ) : (
+          <>
+            {step === 1 && (
+              <Step1Leads
+                dataset={dataset}
+                overview={overview}
+                leads={leads}
+                categories={categories}
+                nextPull={nextPull}
+                clearedLeads={clearedLeads}
+                confirmedCount={confirmedCount}
+                targetCulprits={targetCulprits}
+                loading={loading}
+                autonomySettings={autonomySettings}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onSelectLead={handleSelectLead}
+                onInspectCachedLead={handleInspectCachedLead}
+                onInspectEntry={(id, leadId) =>
+                  navigate(
+                    makeStepRoute(3, {
+                      leadId: leadId ?? null,
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  )
+                }
+                onClearLead={handleClearLead}
+                onClearLeadSilent={handleClearLeadSilent}
+                onRestoreCleared={handleRestoreCleared}
+                onRefresh={() => loadDataset(dataset, true)}
+                onDataChanged={() => loadDataset(dataset, false)}
+                onEditProposalInDraft={handleEditProposalInDraft}
+                onOpenStats={() => setStatsOpen(true)}
+                onOpenDossiers={() => navigate(dossiersRoute)}
+              />
+            )}
+
+            {step === 2 && (
+              <Step2RequestPBC
+                dataset={dataset}
+                lead={activeLead}
+                directEntryId={directEntryId}
+                onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
+                onClearLead={handleClearLead}
+                onProceedToInspect={(primaryId, selectedIds) => {
+                  setCitedTxIds((prev) => Array.from(new Set([...prev, ...selectedIds])));
+                  navigate(
+                    makeStepRoute(3, {
+                      inspectEntryId: primaryId,
+                      docId: null,
+                    }),
+                  );
+                }}
+                onPBCFetched={() => loadDataset(dataset, false)}
+                onOpenRecords={() => setDrawer('records')}
+              />
+            )}
+
+            {step === 3 && (
+              <Step3InspectEvidence
+                dataset={dataset}
+                entryId={inspectEntryId}
+                selectedDocId={route.docId}
+                activeLead={activeLead}
+                staffList={staffList}
+                pinnedDocIds={pinnedDocIds}
+                citedTxIds={citedTxIds}
+                assessments={assessments}
+                onTogglePinDoc={(docId) =>
+                  setPinnedDocIds((prev) =>
+                    prev.includes(docId) ? prev.filter((d) => d !== docId) : [...prev, docId],
+                  )
+                }
+                onAddCitedTx={(txId) =>
+                  setCitedTxIds((prev) => (prev.includes(txId) ? prev : [...prev, txId]))
+                }
+                onUpdateAssessment={(pid, patch) =>
+                  setAssessments((prev) => ({ ...prev, [pid]: patch }))
+                }
+                onSelectDoc={(docId) =>
+                  navigate((prev) => ({ ...prev, step: 3, inspectEntryId, docId }))
+                }
+                onSwitchEntry={(id) =>
+                  navigate(
+                    makeStepRoute(3, {
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  )
+                }
+                onBackToLeads={() => navigate(homeRoute)}
+                onBackToStep2={() =>
+                  navigate(
+                    makeStepRoute(2, {
+                      leadId: route.leadId,
+                      directEntryId: route.leadId ? null : inspectEntryId,
+                    }),
+                  )
+                }
+                onClearLead={handleClearLead}
+                onProceedToVerdict={() => {
+                  navigate(makeStepRoute(4, { dossierMode: 'draft' }));
+                }}
+              />
+            )}
+
+            {step === 4 && (
+              <Step4Dossier
+                dataset={dataset}
+                staffList={staffList}
+                initialTxIds={citedTxIds}
+                initialDocIds={pinnedDocIds}
+                assessments={assessments}
+                initialMode={dossierMode}
+                onModeChange={handleDossierModeChange}
+                onInspectEntry={(id) => {
+                  navigate(
+                    makeStepRoute(3, {
+                      leadId: null,
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  );
+                }}
+                onAccusationsChanged={() => loadDataset(dataset, false)}
+                onResetCaseDraft={resetCaseDraft}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      <UtilityDrawers
+        dataset={dataset}
+        mode={drawer === 'ledger' || drawer === 'records' ? drawer : null}
+        onClose={() => setDrawer(null)}
+        onInvestigateEntry={handleInvestigateDirectEntry}
+      />
+
+      <DevPipelineDrawer
+        dataset={dataset}
+        open={drawer === 'dev'}
+        onClose={() => setDrawer(null)}
+        onInspectEntry={(id) =>
+          navigate(
+            makeStepRoute(3, {
+              leadId: null,
+              inspectEntryId: id,
+              docId: null,
+              drawer: null,
+            }),
+          )
+        }
+      />
+
+      <LedgerStatsModal dataset={dataset} open={statsOpen} onClose={() => setStatsOpen(false)} />
+
+      <AutonomySettingsModal
+        open={settingsOpen}
+        settings={autonomySettings}
+        onChange={updateAutonomySettings}
+        onClose={() => setSettingsOpen(false)}
+      />
+    </div>
+  );
+};
+
+export default App;
