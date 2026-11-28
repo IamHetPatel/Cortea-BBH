@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Compass,
+  FileSearch,
   GitFork,
   Keyboard,
+  ListChecks,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -14,10 +17,10 @@ import {
   ShieldAlert,
   Sun,
   Trophy,
+  Users,
 } from "lucide-react";
 import type { Usage, WorkspaceMode } from "@/api/types";
 import { CommandPalette } from "@/components/CommandPalette";
-import { CorteaLogo } from "@/components/CorteaLogo";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
@@ -73,6 +76,28 @@ export function AppShell({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [menuOpen]);
 
+  function handleThemeToggle(e: ReactMouseEvent<HTMLButtonElement>) {
+    const x = e.clientX || window.innerWidth - 40;
+    const y = e.clientY || 28;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+    };
+    if (!reduced && typeof doc.startViewTransition === "function") {
+      document.documentElement.style.setProperty("--theme-x", `${x}px`);
+      document.documentElement.style.setProperty("--theme-y", `${y}px`);
+      document.documentElement.classList.add("ac-theme-transition");
+      const vt = doc.startViewTransition(() => {
+        toggleColorMode();
+      });
+      vt.finished.finally(() => {
+        document.documentElement.classList.remove("ac-theme-transition");
+      });
+    } else {
+      toggleColorMode();
+    }
+  }
+
   function handleModeSelect(target: WorkspaceMode) {
     if (target === "final-live" && mode !== "final-live") {
       setMenuOpen(false);
@@ -92,8 +117,19 @@ export function AppShell({
   }
 
   const meteredUnits = mode === "fixture" ? 0 : (usage?.meteredUnits ?? 0);
-  const baseline = usage?.naiveBaselineUnits ?? 45165;
+  const totalEntries = usage?.naiveBaselineUnits ?? 45165;
+  const reqMin = usage?.requestsThisMinute ?? 0;
+  const maxReqMin = usage?.maxRequestsPerMinute ?? 60;
+  const inFlight = usage?.inFlight ?? 0;
+  const maxInFlight = usage?.maxInFlight ?? 4;
   const isHomeWorkspace = location.pathname === "/";
+
+  const modeLabel =
+    mode === "fixture"
+      ? "Fixture"
+      : mode === "practice-live"
+        ? "Practice live"
+        : "Final live";
 
   return (
     <div className="audit-canvas min-h-screen text-ink">
@@ -112,8 +148,8 @@ export function AppShell({
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
                 {mode === "final-live"
-                  ? "Final-live active: PBC requests spend scored units and accusations stand until withdrawn."
-                  : "Practice-live active: connected to Cortea practice API (instant feedback)."}
+                  ? "Final live active: PBC requests spend scored units and accusations stand until withdrawn."
+                  : "Practice live active: connected to Cortea practice API (instant feedback)."}
               </span>
             </span>
             <button
@@ -127,19 +163,16 @@ export function AppShell({
         </div>
       )}
 
-      {/* Calm editorial top bar */}
-      <header className="sticky top-0 z-[var(--z-sticky-nav)] border-b border-rule bg-paper-2">
+      {/* Editorial top bar: serif Audit Clue left | dataset + session pill centre | mono units + Search + Session menu right */}
+      <header className="ac-scroll-header sticky top-0 z-[var(--z-sticky-nav)] border-b border-rule bg-paper-2">
         <div className="mx-auto flex h-14 max-w-[82rem] items-center justify-between gap-2 px-4 sm:px-6">
-          {/* Left: Cortea + Audit Clue */}
-          <NavLink to="/" className="flex shrink-0 items-center gap-2 text-ink no-underline">
-            <CorteaLogo className="h-3.5 w-auto text-ink sm:h-4" />
-            <span className="hidden h-3.5 w-px bg-rule sm:inline-block" aria-hidden="true" />
-            <span className="text-[var(--text-sm)] font-medium tracking-[-0.02em] text-ink">
-              Audit Clue
-            </span>
+          <NavLink
+            to="/"
+            className="editorial-serif shrink-0 text-[1.35rem] leading-none text-ink no-underline"
+          >
+            Audit Clue
           </NavLink>
 
-          {/* Center: Engagement + Session pill */}
           <div className="hidden items-center gap-2.5 md:flex">
             <span className="text-[var(--text-sm)] font-medium text-ink">
               {mode === "final-live"
@@ -147,26 +180,23 @@ export function AppShell({
                 : "Anron Manufacturing (2025)"}
             </span>
             <span className="inline-flex items-center rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] font-medium text-ink-2">
-              Session: {mode === "fixture" ? "Fixture" : mode === "practice-live" ? "Practice" : "Final Live"}
+              Session: {modeLabel}
             </span>
           </div>
 
-          {/* Right: PBC Units counter + Search + Workspace popover */}
           <div className="flex items-center gap-1.5 sm:gap-2">
             <Link
               to="/requests"
               className="measured inline-flex min-h-[2rem] items-center whitespace-nowrap rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] font-medium text-ink no-underline hover:border-rule-2"
-              title="Metered PBC units spent vs naive baseline"
+              title={`${meteredUnits} units used vs ${totalEntries.toLocaleString()} if requesting every ledger entry`}
             >
-              <span>{meteredUnits}</span>
-              <span className="hidden sm:inline">&nbsp;/ {baseline.toLocaleString()}</span>
-              <span>&nbsp;PBC Units</span>
+              {meteredUnits} units
             </Link>
 
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="hidden h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper-3 hover:text-ink sm:inline-flex"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper-3 hover:text-ink"
               aria-label="Search workspace (Cmd+K)"
               title="Search (Cmd/Ctrl+K)"
             >
@@ -178,14 +208,14 @@ export function AppShell({
                 type="button"
                 onClick={() => setMenuOpen(!menuOpen)}
                 aria-expanded={menuOpen}
-                aria-label="Workspace settings and tools"
+                aria-label="Session menu"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper-3 hover:text-ink"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
 
               {menuOpen && (
-                <div className="overlay-surface absolute right-0 mt-2 w-64 p-3 space-y-3 z-[var(--z-dropdown)]">
+                <div className="overlay-surface ac-popover absolute right-0 mt-2 w-68 p-3 space-y-3 z-[var(--z-dropdown)]">
                   <div>
                     <p className="px-1.5 text-[var(--text-xs)] font-medium text-muted">
                       Session mode
@@ -203,7 +233,7 @@ export function AppShell({
                                 ? m.id === "final-live"
                                   ? "bg-bad-soft text-bad"
                                   : m.id === "practice-live"
-                                    ? "bg-accent text-accent-ink"
+                                    ? "bg-accent-soft text-accent"
                                     : "bg-paper-2 text-ink"
                                 : "text-muted hover:text-ink"
                             }`}
@@ -215,14 +245,39 @@ export function AppShell({
                     </div>
                   </div>
 
+                  {/* Rate-limit telemetry inside Session menu */}
+                  <div className="flex items-center gap-2 rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1.5 text-[var(--text-xs)] text-ink-2">
+                    <Activity className="h-3.5 w-3.5 shrink-0 text-cool" aria-hidden="true" />
+                    <span>
+                      Rate limit: {reqMin}/{maxReqMin} min, {inFlight}/{maxInFlight} in flight
+                    </span>
+                  </div>
+
+                  {/* Destinations */}
                   <div className="border-t border-rule pt-2 space-y-0.5">
+                    <Link
+                      to="/evidence"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <FileSearch className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Ledger and Evidence</span>
+                    </Link>
+                    <Link
+                      to="/requests"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <ListChecks className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Document Requests</span>
+                    </Link>
                     <Link
                       to="/people"
                       onClick={() => setMenuOpen(false)}
                       className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
                     >
-                      <Search className="h-4 w-4 text-cool" aria-hidden="true" />
-                      <span>Full Staff Directory (351)</span>
+                      <Users className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Staff Directory</span>
                     </Link>
                     <Link
                       to="/scoreboard"
@@ -240,16 +295,19 @@ export function AppShell({
                       <GitFork className="h-4 w-4 text-cool" aria-hidden="true" />
                       <span>Relationship Graph</span>
                     </Link>
-                    <Link
-                      to="/design"
-                      onClick={() => setMenuOpen(false)}
-                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
-                    >
-                      <Palette className="h-4 w-4 text-muted" aria-hidden="true" />
-                      <span>Design System</span>
-                    </Link>
+                    {import.meta.env.DEV && (
+                      <Link
+                        to="/design"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-muted no-underline hover:bg-paper-3 hover:text-ink"
+                      >
+                        <Palette className="h-4 w-4" aria-hidden="true" />
+                        <span>Design System (dev)</span>
+                      </Link>
+                    )}
                   </div>
 
+                  {/* Display & Demo toggles */}
                   <div className="border-t border-rule pt-2 space-y-0.5">
                     <button
                       type="button"
@@ -261,11 +319,11 @@ export function AppShell({
                       className="flex min-h-[2.25rem] w-full items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
                     >
                       <Compass className="h-4 w-4 text-accent" aria-hidden="true" />
-                      <span>{guidedDemoOpen ? "Stop Guided Demo" : "Start Guided Demo"}</span>
+                      <span>{guidedDemoOpen ? "Stop Demo mode" : "Start Demo mode"}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={toggleColorMode}
+                      onClick={handleThemeToggle}
                       className="flex min-h-[2.25rem] w-full items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-left text-[var(--text-sm)] text-ink hover:bg-paper-3"
                     >
                       {colorMode === "dark" ? (
@@ -308,9 +366,9 @@ export function AppShell({
           </div>
         </div>
 
-        {/* 4-step workflow rail: Scan -> Leads -> Verify -> Accuse */}
+        {/* Quiet 4-step progress line: Scan -> Leads -> Verify -> Accuse */}
         <nav
-          aria-label="Investigation workflow steps"
+          aria-label="Investigation progress"
           className="border-t border-rule bg-paper"
         >
           <div className="mx-auto flex h-10 max-w-[82rem] items-center justify-center gap-2 px-4 text-[var(--text-xs)] sm:gap-3">
@@ -322,7 +380,7 @@ export function AppShell({
                   className={({ isActive }) =>
                     `inline-flex min-h-[2rem] items-center px-1.5 font-medium no-underline transition-colors duration-[var(--dur-micro)] ${
                       isActive
-                        ? "text-ink underline decoration-accent decoration-2 underline-offset-4"
+                        ? "text-ink underline decoration-ink decoration-2 underline-offset-4"
                         : "text-muted hover:text-ink"
                     }`
                   }
@@ -338,7 +396,6 @@ export function AppShell({
         </nav>
       </header>
 
-      {/* Main workspace (home uses full-bleed split for docked dossier sidebar) */}
       <main
         className={
           isHomeWorkspace
@@ -352,21 +409,23 @@ export function AppShell({
       <CommandPalette />
       <GuidedDemoOverlay />
 
-      {/* Final-live typed confirmation dialog */}
       {finalConfirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="final-confirm-title"
-          className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
+          className="ac-scrim fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
           style={{ background: "var(--color-scrim)" }}
         >
-          <div className="overlay-surface w-full max-w-md p-6">
+          <div className="overlay-surface ac-modal w-full max-w-md p-6">
             <div className="flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-bad" aria-hidden="true" />
               <div className="min-w-0">
-                <h2 id="final-confirm-title" className="text-[var(--text-lg)] text-ink">
-                  Confirm Final-live mode
+                <h2
+                  id="final-confirm-title"
+                  className="editorial-serif text-[var(--text-xl)] text-ink"
+                >
+                  Confirm Final live mode
                 </h2>
                 <p className="mt-2 text-[var(--text-sm)] text-ink-2">
                   Every PBC request spends scored metered units and every accusation stands until withdrawn.
@@ -398,9 +457,9 @@ export function AppShell({
                     type="button"
                     onClick={confirmFinalMode}
                     disabled={finalConfirmInput.trim().toUpperCase() !== "FINAL-LIVE"}
-                    className="btn btn-destructive"
+                    className="btn btn-file-accusation"
                   >
-                    Enable Final-live
+                    Enable Final live
                   </button>
                 </div>
               </div>

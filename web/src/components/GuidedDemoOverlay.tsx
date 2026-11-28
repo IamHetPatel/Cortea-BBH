@@ -5,29 +5,46 @@ import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const DEMO_STEPS = [
   {
-    title: "1. Real ledger scope and metered efficiency",
+    time: "0:00",
+    title: "Real ledger scope at a glance",
     route: "/",
-    body: "Start at Command Center: 45,165 real Anron Manufacturing FY2025 entries across 13 posting months. Metered units stay at 0 in Fixture mode vs the 45,165-unit naive baseline.",
+    body: "Start on Case Home: 45,165 real Anron Manufacturing FY2025 entries across 13 posting months, plotted as real monthly dollar volume. Metered units stay at 0 until we request a document.",
   },
   {
-    title: "2. Joined staff directory without guessed identities",
-    route: "/people",
-    body: "Every ledger Preparer and Approver ID is joined to company/staff-directory.csv. Unmatched IDs such as SYSTEM display honestly as ID only.",
+    time: "0:15",
+    title: "Load leads and open the top case",
+    route: "/",
+    body: "Load the sample fixture (or connect engine output) to rank flagged leads with bracketed risk bars. Click a lead to morph smoothly into the right-hand dossier sidebar.",
   },
   {
-    title: "3. Conclusion to source document in 3 clicks",
-    route: "/people/p-00262",
-    body: "Open a Case Dossier to inspect the unbroken Evidence Chain spine (person to signal to ledger entry to document) alongside Why not them? explaining cleared colleagues.",
+    time: "0:40",
+    title: "Trace the unbroken evidence chain",
+    route: "/",
+    body: "Follow the vertical spine from signal to ledger entry to source document, and expand Why not them? in place to confirm neighbouring colleagues are cleared.",
   },
   {
-    title: "4. Virtualised ledger beside source document",
+    time: "1:00",
+    title: "Inspect source document beside ledger",
     route: "/evidence",
-    body: "Browse all 45,165 real entries at 60fps, pin entries for comparison, verify X-Content-SHA256 checksums, and trace extracted facts directly to ledger fields.",
+    body: "Open the Evidence overlay to compare ledger fields against the circled source document facts. Hover any verification row to cross-highlight both sides and verify SHA-256 integrity.",
   },
   {
-    title: "5. Cost-checked request batching and Scoreboard",
+    time: "1:20",
+    title: "Cost-checked batching vs naive baseline",
+    route: "/requests",
+    body: "Select up to 3 entries in the Request tray. Cached entries cost 0 units, and the hairline ratio bar shows how tiny our targeted requests are compared to requesting all 45,165 entries.",
+  },
+  {
+    time: "1:45",
+    title: "Four-step precision accusation gate",
+    route: "/",
+    body: "Prepare an accusation with cited entry IDs, received document IDs, and 50 to 4,000 characters of reasoning. Live modes require a deliberate 0.8s press-and-hold confirmation.",
+  },
+  {
+    time: "1:55",
+    title: "Audit trail and scoreboard efficiency",
     route: "/scoreboard",
-    body: "Batches are capped at 3 IDs with cached entries excluded for free. Review efficiency vs naive baseline and run the Investigation Replay for the backup demo video.",
+    body: "Finish on the Scoreboard to show metered efficiency versus the 45,165-unit naive baseline and print-ready case files for every standing finding.",
   },
 ];
 
@@ -65,22 +82,25 @@ export function GuidedDemoOverlay() {
 
   return (
     <aside
-      aria-label="Guided demo walkthrough"
-      className="no-print fixed bottom-4 right-4 z-[var(--z-toast)] w-[calc(100vw-2rem)] max-w-md"
+      aria-label="2-minute presentation demo storyboard"
+      className="no-print ac-popover fixed bottom-4 right-4 z-[var(--z-toast)] w-[calc(100vw-2rem)] max-w-md"
     >
       <div className="overlay-surface p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2">
             <Compass className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-            <span className="text-[var(--text-xs)] font-medium text-accent">
-              Guided demo ({guidedDemoStep + 1} of {DEMO_STEPS.length})
+            <span className="measured rounded-[var(--radius-chip)] bg-paper-3 px-1.5 py-0.5 text-[var(--text-xs)] text-ink">
+              {step.time}
+            </span>
+            <span className="text-[var(--text-xs)] font-medium text-muted">
+              Beat {guidedDemoStep + 1} of {DEMO_STEPS.length}
             </span>
           </div>
           <button
             type="button"
             onClick={() => setGuidedDemoOpen(false)}
             className="btn min-h-[2rem] px-2"
-            aria-label="Exit guided demo"
+            aria-label="Exit demo mode"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -100,19 +120,19 @@ export function GuidedDemoOverlay() {
             type="button"
             disabled={guidedDemoStep === 0}
             onClick={() => goToStep(guidedDemoStep - 1)}
-            className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
+            className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back</span>
           </button>
           <span className="text-[var(--text-xs)] text-muted">
-            Use arrow keys
+            Arrow keys
           </span>
           {guidedDemoStep < DEMO_STEPS.length - 1 ? (
             <button
               type="button"
               onClick={() => goToStep(guidedDemoStep + 1)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)]"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
             >
               <span>Next</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -121,7 +141,7 @@ export function GuidedDemoOverlay() {
             <button
               type="button"
               onClick={() => setGuidedDemoOpen(false)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)]"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
             >
               <span>Finish</span>
             </button>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, CheckCircle2, X } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import type { Doc, Person } from "@/api/types";
@@ -6,6 +6,7 @@ import { useWorkspaceStore } from "@/store/workspaceStore";
 
 const MIN_CHARS = 50;
 const MAX_CHARS = 4000;
+const HOLD_MS = 800;
 
 export function AccusationModal({
   open,
@@ -33,16 +34,24 @@ export function AccusationModal({
   const [consideredInnocent, setConsideredInnocent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [holdProgress, setHoldProgress] = useState(0);
+
+  const holdRafRef = useRef<number | null>(null);
+  const holdStartRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setConsideredInnocent(false);
     setDoneMsg(null);
+    setHoldProgress(0);
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
     }
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (holdRafRef.current) cancelAnimationFrame(holdRafRef.current);
+    };
   }, [open, onClose]);
 
   if (!open || !person) return null;
@@ -55,9 +64,11 @@ export function AccusationModal({
   const ready = hasEntry && hasDoc && reasoningOk && consideredInnocent;
 
   const currentStep = !hasEntry || !hasDoc ? 2 : !reasoningOk ? 3 : 4;
+  const progressRatio = (currentStep - 1) / 3;
+  const isLiveMode = mode !== "fixture";
 
   async function handleFile() {
-    if (!person || !ready) return;
+    if (!person || !ready || submitting) return;
     setSubmitting(true);
     try {
       const res = await adapter.submitAccusation(dataset, {
@@ -71,32 +82,65 @@ export function AccusationModal({
       recordSessionAccusation(res.accusation);
       setDoneMsg(
         res.dryRun
-          ? "Fixture dry-run recorded locally. Nothing sent to Cortea."
+          ? "Fixture: nothing is sent. Recorded locally for review."
           : mode === "final-live"
-            ? "Final accusation submitted (stands until withdrawn)."
-            : "Practice accusation submitted.",
+            ? "Final live: accusation submitted (stands until withdrawn)."
+            : "Practice live: accusation submitted.",
       );
     } finally {
       setSubmitting(false);
+      setHoldProgress(0);
     }
   }
+
+  function startHold() {
+    if (!ready || submitting || !isLiveMode) return;
+    holdStartRef.current = performance.now();
+    const tick = (now: number) => {
+      if (holdStartRef.current === null) return;
+      const elapsed = now - holdStartRef.current;
+      const pct = Math.min(1, elapsed / HOLD_MS);
+      setHoldProgress(pct);
+      if (pct >= 1) {
+        holdStartRef.current = null;
+        holdRafRef.current = null;
+        handleFile();
+        return;
+      }
+      holdRafRef.current = requestAnimationFrame(tick);
+    };
+    holdRafRef.current = requestAnimationFrame(tick);
+  }
+
+  function cancelHold() {
+    if (holdRafRef.current) cancelAnimationFrame(holdRafRef.current);
+    holdRafRef.current = null;
+    holdStartRef.current = null;
+    setHoldProgress(0);
+  }
+
+  const ringCircumference = 2 * Math.PI * 8;
+  const ringOffset = ringCircumference * (1 - holdProgress);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="accuse-modal-title"
-      className="fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
+      className="ac-scrim fixed inset-0 z-[var(--z-modal)] flex items-center justify-center p-4"
       style={{ background: "var(--color-scrim)" }}
       onClick={onClose}
     >
       <div
-        className="overlay-surface w-full max-w-2xl overflow-hidden"
+        className="ac-modal overlay-surface w-full max-w-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
+        {/* Header with Editorial Serif Title */}
         <div className="flex items-center justify-between gap-3 border-b border-rule px-6 py-4">
-          <h2 id="accuse-modal-title" className="text-[var(--text-lg)] text-ink">
+          <h2
+            id="accuse-modal-title"
+            className="editorial-dialog-title text-ink"
+          >
             Accusation: {person.staffMatched ? person.name : "ID only"}
           </h2>
           <button
@@ -109,36 +153,44 @@ export function AccusationModal({
           </button>
         </div>
 
-        {/* 4-Step Progress Bar: 1 Person -> 2 Evidence -> 3 Reasoning -> 4 Confirm */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-rule bg-paper px-6 py-3 text-[var(--text-xs)]">
-          {[
-            { n: 1, label: "Person" },
-            { n: 2, label: "Evidence" },
-            { n: 3, label: "Reasoning" },
-            { n: 4, label: "Confirm" },
-          ].map((s, idx) => {
-            const active = currentStep === s.n;
-            const passed = currentStep > s.n;
-            return (
-              <div key={s.n} className="flex items-center gap-2">
-                <span
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-[var(--text-xs)] font-medium ${
-                    active
-                      ? "border-ink bg-ink text-paper-2"
-                      : passed
-                        ? "border-ok bg-ok-soft text-ok"
-                        : "border-rule-2 text-muted"
-                  }`}
-                >
-                  {passed ? <Check className="h-3 w-3" /> : s.n}
-                </span>
-                <span className={active ? "font-medium text-ink" : "text-muted"}>
-                  {s.label}
-                </span>
-                {idx < 3 && <ArrowRight className="h-3 w-3 text-muted" aria-hidden="true" />}
-              </div>
-            );
-          })}
+        {/* 4-Step Progress Bar with animated fill line */}
+        <div className="relative border-b border-rule bg-paper px-6 py-3">
+          <div className="flex flex-wrap items-center gap-2 text-[var(--text-xs)]">
+            {[
+              { n: 1, label: "Person" },
+              { n: 2, label: "Evidence" },
+              { n: 3, label: "Reasoning" },
+              { n: 4, label: "Confirm" },
+            ].map((s, idx) => {
+              const active = currentStep === s.n;
+              const passed = currentStep > s.n;
+              return (
+                <div key={s.n} className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-[var(--text-xs)] font-medium transition-colors ${
+                      active
+                        ? "border-ink bg-ink text-paper-2"
+                        : passed
+                          ? "border-ok bg-ok-soft text-ok"
+                          : "border-rule-2 text-muted"
+                    }`}
+                  >
+                    {passed ? <Check className="h-3 w-3" /> : s.n}
+                  </span>
+                  <span className={active ? "font-medium text-ink" : "text-muted"}>
+                    {s.label}
+                  </span>
+                  {idx < 3 && <ArrowRight className="h-3 w-3 text-muted" aria-hidden="true" />}
+                </div>
+              );
+            })}
+          </div>
+          {/* Hairline step fill */}
+          <div
+            aria-hidden="true"
+            className="absolute bottom-0 left-0 h-[2px] w-full origin-left bg-ink transition-transform duration-300"
+            style={{ transform: `scaleX(${progressRatio})` }}
+          />
         </div>
 
         {/* Body */}
@@ -148,7 +200,11 @@ export function AccusationModal({
               <label htmlFor="accuse-reasoning" className="font-medium text-ink">
                 Plain-text reasoning memo
               </label>
-              <span className={`measured ${reasoningOk ? "text-ok" : "text-muted"}`}>
+              <span
+                className={`measured transition-colors ${
+                  reasoningOk ? "font-medium text-ink" : "text-muted"
+                }`}
+              >
                 {count} / {MAX_CHARS}
               </span>
             </div>
@@ -177,9 +233,14 @@ export function AccusationModal({
             <div className="console-well p-3.5 space-y-2 text-[var(--text-xs)]">
               <p className="font-medium text-ink">Cited evidence</p>
               <p className="text-ink-2">
-                Entries: <span className="num font-medium text-ink">{citedEntries.length}</span>
-                {" · "}Documents: <span className="num font-medium text-ink">{documents.length}</span>
+                Entries: <span className="num font-medium text-ink">{citedEntries.length}</span>,{" "}
+                Documents: <span className="num font-medium text-ink">{documents.length}</span>
               </p>
+              {citedEntries.length > 0 && (
+                <p className="measured text-ink-2">
+                  {citedEntries.slice(0, 3).join(", ")}
+                </p>
+              )}
               {documents.length === 0 ? (
                 <p className="text-muted">
                   At least 1 received document ID is required before filing.
@@ -194,30 +255,69 @@ export function AccusationModal({
             <button
               type="button"
               disabled={!ready || submitting}
-              onClick={handleFile}
-              className={`btn w-full whitespace-nowrap ${
-                mode === "final-live" ? "btn-destructive" : "btn-primary"
-              }`}
+              onClick={isLiveMode ? undefined : handleFile}
+              onPointerDown={isLiveMode ? startHold : undefined}
+              onPointerUp={isLiveMode ? cancelHold : undefined}
+              onPointerLeave={isLiveMode ? cancelHold : undefined}
+              onPointerCancel={isLiveMode ? cancelHold : undefined}
+              className="btn w-full whitespace-nowrap"
+              style={{
+                background: "var(--color-bad-fill)",
+                borderColor: "var(--color-bad-fill)",
+                color: "var(--color-bad-ink)",
+              }}
             >
-              {mode === "fixture"
-                ? "File Accusation (Fixture dry-run)"
-                : mode === "final-live"
-                  ? "File Final Accusation"
-                  : "File Practice Accusation"}
+              {isLiveMode && (
+                <svg
+                  viewBox="0 0 20 20"
+                  className="h-4 w-4 shrink-0 -rotate-90"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.3"
+                    strokeWidth="2"
+                  />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="8"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeDasharray={ringCircumference}
+                    strokeDashoffset={ringOffset}
+                  />
+                </svg>
+              )}
+              <span>
+                {mode === "fixture"
+                  ? "File accusation (Fixture)"
+                  : holdProgress > 0
+                    ? "Hold to confirm..."
+                    : mode === "final-live"
+                      ? "Hold to file final accusation"
+                      : "Hold to file practice accusation"}
+              </span>
             </button>
+
             <p className="text-center text-[var(--text-xs)] text-muted">
-              {ready
-                ? mode === "fixture"
-                  ? "Precision gate verified (nothing sent in Fixture)"
-                  : "Precision gate verified"
-                : "Complete all 4 gate conditions to enable"}
+              {mode === "fixture"
+                ? "Fixture: nothing is sent"
+                : mode === "final-live"
+                  ? "Final live: stands until withdrawn"
+                  : "Practice live: press and hold 0.8s to submit"}
             </p>
 
             {doneMsg && (
-              <p className="flex items-center gap-1.5 text-[var(--text-xs)] text-ok">
+              <div className="ac-stamp flex items-center gap-2 rounded-[var(--radius-chip)] border border-ok/40 bg-ok-soft px-3 py-2 text-[var(--text-xs)] font-medium text-ok">
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{doneMsg}</span>
-              </p>
+              </div>
             )}
           </div>
         </div>

@@ -1,4 +1,20 @@
 @font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/newsreader-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/newsreader-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
   font-family: "Host Grotesk";
   font-style: normal;
   font-weight: 400;

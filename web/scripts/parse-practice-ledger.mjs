@@ -169,6 +169,7 @@ async function main() {
   const selfApprovedEntries = new Set();
   const generalJournalEntries = new Set();
   const entriesByMonth = new Map(); // "YYYY-MM" -> Set<entryNumber>
+  const volumeByMonth = new Map(); // "YYYY-MM" -> total debit amount
 
   // Per-person ledger stats
   const preparedByPerson = new Map(); // personId -> Set<entryNumber>
@@ -290,6 +291,10 @@ async function main() {
 
     const debit = parseFloat((idxDebit >= 0 ? cols[idxDebit] : "") || "0") || 0;
     const credit = parseFloat((idxCredit >= 0 ? cols[idxCredit] : "") || "0") || 0;
+    if (isoDate && debit > 0) {
+      const ym = isoDate.slice(0, 7);
+      volumeByMonth.set(ym, (volumeByMonth.get(ym) ?? 0) + debit);
+    }
     const existing = entryRecords.get(entryNumber);
     if (!existing) {
       entryRecords.set(entryNumber, {
@@ -320,7 +325,11 @@ async function main() {
 
   const monthlyEntries = Array.from(entriesByMonth.entries())
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([month, set]) => ({ month, count: set.size }));
+    .map(([month, set]) => ({
+      month,
+      count: set.size,
+      volume: Math.round(volumeByMonth.get(month) ?? 0),
+    }));
 
   const topPreparers = Array.from(preparedByPerson.entries())
     .map(([id, set]) => ({

@@ -203,20 +203,22 @@ The locked design system for the Audit Clue forensic investigation workspace. Ev
 
 ## Motion
 
-- **Character**: `severe` / state-only. Motion communicates state change, never decoration.
-- **Durations**: `--dur-micro` (`120ms`) for hover/focus/chip toggles; `--dur-short` (`220ms`) for drawer/panel transitions and inline status updates on `--ease-out`.
-- **Properties**: `transform` and `opacity` only. Never `transition: all`; never animate `width`, `height`, `top`, or `left`.
-- **Reduced motion**: `@media (prefers-reduced-motion: reduce)` collapses all transitions and animations to `0.01ms`.
+- **Character**: `calm-purposeful` — motion explains cause and effect (one hero moment per view, never decorative filler).
+- **Durations**: `--dur-micro` (`120ms`), `--dur-short` (`220ms`), `--dur-medium` (`360ms`), `--dur-hero` (`900ms`, line draw `1000ms`), with CSS `linear()` spring easing in `web/src/styles/motion.css`.
+- **Permitted properties (waived on the record)**: `transform`, `opacity`, `clip-path`, `stroke-dashoffset`, registered `@property` integer counters, and `grid-template-rows: 0fr → 1fr` disclosure expands. Never `transition: all`; never animate `width`, `height`, `top`, or `left`.
+- **View Transitions & Scroll Timelines**: Feature-detected `document.startViewTransition` (row-to-sidebar morph and circular `clip-path` theme toggle) and `animation-timeline: scroll()` with graceful instant/fade fallbacks.
+- **Reduced motion**: `@media (prefers-reduced-motion: reduce)` replaces all draws, springs, and staggers with instant or 1-frame fades.
 
 ## Hallmark Gates & Waivers
 
 - Every screen is verified with `sloplint.mjs <target> --scope app --genre modern-minimal --render` at phone (`390px`), tablet (`768px`), desktop (`1440px`), and stage (`1920×1080`) in both light (`paper`, default on first load) and dark (`graphite`) modes.
 - **Floor gates**: 0 failures permitted (non-waivable).
 - **Scoped waivers (on the record)**:
-  - **Overlay shadow (`--shadow-overlay`)**: a soft elevation shadow (`0 12px 32px -8px oklch(19% 0.015 60 / 0.14)` in paper, `0 16px 40px -8px oklch(6% 0.01 250 / 0.55)` in graphite) is permitted **exclusively on floating overlays** (dialogs, drawers, command palette, popovers). All base panels, cards, and tables remain flat `1px` hairline surfaces (`--shadow-card: none`), with zero gradients and zero glassmorphism.
-  - **Faint warm paper tint**: `--color-paper` uses `oklch(98% 0.008 85)` on first load regardless of OS preference, with a persisted `Graphite / Paper` toggle in the top bar.
-- **Brand mark**: Uses the official Cortea SVG logo fetched from `https://audit-clue.exe.xyz/assets/brand/cortea-logo.svg` (`fill="currentColor"`), never an invented mark.
-- **Type discipline**: Max four type sizes per screen, one clear focal point per screen, `24px` gutters, and aligned baselines. `--font-mono` is strictly reserved for entry IDs, person IDs, doc IDs, hashes, amounts, and timestamps.
+  - **Editorial serif display (`--font-serif: "Newsreader"`)**: self-hosted OFL `.woff2` used exclusively for the `"Audit Clue"` wordmark, `"Where the investigation stands"` page headline, and modal titles (`Evidence / ...`, `Accusation: ...`). All UI chrome, body copy, labels, and tables remain `Host Grotesk`; IDs, amounts, timestamps, and units counter use `Atkinson Hyperlegible Mono`.
+  - **Faint SVG dot-grid tile**: 4% opacity inline SVG pattern on `.audit-canvas` (zero CSS gradients).
+  - **Overlay shadow (`--shadow-overlay`)**: soft elevation shadow exclusively on floating overlays (dialogs, drawers, command palette, popovers, bottom request tray).
+  - **Primary ink buttons + red final accusation confirm**: primary actions (`Request documents`, `Cite in dossier`, `Prepare accusation`) use near-black `--color-ink` fill; deep red (`--color-bad-fill`) is reserved solely for the final consequential `"File accusation"` confirm button (press-and-hold in live modes) and proven discrepancies. Never use red for mere suspicion.
+  - **Dev-only `/design` route**: `/design` is registered only in `import.meta.env.DEV` and excluded from production navigation.
 
 ## Exports
 

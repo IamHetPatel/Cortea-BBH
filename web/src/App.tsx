@@ -39,7 +39,7 @@ function WorkspaceRouter() {
         <Route path="/requests" element={<RequestPlannerPage />} />
         <Route path="/scoreboard" element={<ScoreboardPage />} />
         <Route path="/graph" element={<RelationshipGraphPage />} />
-        <Route path="/design" element={<DesignSystemPage />} />
+        {import.meta.env.DEV && <Route path="/design" element={<DesignSystemPage />} />}
       </Routes>
     </AppShell>
   );

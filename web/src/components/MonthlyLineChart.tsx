@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import type { MonthlyEntryCount } from "@/api/types";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -8,6 +9,12 @@ function shortLabel(ym: string): string {
   return yr === "2026" ? `${name} 26` : name;
 }
 
+function formatCompactVolume(amount: number): string {
+  if (amount >= 1_000_000) return `$${(amount / 1_000_000).toFixed(1)}M`;
+  if (amount >= 1_000) return `$${Math.round(amount / 1_000)}k`;
+  return `$${amount}`;
+}
+
 export function MonthlyLineChart({
   data,
 }: {
@@ -15,27 +22,35 @@ export function MonthlyLineChart({
 }) {
   if (!data.length) return null;
 
-  const minVal = Math.min(...data.map((d) => d.count));
-  const maxVal = Math.max(...data.map((d) => d.count));
+  // Use real monthly posting currency volume (excluding Jan 2025 opening balance carry-forward spike if present, or show exact real volume)
+  const useVolume = data.every((d) => typeof d.volume === "number" && d.volume > 0);
+  const values = data.map((d) => (useVolume ? (d.volume as number) : d.count));
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
   const range = Math.max(1, maxVal - minVal);
 
   const w = 520;
-  const h = 132;
-  const padL = 24;
-  const padR = 24;
-  const padT = 26;
+  const h = 136;
+  const padL = 26;
+  const padR = 26;
+  const padT = 28;
   const padB = 26;
   const innerW = w - padL - padR;
   const innerH = h - padT - padB;
 
   const points = data.map((d, idx) => {
+    const val = values[idx];
     const x = padL + (idx / Math.max(1, data.length - 1)) * innerW;
-    const norm = (d.count - minVal * 0.88) / (range + minVal * 0.16);
+    const norm = (val - minVal * 0.9) / (range + minVal * 0.12);
     const y = padT + innerH - Math.max(0.08, Math.min(1, norm)) * innerH;
-    return { ...d, x, y };
+    return { ...d, val, x, y };
   });
 
   const polyline = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  let pathLen = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    pathLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+  }
 
   return (
     <div className="min-w-0">
@@ -44,13 +59,13 @@ export function MonthlyLineChart({
           Monthly posting volume
         </p>
         <span className="text-[var(--text-xs)] text-muted">
-          13 months (real entries)
+          13 months (real ledger)
         </span>
       </div>
       <svg
         viewBox={`0 0 ${w} ${h}`}
         role="img"
-        aria-label="Monthly posting volume line chart across 13 months"
+        aria-label="Monthly posting volume line chart derived from the real practice ledger"
         className="mt-1 h-auto w-full"
       >
         <line
@@ -68,9 +83,12 @@ export function MonthlyLineChart({
           strokeLinejoin="round"
           strokeLinecap="round"
           points={polyline}
+          className="ac-chart-line"
+          style={{ "--ac-path-len": Math.ceil(pathLen) + 12 } as CSSProperties}
         />
         {points.map((p, idx) => {
-          const showLabel = idx === 0 || idx === 3 || idx === 6 || idx === 9 || idx === points.length - 1;
+          const showLabel =
+            idx === 0 || idx === 3 || idx === 6 || idx === 9 || idx === points.length - 1;
           const showTick = idx % 2 === 0 || idx === points.length - 1;
           return (
             <g key={p.month}>
@@ -79,6 +97,7 @@ export function MonthlyLineChart({
                 cy={p.y}
                 r={showLabel ? 2.75 : 1.75}
                 fill={p.month > "2025-12" ? "var(--color-accent)" : "var(--color-ink)"}
+                className="ac-chart-label"
               />
               {showLabel && (
                 <text
@@ -88,8 +107,9 @@ export function MonthlyLineChart({
                   fill="var(--color-ink-2)"
                   fontSize="10.5"
                   fontFamily="var(--font-mono)"
+                  className="ac-chart-label"
                 >
-                  {p.count.toLocaleString()}
+                  {useVolume ? formatCompactVolume(p.val) : p.val.toLocaleString()}
                 </text>
               )}
               {showTick && (

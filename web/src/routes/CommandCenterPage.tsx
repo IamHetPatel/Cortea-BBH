@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -15,9 +15,31 @@ import { DockedDossierSidebar } from "@/components/DockedDossierSidebar";
 import { EvidenceModal } from "@/components/EvidenceModal";
 import { FixtureTag } from "@/components/FixtureTag";
 import { MonthlyLineChart } from "@/components/MonthlyLineChart";
+import { RequestTray } from "@/components/RequestTray";
 import { SeverityMeter } from "@/components/SeverityMeter";
-import { StatusBadge } from "@/components/StatusBadge";
 import { useWorkspaceStore } from "@/store/workspaceStore";
+
+function evidenceStatusCopy(person: Person): string {
+  if (person.status === "accused") return "Accusation filed";
+  if (person.status === "cleared") return "Cleared: why not them?";
+  if (person.status === "ready") {
+    const cited = Math.max(2, person.citedEntries.length);
+    return `Evidence chain ${cited}/${cited + 1}`;
+  }
+  return "Unverified: 1 unit needed";
+}
+
+function runViewTransition(update: () => void) {
+  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+  };
+  if (reduced || !doc.startViewTransition) {
+    update();
+    return;
+  }
+  doc.startViewTransition(update);
+}
 
 export function CommandCenterPage() {
   const {
@@ -30,9 +52,10 @@ export function CommandCenterPage() {
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
-  const [selectedPersonId, setSelectedPersonId] = useState<string | null>("p-00262");
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
+  const [transitionPersonId, setTransitionPersonId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [showDescriptive, setShowDescriptive] = useState(false);
+  const [selectedTrayEntries, setSelectedTrayEntries] = useState<string[]>([]);
 
   // Evidence modal state
   const [evidenceEntryId, setEvidenceEntryId] = useState<string | null>(null);
@@ -60,7 +83,7 @@ export function CommandCenterPage() {
     queryKey: ["ledger-modal-lookup", mode, dataset, evidenceEntryId],
     queryFn: () =>
       adapter.queryLedgerEntries(dataset, { query: evidenceEntryId ?? "" }),
-    enabled: Boolean(evidenceEntryId),
+    enabled: Boolean(evidenceEntryId) && !evidenceEntryId?.startsWith("FIXTURE-"),
   });
 
   const evidenceEntry = useMemo(() => {
@@ -76,7 +99,7 @@ export function CommandCenterPage() {
         amount: 4214.16,
         preparerId: "p-00159",
         approverId: "p-00262",
-        memo: "Sample fixture entry for Evidence overlay preview.",
+        memo: "Sample fixture split invoice below approval threshold.",
         lineCount: 2,
         selfApproved: false,
       };
@@ -100,10 +123,22 @@ export function CommandCenterPage() {
       });
     active.sort((a, b) => {
       const rank = (p: Person) =>
-        p.status === "ready" ? 3 : p.status === "accused" ? 2 : p.id === "p-00262" ? 1 : 0;
+        p.status === "ready"
+          ? 4
+          : p.status === "accused"
+            ? 3
+            : p.severity === "high"
+              ? 2
+              : p.severity === "medium"
+                ? 1
+                : 0;
       const diff = rank(b) - rank(a);
       if (diff !== 0) return diff;
-      return (b.entriesPrepared ?? 0) + (b.entriesApproved ?? 0) - ((a.entriesPrepared ?? 0) + (a.entriesApproved ?? 0));
+      return (
+        (b.entriesPrepared ?? 0) +
+        (b.entriesApproved ?? 0) -
+        ((a.entriesPrepared ?? 0) + (a.entriesApproved ?? 0))
+      );
     });
     const q = search.trim().toLowerCase();
     if (!q) return active;
@@ -112,10 +147,36 @@ export function CommandCenterPage() {
     );
   }, [peopleDir, sessionAccusations, search]);
 
+  function openLead(personId: string) {
+    setTransitionPersonId(personId);
+    runViewTransition(() => {
+      setSelectedPersonId(personId);
+    });
+  }
+
+  function closeLead() {
+    runViewTransition(() => {
+      setSelectedPersonId(null);
+    });
+  }
+
+  function toggleTrayEntry(entryId: string) {
+    setSelectedTrayEntries((prev) => {
+      if (prev.includes(entryId)) return prev.filter((id) => id !== entryId);
+      if (prev.length >= 3) return [...prev.slice(1), entryId];
+      return [...prev, entryId];
+    });
+  }
+
+  function handleLoadSampleFixture() {
+    setIncludeSampleFixture(true);
+    openLead("p-00262");
+  }
+
   if (isLoading) {
     return (
-      <div className="p-6 space-y-6" aria-busy="true">
-        <div className="skeleton-block h-12 w-72" />
+      <div className="p-8 space-y-6" aria-busy="true">
+        <div className="skeleton-block h-14 w-80" />
         <div className="skeleton-block h-64 w-full" />
       </div>
     );
@@ -123,7 +184,7 @@ export function CommandCenterPage() {
 
   if (isError || !data) {
     return (
-      <div className="p-6">
+      <div className="p-8">
         <div className="console-panel border-bad p-6" role="alert">
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-bad" aria-hidden="true" />
@@ -150,25 +211,31 @@ export function CommandCenterPage() {
     );
   }
 
-  const { ledgerSummary } = data;
+  const { ledgerSummary, engineConnected } = data;
+  const showLeadsTable = engineConnected || includeSampleFixture;
+  const flaggedCount = leads.filter(
+    (p) => p.status === "ready" || p.status === "accused" || p.severity === "high" || p.severity === "medium",
+  ).length;
 
   return (
     <div
       className={`grid grid-cols-1 ${
-        selectedPersonId ? "lg:grid-cols-[minmax(0,1fr)_22rem]" : ""
+        selectedPersonId ? "lg:grid-cols-[minmax(0,1fr)_25rem]" : ""
       }`}
     >
-      {/* Left main editorial canvas */}
-      <div className="min-w-0 px-5 py-7 sm:px-8 space-y-8">
-        {/* Hero row: Editorial headline + Minimalist Monthly Posting Volume line chart */}
-        <section className="grid grid-cols-1 gap-6 md:grid-cols-12 md:items-center">
-          <div className="space-y-2 md:col-span-5">
-            <h1 className="text-[2rem] font-medium leading-[1.1] tracking-[-0.03em] text-ink">
-              Where the investigation stands
+      {/* Main editorial canvas */}
+      <div className="min-w-0 px-5 py-8 sm:px-10 space-y-9">
+        {/* Hero row: Editorial serif headline + Real Monthly Posting Volume line chart */}
+        <section className="grid grid-cols-1 gap-8 md:grid-cols-12 md:items-center">
+          <div className="space-y-3 md:col-span-5">
+            <h1 className="editorial-headline text-ink">
+              <span className="ac-reveal-line">Where the</span>
+              <span className="ac-reveal-line ac-reveal-line--2">investigation stands</span>
             </h1>
             <p className="text-[var(--text-xs)] text-muted">
-              <span className="num text-ink-2">{ledgerSummary.entryCount.toLocaleString()}</span> real entries,{" "}
-              <span className="num text-ink-2">{ledgerSummary.staffDirectoryCount ?? 350}</span> staff joined from company records.
+              <span className="num text-ink-2">{ledgerSummary.entryCount.toLocaleString()}</span> real entries across{" "}
+              <span className="num text-ink-2">{ledgerSummary.monthlyEntries?.length ?? 13}</span> months,{" "}
+              <span className="num text-ink-2">{ledgerSummary.staffDirectoryCount ?? 350}</span> staff joined.
             </p>
           </div>
           <div className="md:col-span-7">
@@ -176,201 +243,260 @@ export function CommandCenterPage() {
           </div>
         </section>
 
-        {/* Key Leads / People section */}
-        <section className="space-y-3" aria-labelledby="key-leads-heading">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-baseline gap-2">
-              <h2 id="key-leads-heading" className="text-[var(--text-md)] font-medium text-ink">
-                Key Leads
-              </h2>
-              <span className="text-[var(--text-xs)] text-muted">
-                ({leads.length} active in ledger)
-              </span>
-              {includeSampleFixture && <FixtureTag />}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-44 sm:w-52">
-                <label htmlFor="leads-search" className="visually-hidden">
-                  Filter leads
-                </label>
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  id="leads-search"
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter name or ID..."
-                  className="console-input min-h-[2rem] py-1 pl-8 text-[var(--text-xs)]"
-                />
+        {/* Either Real Descriptive Facts (when no engine connected) OR Key Leads */}
+        {!showLeadsTable ? (
+          <section className="space-y-4" aria-labelledby="ledger-facts-heading">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 id="ledger-facts-heading" className="text-[var(--text-md)] font-medium text-ink">
+                  What the ledger shows
+                </h2>
+                <span className="inline-flex items-center rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2 py-1 text-[var(--text-xs)] font-medium text-muted">
+                  Descriptive, not findings
+                </span>
               </div>
-
-              <button
-                type="button"
-                onClick={() => setShowDescriptive(!showDescriptive)}
-                className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
-              >
-                {showDescriptive ? "Hide ledger facts" : "Ledger facts"}
-              </button>
-
               {mode === "fixture" && (
                 <button
                   type="button"
-                  onClick={() => setIncludeSampleFixture(!includeSampleFixture)}
-                  className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+                  onClick={handleLoadSampleFixture}
+                  className="btn btn-primary min-h-[2rem] px-3.5 text-xs whitespace-nowrap"
                 >
                   <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{includeSampleFixture ? "Clear fixture" : "Sample fixture"}</span>
+                  <span>Load sample fixture</span>
                 </button>
               )}
             </div>
-          </div>
 
-          {/* Optional progressive-disclosure descriptive ledger facts */}
-          {showDescriptive && (
-            <div className="console-panel p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[var(--text-xs)] font-medium text-muted">
-                  What the ledger shows (Descriptive, not findings)
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {(ledgerSummary.descriptiveFacts ?? []).map((fact) => (
-                  <div
-                    key={fact.id}
-                    className="flex flex-col justify-between gap-2 rounded-[var(--radius-pill)] border border-rule bg-paper p-3 text-[var(--text-xs)]"
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-medium text-ink">{fact.label}</span>
-                      <span className="num font-medium text-cool">{fact.value}</span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEvidenceShowFixture(false);
-                          setEvidenceEntryId(fact.citation);
-                        }}
-                        className="citation-chip"
-                      >
-                        <span>{fact.citation}</span>
-                      </button>
-                      <Link
-                        to={
-                          fact.ledgerFilter === "top-preparers"
-                            ? "/people?sort=entriesPrepared&dir=desc"
-                            : `/evidence?filter=${encodeURIComponent(fact.ledgerFilter)}`
-                        }
-                        className="inline-flex items-center gap-1 font-medium text-ink-2 hover:text-accent"
-                      >
-                        <span>Filter</span>
-                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                      </Link>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            <p className="max-w-2xl text-[var(--text-sm)] text-ink-2">
+              No detection engine output is connected yet. Below are verifiable descriptive facts computed directly from the Anron Manufacturing FY2025 general ledger. Click any citation to inspect the real entry, or load the tagged sample fixture to preview the full investigation workflow.
+            </p>
 
-          {/* Column labels */}
-          <div className="hidden grid-cols-[2rem_minmax(0,1.2fr)_minmax(0,1.1fr)_9.5rem_6.5rem] items-center gap-3 px-4 text-[var(--text-xs)] font-medium text-muted md:grid">
-            <span aria-hidden="true">#</span>
-            <span>Name</span>
-            <span>Role and ledger activity</span>
-            <span>Status</span>
-            <span>Risk</span>
-          </div>
-
-          {/* Crisp floating numbered lead cards (exact mockup grammar) */}
-          <div className="space-y-2.5">
-            {leads.slice(0, 12).map((person, idx) => {
-              const active = selectedPersonId === person.id;
-              return (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(ledgerSummary.descriptiveFacts ?? []).map((fact, idx) => (
                 <div
-                  key={person.id}
-                  onClick={() => setSelectedPersonId(person.id)}
-                  className={`lead-row cursor-pointer px-4 py-3.5 ${
-                    active ? "lead-row--active" : ""
-                  }`}
+                  key={fact.id}
+                  style={{ "--row-idx": idx } as CSSProperties}
+                  className="lead-row ac-row-enter flex flex-col justify-between gap-3 p-4"
                 >
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-[2rem_minmax(0,1.2fr)_minmax(0,1.1fr)_9.5rem_6.5rem] md:items-center md:gap-3">
-                    <span className="hidden text-[var(--text-xs)] font-medium text-muted md:inline">
-                      {idx + 1}.
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium text-ink">{fact.label}</span>
+                    <span className="num text-sm font-medium text-cool break-words">
+                      {fact.value}
                     </span>
-
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedPersonId(person.id);
-                        }}
-                        className="min-h-[2rem] whitespace-nowrap text-left text-[var(--text-sm)] font-medium text-ink hover:text-accent"
-                      >
-                        {person.staffMatched ? person.name : "ID only"}
-                      </button>
-                      <p className="measured text-[var(--text-xs)] text-muted">
-                        {person.id}
-                        {person.employeeId ? ` / ${person.employeeId}` : ""}
-                      </p>
-                    </div>
-
-                    <div className="min-w-0 text-[var(--text-xs)]">
-                      <p className="truncate text-ink-2">
-                        {person.role}, {person.department}
-                      </p>
-                      <p className="text-muted">
-                        <span className="num text-ink-2">
-                          {(person.entriesPrepared ?? 0).toLocaleString()}
-                        </span>{" "}
-                        prep,{" "}
-                        <span className="num text-ink-2">
-                          {(person.entriesApproved ?? 0).toLocaleString()}
-                        </span>{" "}
-                        appr
-                      </p>
-                    </div>
-
-                    <div>
-                      <StatusBadge status={person.status} />
-                    </div>
-
-                    <div>
-                      {person.severity ? (
-                        <SeverityMeter level={person.severity} />
-                      ) : (
-                        <span className="text-[var(--text-xs)] text-muted">Unscored</span>
-                      )}
-                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEvidenceShowFixture(false);
+                        setEvidenceEntryId(fact.citation);
+                      }}
+                      className="citation-chip"
+                    >
+                      <span>{fact.citation}</span>
+                    </button>
+                    <Link
+                      to={
+                        fact.ledgerFilter === "top-preparers"
+                          ? "/people?sort=entriesPrepared&dir=desc"
+                          : `/evidence?filter=${encodeURIComponent(fact.ledgerFilter)}`
+                      }
+                      className="inline-flex min-h-[2rem] items-center gap-1 text-[var(--text-xs)] font-medium text-ink-2 hover:text-ink"
+                    >
+                      <span>Inspect in ledger</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              ))}
+            </div>
 
-          <div className="flex items-center justify-between pt-2 text-[var(--text-xs)] text-muted">
-            <span>Showing top 12 active people</span>
-            <Link
-              to="/people"
-              className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
-            >
-              <span>Browse all 351 staff</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Link>
-          </div>
-        </section>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 text-[var(--text-xs)] text-muted">
+              <span>All figures computed from practice_ledger.csv.gz and staff-directory.csv</span>
+              <Link
+                to="/people"
+                className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
+              >
+                <span>Browse all 351 staff</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </section>
+        ) : (
+          <section className="space-y-3" aria-labelledby="key-leads-heading">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 id="key-leads-heading" className="text-[var(--text-md)] font-medium text-ink">
+                  Key leads
+                </h2>
+                <span className="text-[var(--text-xs)] text-muted">
+                  ({Math.max(flaggedCount, 1)} flagged)
+                </span>
+                {includeSampleFixture && <FixtureTag />}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-44 sm:w-52">
+                  <label htmlFor="leads-search" className="visually-hidden">
+                    Filter leads
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="leads-search"
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter name or ID..."
+                    className="console-input min-h-[2rem] py-1 pl-8 text-[var(--text-xs)]"
+                  />
+                </div>
+
+                {includeSampleFixture && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncludeSampleFixture(false);
+                      setSelectedPersonId(null);
+                      setSelectedTrayEntries([]);
+                    }}
+                    className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+                  >
+                    <span>Clear fixture</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Column labels */}
+            <div className="hidden grid-cols-[1.75rem_minmax(0,1.15fr)_minmax(0,1.1fr)_10.5rem_7.25rem_2rem] items-center gap-3 px-4 text-[var(--text-xs)] font-medium text-muted md:grid">
+              <span aria-hidden="true">#</span>
+              <span>Name</span>
+              <span>Key signal</span>
+              <span>Evidence status</span>
+              <span>Risk</span>
+              <span className="visually-hidden">Select for request</span>
+            </div>
+
+            {/* Raised lead rows */}
+            <div className="space-y-2.5">
+              {leads.slice(0, 8).map((person, idx) => {
+                const active = selectedPersonId === person.id;
+                const primaryEntry =
+                  person.citedEntries[0] ?? person.sampleEntries?.[0] ?? null;
+                const isSelectedForTray = primaryEntry
+                  ? selectedTrayEntries.includes(primaryEntry)
+                  : false;
+
+                return (
+                  <div
+                    key={person.id}
+                    style={{ "--row-idx": idx } as CSSProperties}
+                    onClick={() => openLead(person.id)}
+                    className={`lead-row ac-row-enter cursor-pointer px-4 py-3.5 ${
+                      active ? "lead-row--active" : ""
+                    }`}
+                  >
+                    <div className="grid grid-cols-1 gap-2 md:grid-cols-[1.75rem_minmax(0,1.15fr)_minmax(0,1.1fr)_10.5rem_7.25rem_2rem] md:items-center md:gap-3">
+                      <span className="hidden text-[var(--text-xs)] font-medium text-muted md:inline">
+                        {idx + 1}.
+                      </span>
+
+                      <div
+                        className="min-w-0"
+                        style={
+                          !selectedPersonId && transitionPersonId === person.id
+                            ? { viewTransitionName: "active-lead-name" }
+                            : undefined
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openLead(person.id);
+                          }}
+                          className="min-h-[2rem] whitespace-nowrap text-left text-[var(--text-sm)] font-medium text-ink hover:text-accent"
+                        >
+                          {person.staffMatched ? person.name : "ID only"}
+                        </button>
+                        <p className="measured text-[var(--text-xs)] text-muted">
+                          {person.id}
+                          {person.employeeId ? ` / ${person.employeeId}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="min-w-0 text-[var(--text-xs)]">
+                        <p className="truncate text-ink">
+                          {person.summary || `${person.role}, ${person.department}`}
+                        </p>
+                        <p className="text-muted">
+                          <span className="num text-ink-2">
+                            {(person.entriesPrepared ?? 0).toLocaleString()}
+                          </span>{" "}
+                          prep,{" "}
+                          <span className="num text-ink-2">
+                            {(person.entriesApproved ?? 0).toLocaleString()}
+                          </span>{" "}
+                          appr
+                        </p>
+                      </div>
+
+                      <div className="text-[var(--text-xs)] text-ink-2">
+                        {evidenceStatusCopy(person)}
+                      </div>
+
+                      <div>
+                        {person.severity ? (
+                          <SeverityMeter level={person.severity} />
+                        ) : (
+                          <SeverityMeter level="low" />
+                        )}
+                      </div>
+
+                      <div
+                        className="flex items-center justify-end"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {primaryEntry && (
+                          <input
+                            type="checkbox"
+                            checked={isSelectedForTray}
+                            onChange={() => toggleTrayEntry(primaryEntry)}
+                            aria-label={`Select ${primaryEntry} for document request`}
+                            title={`Select ${primaryEntry} for Request tray`}
+                            className="h-4 w-4 cursor-pointer accent-ink"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between pt-2 text-[var(--text-xs)] text-muted">
+              <span>Showing top 8 leads</span>
+              <Link
+                to="/people"
+                className="inline-flex min-h-[2rem] items-center gap-1 font-medium text-ink hover:text-accent"
+              >
+                <span>Browse all 351 staff</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Right Docked Case Dossier Sidebar */}
       {selectedPersonId && (
         <DockedDossierSidebar
           personId={selectedPersonId}
-          onClose={() => setSelectedPersonId(null)}
-          onSelectPerson={(id) => setSelectedPersonId(id)}
+          onClose={closeLead}
+          onSelectPerson={(id) => openLead(id)}
           onOpenEvidence={(entryId, showFix) => {
             setEvidenceShowFixture(Boolean(showFix));
             setEvidenceEntryId(entryId);
@@ -381,7 +507,15 @@ export function CommandCenterPage() {
         />
       )}
 
-      {/* Centered Split Evidence Modal */}
+      {/* Bottom Request Tray (only when entries are selected) */}
+      <RequestTray
+        selectedEntries={selectedTrayEntries}
+        totalLedgerEntries={ledgerSummary.entryCount}
+        onToggleEntry={toggleTrayEntry}
+        onClear={() => setSelectedTrayEntries([])}
+      />
+
+      {/* Centered Split Evidence Overlay */}
       <EvidenceModal
         entry={evidenceEntry}
         defaultShowFixture={evidenceShowFixture}

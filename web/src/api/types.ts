@@ -173,6 +173,7 @@ export interface DescriptiveLedgerFact {
 export interface MonthlyEntryCount {
   month: string;
   count: number;
+  volume?: number;
 }
 
 export interface LedgerSummary {

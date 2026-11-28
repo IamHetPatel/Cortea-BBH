@@ -6,6 +6,7 @@
 @import url("./fonts.css");
 @import url("./tokens.css");
 @import url("./base.css");
+@import url("./motion.css");
 @import "tailwindcss";
 
 @theme {
@@ -28,6 +29,7 @@
   --color-bad: var(--color-bad);
   --color-bad-soft: var(--color-bad-soft);
 
+  --font-serif: var(--font-serif);
   --font-display: var(--font-display);
   --font-sans: var(--font-body);
   --font-mono: var(--font-mono);
@@ -35,6 +37,28 @@
   --radius-card: var(--radius-card);
   --radius-pill: var(--radius-pill);
   --radius-chip: var(--radius-chip);
+}
+
+.editorial-serif {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.editorial-headline {
+  font-family: var(--font-serif);
+  font-size: clamp(2rem, 3.2vw, 2.75rem);
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+}
+
+.editorial-dialog-title {
+  font-family: var(--font-serif);
+  font-size: 1.45rem;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
 }
 
 @layer components {
@@ -57,28 +81,50 @@
     letter-spacing: -0.02em;
   }
 
-  /* Hairline panel grammar */
+  /* Warm paper canvas with 4% opacity SVG dot-grid tile (no CSS gradients) */
   .audit-canvas {
     background-color: var(--color-paper);
-    background-image: radial-gradient(
-      color-mix(in oklab, var(--color-rule-2) 45%, transparent) 1px,
-      transparent 1px
-    );
-    background-size: 20px 20px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'%3E%3Ccircle cx='1' cy='1' r='1' fill='%23000000' fill-opacity='0.045'/%3E%3C/svg%3E");
+    background-repeat: repeat;
+  }
+
+  [data-mode="dark"] .audit-canvas {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'%3E%3Ccircle cx='1' cy='1' r='1' fill='%23ffffff' fill-opacity='0.045'/%3E%3C/svg%3E");
   }
 
   .lead-row {
+    position: relative;
     background: var(--color-paper-2);
     color: var(--color-ink);
     border: var(--rule-hair) solid var(--color-rule);
     border-radius: var(--radius-card);
-    transition-property: border-color, background-color;
+    transition-property: transform, border-color, background-color;
     transition-duration: var(--dur-micro);
     transition-timing-function: var(--ease-out);
   }
 
+  .lead-row::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--shadow-overlay);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-micro) var(--ease-out);
+  }
+
   .lead-row:hover {
+    transform: translateY(-1px);
     border-color: var(--color-rule-2);
+  }
+
+  .lead-row:hover::after {
+    opacity: 0.45;
+  }
+
+  .lead-row:active {
+    transform: scale(0.99);
   }
 
   .lead-row--active {
@@ -165,16 +211,16 @@
   }
 
   .btn.btn-primary {
-    background: var(--color-accent);
-    border-color: var(--color-accent);
-    color: var(--color-accent-ink);
+    background: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-paper-2);
   }
 
   .btn.btn-primary:hover:not(:disabled),
   .btn.btn-primary.is-hover {
-    background: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink));
-    border-color: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink));
-    color: var(--color-accent-ink);
+    background: color-mix(in oklab, var(--color-ink) 86%, var(--color-paper));
+    border-color: color-mix(in oklab, var(--color-ink) 86%, var(--color-paper));
+    color: var(--color-paper-2);
   }
 
   .btn-destructive {
