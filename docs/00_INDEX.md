@@ -4,6 +4,7 @@ Read in this order. Each file is one layer; lower layers depend on the ones abov
 
 | Layer | File | What it holds | Owner |
 |---|---|---|---|
+| start | `11_handoff.md` | **Fresh session? Start here.** Current state, rules, next steps. | Het |
 | start | `01_simple_flow.md` | **Read this first.** The whole plan in plain words, one page. | Het |
 | start | `02_pipeline_diagram.md` | Mermaid diagram of the whole pipeline, plus one lead worked through. | Het |
 | 0 | `../BBH_Cortea_context.md` | Event, rules, brief, team, partners. Source of truth for event rules and the team. For portal, API and data facts, `15_portal_and_data.md` wins. | Het |
@@ -14,6 +15,7 @@ Read in this order. Each file is one layer; lower layers depend on the ones abov
 | 3 | `30_system_design.md` | Architecture, data model, pipeline stages, module boundaries, tech choices. | Het |
 | 3 | `31_request_policy.md` | The document-request planner. Our main differentiator. | Het |
 | 3 | `33_engine_confidence.md` | **How confidence works:** priority score vs proof slots, storage, worked example, coverage map, build order. | Het |
+| 3 | `34_kg_contract.md` | What the engine needs from the knowledge graph: tables, edge types, safety rules. | Het + Dominik |
 | 3 | `32_evidence_and_accusations.md` | Evidence standard, accusation gate, exoneration, people around them. | Het + Dev |
 | 4 | `40_ui_spec.md` | Screens, components, interactions, what the judges must see. | Dominik |
 | 5 | `50_eval_plan.md` | Practice-case scoreboard, metrics, calibration, our own synthetic cases. | Luca |

@@ -17,5 +17,11 @@ Hackathon project, 28-29 Nov 2026. Fraud investigation tool for auditors. Submis
 - Keep secrets in `.env` (gitignored). The repo goes public at submission.
 - Python 3.11+, type hints, small modules. Frontend in `web/`. Engine in `engine/`. Fixtures and eval in `eval/`.
 
+## Subagents and workflows (usage)
+- Use a multi-agent workflow only for big tasks: a build slice or a cross-file review. At most 5 agents unless the user asks for more.
+- Do summaries, lookups and small edits inline or with one agent.
+- Pass `model: 'opus'` to every subagent and workflow agent. Do not use Sonnet or Haiku for this project.
+- Start a fresh session between phases; `docs/11_handoff.md` carries the state.
+
 ## Feature freeze
 Sun 08:30 CET, before the Final opens at 09:00. After that only bug fixes, the Final run, README and docs.
