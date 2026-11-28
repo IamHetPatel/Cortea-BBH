@@ -1,51 +1,23 @@
-import { useQuery } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
-import { getAdapter } from "@/api/client";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
-import { CommandCenterPage } from "@/routes/CommandCenterPage";
-import { DesignSystemPage } from "@/routes/DesignSystemPage";
-import { EvidenceLedgerPage } from "@/routes/EvidenceLedgerPage";
-import { PersonDossierPage } from "@/routes/PersonDossierPage";
-import { RequestPlannerPage } from "@/routes/RequestPlannerPage";
-import { ScoreboardPage } from "@/routes/ScoreboardPage";
-import { useWorkspaceStore } from "@/store/workspaceStore";
-
-function WorkspaceRouter() {
-  const { mode, includeSampleFixture, sessionAccusations } = useWorkspaceStore();
-  const dataset = mode === "final-live" ? "final" : "practice";
-  const adapter = getAdapter(mode);
-
-  const { data } = useQuery({
-    queryKey: ["command-center", mode, dataset, includeSampleFixture],
-    queryFn: () => adapter.getCommandCenter(dataset, { includeSampleFixture }),
-  });
-
-  const localStanding = Object.values(sessionAccusations).filter(
-    (a) => a.status === "standing",
-  ).length;
-  const standingAccusations =
-    localStanding +
-    (data?.people.filter((p) => p.status === "accused").length ?? 0);
-
-  return (
-    <AppShell usage={data?.usage} standingAccusations={standingAccusations}>
-      <Routes>
-        <Route path="/" element={<CommandCenterPage />} />
-        <Route path="/people/:personId" element={<PersonDossierPage />} />
-        <Route path="/evidence" element={<EvidenceLedgerPage />} />
-        <Route path="/requests" element={<RequestPlannerPage />} />
-        <Route path="/accusations" element={<ScoreboardPage />} />
-        <Route path="/scoreboard" element={<ScoreboardPage />} />
-        {import.meta.env.DEV && <Route path="/design" element={<DesignSystemPage />} />}
-      </Routes>
-    </AppShell>
-  );
-}
+import { AccusationsPage } from "@/routes/AccusationsPage";
+import { CasePage } from "@/routes/CasePage";
+import { EvidencePage } from "@/routes/EvidencePage";
+import { RequestsPage } from "@/routes/RequestsPage";
 
 export function App() {
   return (
     <BrowserRouter>
-      <WorkspaceRouter />
+      <AppShell>
+        <Routes>
+          <Route path="/" element={<CasePage />} />
+          <Route path="/evidence" element={<EvidencePage />} />
+          <Route path="/requests" element={<RequestsPage />} />
+          <Route path="/accusations" element={<AccusationsPage />} />
+          <Route path="/scoreboard" element={<Navigate to="/accusations" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </AppShell>
     </BrowserRouter>
   );
 }

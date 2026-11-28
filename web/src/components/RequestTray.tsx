@@ -1,59 +1,36 @@
 import { useState } from "react";
-import { Check, Send, X } from "lucide-react";
-import { getAdapter } from "@/api/client";
-import { useWorkspaceStore } from "@/store/workspaceStore";
+import { useQueryClient } from "@tanstack/react-query";
+import { Send, X } from "lucide-react";
+import { engineApi } from "@/api/engine";
+import { useUiStore } from "@/store/uiStore";
 
-export function RequestTray({
-  selectedEntries,
-  totalLedgerEntries,
-  onToggleEntry,
-  onClear,
-}: {
-  selectedEntries: string[];
-  totalLedgerEntries: number;
-  onToggleEntry: (entryId: string) => void;
-  onClear: () => void;
-}) {
-  const { mode, cachedEntryIds, updateRequestStatus, addToRequestQueue } =
-    useWorkspaceStore();
-  const dataset = mode === "final-live" ? "final" : "practice";
-  const adapter = getAdapter(mode);
+export function RequestTray({ totalEntries }: { totalEntries: number }) {
+  const queryClient = useQueryClient();
+  const { trayEntries, toggleTrayEntry, clearTray } = useUiStore();
 
   const [pending, setPending] = useState(false);
-  const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
-  if (selectedEntries.length === 0) return null;
+  if (trayEntries.length === 0) return null;
 
-  const capped = selectedEntries.slice(0, 3);
-  const cachedCount = capped.filter((id) => cachedEntryIds.includes(id)).length;
-  const spendUnits = capped.length - cachedCount;
-  const ratioPct = Math.max(0.4, (capped.length / Math.max(1, totalLedgerEntries)) * 100);
+  const ratioPct = Math.max(0.5, (trayEntries.length / Math.max(1, totalEntries)) * 100);
 
   async function handleRequest() {
     setPending(true);
-    setDoneMsg(null);
-    const key = `tray-${dataset}-${capped.join("-")}-${Date.now()}`;
-    for (const id of capped) {
-      addToRequestQueue({
-        id: `rq-${id}`,
-        entryNumber: id,
-        rationale: "Selected in bottom Request tray.",
-        expectedGain: 0.35,
-        status: cachedEntryIds.includes(id) ? "cached" : "queued",
-      });
-    }
+    setFeedback(null);
     try {
-      const res = await adapter.requestPbcBatch(dataset, capped, key);
-      updateRequestStatus(capped, "received", key);
-      setDoneMsg(
-        res.dryRun
-          ? `Fixture dry-run complete (0 units spent, nothing sent).`
-          : `Requested ${res.requested.length} entries (${res.unitsSpent} units).`,
+      const res = await engineApi.requestPbc(trayEntries);
+      queryClient.invalidateQueries({ queryKey: ["engine-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["engine-plan"] });
+      setFeedback(
+        `Done: ${res.requested.length} requested (${res.units_spent} units), ${res.skipped_cached.length} cached free.`,
       );
       setTimeout(() => {
-        onClear();
-        setDoneMsg(null);
-      }, 1500);
+        clearTray();
+        setFeedback(null);
+      }, 2000);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Request failed.");
     } finally {
       setPending(false);
     }
@@ -69,9 +46,9 @@ export function RequestTray({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-[var(--text-xs)] font-medium text-ink">
-              {capped.length} selected:
+              {trayEntries.length} selected:
             </span>
-            {capped.map((entryId) => (
+            {trayEntries.map((entryId) => (
               <label
                 key={entryId}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2 py-1 text-[var(--text-xs)]"
@@ -79,7 +56,7 @@ export function RequestTray({
                 <input
                   type="checkbox"
                   checked
-                  onChange={() => onToggleEntry(entryId)}
+                  onChange={() => toggleTrayEntry(entryId)}
                   className="h-3.5 w-3.5"
                 />
                 <span className="measured text-ink">{entryId}</span>
@@ -90,11 +67,10 @@ export function RequestTray({
           <div className="flex flex-wrap items-center gap-3">
             <div className="text-right text-[var(--text-xs)]">
               <p className="font-medium text-ink">
-                Spends <span className="num">{spendUnits}</span>{" "}
-                {spendUnits === 1 ? "unit" : "units"}, {cachedCount} cached, free
+                Up to {trayEntries.length} {trayEntries.length === 1 ? "unit" : "units"} (cached free)
               </p>
               <p className="text-muted">
-                vs requesting all <span className="num">{totalLedgerEntries.toLocaleString()}</span> entries
+                vs all {totalEntries.toLocaleString()} entries
               </p>
             </div>
 
@@ -102,25 +78,15 @@ export function RequestTray({
               type="button"
               disabled={pending}
               onClick={handleRequest}
-              className="btn btn-primary whitespace-nowrap"
+              className="btn btn-primary text-xs whitespace-nowrap"
             >
-              {doneMsg ? (
-                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {doneMsg
-                  ? "Done"
-                  : mode === "fixture"
-                    ? `Request documents (${spendUnits} units, dry-run)`
-                    : `Request documents (${spendUnits} units)`}
-              </span>
+              <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{pending ? "Requesting…" : `Request documents (${trayEntries.length})`}</span>
             </button>
 
             <button
               type="button"
-              onClick={onClear}
+              onClick={clearTray}
               className="btn min-h-[2rem] px-2"
               aria-label="Clear request tray"
             >
@@ -129,18 +95,21 @@ export function RequestTray({
           </div>
         </div>
 
-        {/* Hairline "N of total" ratio bar */}
-        <div className="flex items-center gap-2.5 text-[var(--text-xs)] text-muted">
+        <div className="flex items-center gap-3">
           <div className="h-1 flex-1 overflow-hidden rounded-full bg-paper-3">
             <div
-              className="h-full bg-ink"
-              style={{ width: `${Math.min(100, ratioPct)}%` }}
+              className="h-full bg-ink transition-transform duration-300"
+              style={{ width: `${ratioPct}%` }}
             />
           </div>
-          <span className="measured shrink-0">
-            {capped.length} of {totalLedgerEntries.toLocaleString()}
+          <span className="measured text-[var(--text-xs)] text-muted whitespace-nowrap">
+            {trayEntries.length} of {totalEntries.toLocaleString()}
           </span>
         </div>
+
+        {feedback && (
+          <p className="text-[var(--text-xs)] font-medium text-ink-2">{feedback}</p>
+        )}
       </div>
     </div>
   );
