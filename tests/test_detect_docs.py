@@ -769,6 +769,34 @@ class RecallRules(Case):
         self.assertTrue(any("no readable total" in k for k in engine.skipped))
 
 
+class LabelWording(Case):
+    """Another document generator may word fields differently: rules see canonical labels, evidence the original."""
+
+    def test_canonical_labels(self):
+        cases = {"Change made by": "changed by", "Modified by": "changed by", "Goods accepted by": "accepted by",
+                 "Approval keyed by": "approval recorded by", "Account name": "account holder",
+                 "Holder's address": "holder address", "Address (home)": "home address", "Staff number": "person id",
+                 "Initial payment": "first payment", "Refund account": "reimbursed to account",
+                 "Line amount": "claimed", "Changed record": "record", "Approver": "approved by"}
+        for label, canon in cases.items():
+            self.assertEqual(dd.canonical_label(label), canon, label)
+        for label in ("Recorded by", "Signed off by", "Record type", "Account entered on that payment by",
+                      "Duplicate check overridden by", "Payer account", "Approval route", "First paid on"):
+            self.assertEqual(dd.canonical_label(label), dd.norm(label), label)   # known or ambiguous: left alone
+
+    def test_reworded_claim_still_proves_and_cites_the_original_label(self):
+        self.entry(kind="expense_claim", party="", employee=A, amount=499.20)
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Unrelated Co', NULL, 'x')", (D,))
+        self.doc("claim_form", [("Staff ID", A), ("Reimbursement account", "ACCT-5"), ("Category", "Office", 0),
+                                ("Amount claimed", "499.20", 0)])
+        self.doc("expense_receipt", [("Receipt number", "R1"), ("Grand total", "USD 395.63")])
+        self.run_rules()
+        [act] = self.rows(person_id=A, kind="claimed_above_receipts")
+        self.assertEqual((act["slot"], act["field_label"]), ("S1", "Staff ID"))
+        self.assertTrue(dd.verify_claim(self.con, act)[0])
+        self.assertEqual(self.replay(A).status, "accusable")
+
+
 class FinalFamilies(Case):
     """Rules for scheme families practice lacked: incentive-driven sales, reused receipts."""
 

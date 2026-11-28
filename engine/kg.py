@@ -51,7 +51,7 @@ from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Se
 
 from engine import db
 from engine.detect_docs import CONFIG as DOC_CONFIG
-from engine.detect_docs import is_blank, norm, norm_account, norm_address, norm_company, norm_name
+from engine.detect_docs import canonical_label, is_blank, norm, norm_account, norm_address, norm_company, norm_name
 
 # =====================================================================================
 # CONFIG: labels are compared lower-cased with whitespace collapsed (detect_docs.norm).
@@ -247,7 +247,7 @@ class Field(NamedTuple):
 
     @property
     def nl(self) -> str:
-        return norm(self.label)
+        return canonical_label(self.label)   # the same wording-independent names the document rules use
 
 
 def _labels(key: str) -> Set[str]:
@@ -549,7 +549,7 @@ class Builder:
             self._row(doc_id, section, cells, subject, own_entry, party)
 
     def _actor_type(self, label: str) -> Optional[str]:
-        text = norm(label)
+        text = canonical_label(label)
         for etype, words in CONFIG["actor_edge_types"]:
             if any(w in text for w in words):
                 return etype

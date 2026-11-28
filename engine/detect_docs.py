@@ -37,6 +37,56 @@ from engine import acts, db, evidence as ev, load
 # =====================================================================================
 CONFIG: Dict[str, object] = {
     # ---- values that mean "nothing here"
+    # ---- label aliases: another document generator may word a field differently. Every label is mapped to
+    # the canonical name the rules use (the key) when it matches one of these anchored patterns (lower-cased,
+    # whitespace collapsed). Evidence keeps the label as written, so citations are unchanged.
+    "label_aliases": {
+        "changed by": [r"(changed|modified|edited|updated|amended|altered|changed\s+by\s+user) by"],
+        "approval recorded by": [r"approval (recorded|entered|logged|keyed|captured) by"],
+        "approved by": [r"(authori[sz]ed|sanctioned) by", r"approver"],
+        "prepared by": [r"(created|drafted) by"],
+        "requested by": [r"(ordered|requisitioned) by"],
+        "accepted by": [r"(received|goods received|signed for|receipted) by"],
+        "stores log entry": [r"(stores|warehouse|inventory|stock|receiving) log( entry| reference| ref)?"],
+        "first payment": [r"(initial|first) (payment|paid entry|payment entry|disbursement)( entry)?"],
+        "payee name as keyed": [r"payee( name)?( as entered)?"],
+        "address as keyed": [r"payee address( as entered)?"],
+        "account holder": [r"(account )?holder( name)?", r"name of (the )?(account )?holder"],
+        "holder address": [r"(account )?holder'?s? address", r"address of (the )?(account )?holder"],
+        "home address": [r"(residential|private|personal|home) address"],
+        "paid to account": [r"(paid to|salary|net pay paid to) account( no\.?| number)?"],
+        "reimbursed to account": [r"reimburse(d|ment) (to )?account( no\.?| number)?"],
+        "beneficiary account": [r"(payee|recipient|creditor) account( no\.?| number)?"],
+        "claimed": [r"(amount )?claimed( amount)?", r"claim amount"],
+        "total": [r"(receipt |grand )?total( amount| paid)?", r"amount paid"],
+        "person id": [r"(employee|staff|personnel|worker) id"],
+        "record": [r"(object|record id|changed record|entity changed)"],
+        "journal entry": [r"(ledger entry|gl entry|entry number|journal entry no\.?)"],
+    },
+    # ... then, for labels still unknown, concepts by key words (any order, prefix match), most specific first:
+    # (canonical, word groups that must all match one of their prefixes, label must end in " by", words that veto)
+    "label_concepts": [
+        ("approval recorded by", [["approv"], ["record", "key", "enter", "log", "captur"]], True, []),
+        ("changed by", [["chang", "modif", "edit", "updat", "amend", "alter", "made"]], True, []),
+        ("requested by", [["request", "order", "raised", "requisition"]], True, []),
+        ("accepted by", [["accept", "receiv"]], True, []),
+        ("approved by", [["approv", "authori", "sanction"]], True, []),
+        ("prepared by", [["prepar", "creat", "draft", "input", "enter"]], True, []),
+        ("first payment", [["first", "initial"], ["payment", "paid", "used", "disburs"]], False, ["date", "on"]),
+        ("holder address", [["address"], ["holder", "account"]], False, []),
+        ("home address", [["address"], ["home", "residen", "private", "personal"]], False, []),
+        ("address as keyed", [["address"], ["keyed", "payee", "entered"]], False, []),
+        ("payee name as keyed", [["name"], ["keyed", "payee", "entered"]], False, []),
+        ("account holder", [["account", "holder"], ["holder", "name"]], False, ["number", "no", "type"]),
+        ("reimbursed to account", [["account"], ["reimburs", "refund", "expense"]], False, []),
+        ("paid to account", [["account"], ["pay", "paid", "salary", "net"]], False, ["payer"]),
+        ("beneficiary account", [["account"], ["beneficiar", "payee", "recipient", "creditor", "credit"]], False, []),
+        ("stores log entry", [["store", "warehouse", "stock", "inventory", "receiving"], ["log"]], False, []),
+        ("claimed", [["claim", "line"], ["amount", "value"]], False, ["total"]),
+        ("total due", [["amount", "balance"], ["due", "paid"]], False, []),
+        ("person id", [["person", "employee", "staff", "personnel", "worker"], ["id", "number", "no"]], False, []),
+        ("record", [["record", "object"]], False, ["type", "id", "date"]),
+    ],
     "placeholders": ["", "-", "none recorded", "none", "n/a", "not applicable", "not recorded"],
     # any other wording of "nothing here" in a short value: dashes, nil, null, "not logged", "no entry"
     "placeholder_pattern": r"^(?:[-–—.]+|nil|null|n\.?a\.?|none(?: \w+)?|not \w+|no \w+)$",
@@ -112,7 +162,7 @@ CONFIG: Dict[str, object] = {
     "equal_amount_groups": [["order total", "total due", "invoice amount"]],   # same figure within one entry
     "ledger_amount_labels": ["invoice amount", "total claimed"],               # must equal the entry amount
     "claim_line_labels": ["claimed"],
-    "receipt_total_labels": ["total"],
+    "receipt_total_labels": ["total", "total due"],
     "ship_date_labels": ["shipped on"],           # later than the posting date and in a later month
     "accept_labels": ["accepted by"],
     "log_labels": ["stores log entry", "logged by"],
@@ -237,6 +287,59 @@ def is_blank(value: Optional[str]) -> bool:
     return text in CONFIG["placeholders"] or bool(re.match(str(CONFIG["placeholder_pattern"]), text))  # type: ignore[operator]
 
 
+_ALIAS_CACHE: Dict[str, str] = {}
+_KNOWN: Set[str] = set()
+
+
+def _known_labels() -> Set[str]:
+    """Every label some rule names in CONFIG: such a label is used as written and never remapped."""
+    known: Set[str] = set()
+
+    def walk(value: object) -> None:
+        if isinstance(value, str):
+            known.add(norm(value))
+        elif isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v)
+    for key, value in CONFIG.items():
+        if key.endswith("_labels") or key in ("role_labels", "equal_amount_groups", "own_entry_labels"):
+            walk(value)
+    return known
+
+
+def canonical_label(label: Optional[str]) -> str:
+    """The label as the rules know it: lower-cased, whitespace collapsed; a label no rule names is then mapped
+    through label_aliases (anchored patterns), else through label_concepts (key words, any order)."""
+    text = norm(label)
+    if text in _ALIAS_CACHE:
+        return _ALIAS_CACHE[text]
+    if "" not in _ALIAS_CACHE:
+        _ALIAS_CACHE[""] = ""
+        _KNOWN.update(_known_labels())
+    result = text
+    if text not in _KNOWN:
+        aliases: Dict[str, List[str]] = CONFIG["label_aliases"]  # type: ignore[assignment]
+        result = next((canon for canon, patterns in aliases.items() if any(re.fullmatch(p, text) for p in patterns)),
+                      "")
+        if not result:
+            words = re.findall(r"[a-z0-9]+", text)
+            for canon, groups, by_suffix, veto in CONFIG["label_concepts"]:  # type: ignore[union-attr]
+                if by_suffix != text.endswith(" by"):   # an actor label maps only to an actor concept
+                    continue
+                if any(w == v for w in words for v in veto):
+                    continue
+                if all(any(w.startswith(tuple(g)) for w in words) for g in groups):
+                    result = canon
+                    break
+            else:
+                result = text
+    _ALIAS_CACHE[text] = result
+    return result
+
+
 def norm_company(text: Optional[str]) -> str:
     """A company name without its legal-form suffixes: 'Acme Ltd.' and 'ACME Limited' compare equal."""
     suffixes = set(cfg_list("company_suffixes"))
@@ -303,7 +406,7 @@ class Field(NamedTuple):
 
     @property
     def nl(self) -> str:
-        return norm(self.label)
+        return canonical_label(self.label)
 
 
 class Doc:
