@@ -58,6 +58,34 @@
   }
 
   /* Hairline panel grammar */
+  .audit-canvas {
+    background-color: var(--color-paper);
+    background-image: radial-gradient(
+      color-mix(in oklab, var(--color-rule-2) 45%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: 20px 20px;
+  }
+
+  .lead-row {
+    background: var(--color-paper-2);
+    color: var(--color-ink);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-card);
+    transition-property: border-color, background-color;
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .lead-row:hover {
+    border-color: var(--color-rule-2);
+  }
+
+  .lead-row--active {
+    border-color: var(--color-accent);
+    background: var(--color-paper-2);
+  }
+
   .console-panel {
     background: var(--color-paper-2);
     color: var(--color-ink);

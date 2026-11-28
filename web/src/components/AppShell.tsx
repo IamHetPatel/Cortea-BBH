@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   AlertTriangle,
+  ArrowRight,
   Compass,
   GitFork,
   Keyboard,
@@ -20,10 +21,11 @@ import { CorteaLogo } from "@/components/CorteaLogo";
 import { GuidedDemoOverlay } from "@/components/GuidedDemoOverlay";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
-const PRIMARY_TABS = [
-  { to: "/", label: "Investigate" },
-  { to: "/evidence", label: "Ledger" },
-  { to: "/requests", label: "Requests" },
+const FLOW_STEPS = [
+  { to: "/evidence", label: "Scan" },
+  { to: "/", label: "Leads" },
+  { to: "/requests", label: "Verify" },
+  { to: "/scoreboard", label: "Accuse" },
 ];
 
 const MODES: { id: WorkspaceMode; label: string }[] = [
@@ -34,13 +36,13 @@ const MODES: { id: WorkspaceMode; label: string }[] = [
 
 export function AppShell({
   usage,
-  standingAccusations = 0,
   children,
 }: {
   usage?: Usage;
   standingAccusations?: number;
   children: ReactNode;
 }) {
+  const location = useLocation();
   const {
     mode,
     setMode,
@@ -90,9 +92,11 @@ export function AppShell({
   }
 
   const meteredUnits = mode === "fixture" ? 0 : (usage?.meteredUnits ?? 0);
+  const baseline = usage?.naiveBaselineUnits ?? 45165;
+  const isHomeWorkspace = location.pathname === "/";
 
   return (
-    <div className="min-h-screen bg-paper text-ink">
+    <div className="audit-canvas min-h-screen text-ink">
       {/* Persistent safety bar only in live API modes */}
       {mode !== "fixture" && (
         <div
@@ -103,7 +107,7 @@ export function AppShell({
               : "border-accent bg-accent-soft text-accent"
           }`}
         >
-          <div className="mx-auto flex max-w-[72rem] flex-wrap items-center justify-between gap-2">
+          <div className="mx-auto flex max-w-[82rem] flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
@@ -123,65 +127,46 @@ export function AppShell({
         </div>
       )}
 
-      {/* Calm, minimal 56px top navigation bar */}
+      {/* Calm editorial top bar */}
       <header className="sticky top-0 z-[var(--z-sticky-nav)] border-b border-rule bg-paper-2">
-        <div className="mx-auto flex h-14 max-w-[72rem] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-6">
-          {/* Left: Official Cortea mark */}
+        <div className="mx-auto flex h-14 max-w-[82rem] items-center justify-between gap-2 px-4 sm:px-6">
+          {/* Left: Cortea + Audit Clue */}
           <NavLink to="/" className="flex shrink-0 items-center gap-2 text-ink no-underline">
             <CorteaLogo className="h-3.5 w-auto text-ink sm:h-4" />
             <span className="hidden h-3.5 w-px bg-rule sm:inline-block" aria-hidden="true" />
-            <span className="hidden text-[var(--text-sm)] font-medium text-ink-2 sm:inline">
+            <span className="text-[var(--text-sm)] font-medium tracking-[-0.02em] text-ink">
               Audit Clue
             </span>
           </NavLink>
 
-          {/* Center: 3 primary workspace tabs */}
-          <nav aria-label="Primary navigation" className="flex h-full items-center gap-2.5 sm:gap-7">
-            {PRIMARY_TABS.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === "/"}
-                className={({ isActive }) =>
-                  `relative flex h-full items-center text-[var(--text-xs)] font-medium no-underline transition-colors duration-[var(--dur-micro)] sm:text-[var(--text-sm)] ${
-                    isActive ? "text-ink" : "text-muted hover:text-ink"
-                  }`
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <span>{item.label}</span>
-                    {isActive && (
-                      <span className="absolute inset-x-0 bottom-0 h-0.5 bg-accent" />
-                    )}
-                  </>
-                )}
-              </NavLink>
-            ))}
-          </nav>
+          {/* Center: Engagement + Session pill */}
+          <div className="hidden items-center gap-2.5 md:flex">
+            <span className="text-[var(--text-sm)] font-medium text-ink">
+              {mode === "final-live"
+                ? "Final Engagement"
+                : "Anron Manufacturing (2025)"}
+            </span>
+            <span className="inline-flex items-center rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] font-medium text-ink-2">
+              Session: {mode === "fixture" ? "Fixture" : mode === "practice-live" ? "Practice" : "Final Live"}
+            </span>
+          </div>
 
-          {/* Right: quiet metered units + Search + Workspace settings popover */}
-          <div className="flex items-center gap-1 sm:gap-2">
+          {/* Right: PBC Units counter + Search + Workspace popover */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <Link
               to="/requests"
-              className="hidden items-center gap-1.5 rounded-[var(--radius-chip)] border border-rule bg-paper px-2.5 py-1 text-[var(--text-xs)] text-ink-2 no-underline hover:border-rule-2 hover:text-ink sm:inline-flex"
-              title="Metered PBC units spent"
+              className="measured inline-flex min-h-[2rem] items-center whitespace-nowrap rounded-[var(--radius-chip)] border border-rule bg-paper-3 px-2.5 py-1 text-[var(--text-xs)] font-medium text-ink no-underline hover:border-rule-2"
+              title="Metered PBC units spent vs naive baseline"
             >
-              <span className="num font-medium text-ink">{meteredUnits}</span>
-              <span className="text-muted">units</span>
-              {standingAccusations > 0 && (
-                <>
-                  <span className="h-3 w-px bg-rule" aria-hidden="true" />
-                  <span className="num font-medium text-cool">{standingAccusations}</span>
-                  <span className="text-muted">accused</span>
-                </>
-              )}
+              <span>{meteredUnits}</span>
+              <span className="hidden sm:inline">&nbsp;/ {baseline.toLocaleString()}</span>
+              <span>&nbsp;PBC Units</span>
             </Link>
 
             <button
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
-              className="hidden h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper hover:text-ink sm:inline-flex"
+              className="hidden h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper-3 hover:text-ink sm:inline-flex"
               aria-label="Search workspace (Cmd+K)"
               title="Search (Cmd/Ctrl+K)"
             >
@@ -194,17 +179,16 @@ export function AppShell({
                 onClick={() => setMenuOpen(!menuOpen)}
                 aria-expanded={menuOpen}
                 aria-label="Workspace settings and tools"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper hover:text-ink"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-pill)] border border-transparent text-muted transition-colors duration-[var(--dur-micro)] hover:border-rule hover:bg-paper-3 hover:text-ink"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
 
               {menuOpen && (
                 <div className="overlay-surface absolute right-0 mt-2 w-64 p-3 space-y-3 z-[var(--z-dropdown)]">
-                  {/* API Mode */}
                   <div>
                     <p className="px-1.5 text-[var(--text-xs)] font-medium text-muted">
-                      API mode
+                      Session mode
                     </p>
                     <div className="mt-1.5 grid grid-cols-3 gap-1 rounded-[var(--radius-pill)] border border-rule bg-paper-3 p-0.5">
                       {MODES.map((m) => {
@@ -231,8 +215,15 @@ export function AppShell({
                     </div>
                   </div>
 
-                  {/* Secondary views */}
                   <div className="border-t border-rule pt-2 space-y-0.5">
+                    <Link
+                      to="/people"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-[2.25rem] items-center gap-2.5 rounded-[var(--radius-chip)] px-2 text-[var(--text-sm)] text-ink no-underline hover:bg-paper-3"
+                    >
+                      <Search className="h-4 w-4 text-cool" aria-hidden="true" />
+                      <span>Full Staff Directory (351)</span>
+                    </Link>
                     <Link
                       to="/scoreboard"
                       onClick={() => setMenuOpen(false)}
@@ -259,7 +250,6 @@ export function AppShell({
                     </Link>
                   </div>
 
-                  {/* Display & Demo toggles */}
                   <div className="border-t border-rule pt-2 space-y-0.5">
                     <button
                       type="button"
@@ -317,10 +307,45 @@ export function AppShell({
             </div>
           </div>
         </div>
+
+        {/* 4-step workflow rail: Scan -> Leads -> Verify -> Accuse */}
+        <nav
+          aria-label="Investigation workflow steps"
+          className="border-t border-rule bg-paper"
+        >
+          <div className="mx-auto flex h-10 max-w-[82rem] items-center justify-center gap-2 px-4 text-[var(--text-xs)] sm:gap-3">
+            {FLOW_STEPS.map((step, idx) => (
+              <div key={step.to} className="flex items-center gap-2 sm:gap-3">
+                <NavLink
+                  to={step.to}
+                  end={step.to === "/"}
+                  className={({ isActive }) =>
+                    `inline-flex min-h-[2rem] items-center px-1.5 font-medium no-underline transition-colors duration-[var(--dur-micro)] ${
+                      isActive
+                        ? "text-ink underline decoration-accent decoration-2 underline-offset-4"
+                        : "text-muted hover:text-ink"
+                    }`
+                  }
+                >
+                  {step.label}
+                </NavLink>
+                {idx < FLOW_STEPS.length - 1 && (
+                  <ArrowRight className="h-3 w-3 text-muted" aria-hidden="true" />
+                )}
+              </div>
+            ))}
+          </div>
+        </nav>
       </header>
 
-      {/* Spacious centred single-column canvas */}
-      <main className="mx-auto max-w-[72rem] px-4 py-8 sm:px-6">
+      {/* Main workspace (home uses full-bleed split for docked dossier sidebar) */}
+      <main
+        className={
+          isHomeWorkspace
+            ? "mx-auto max-w-[82rem]"
+            : "mx-auto max-w-[74rem] px-4 py-8 sm:px-6"
+        }
+      >
         {children}
       </main>
 
