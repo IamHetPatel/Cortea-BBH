@@ -2,7 +2,7 @@ import type React from 'react';
 import type { DatasetName } from './types';
 
 export type StepNum = 1 | 2 | 3 | 4;
-export type DrawerMode = 'ledger' | 'records' | null;
+export type DrawerMode = 'ledger' | 'records' | 'dev' | null;
 export type DossierMode = 'dossier' | 'draft';
 
 export interface RouteState {
@@ -55,7 +55,8 @@ export function parseRoute(pathname: string, search: string): RouteState {
   }
 
   const rawDrawer = params.get('drawer');
-  const drawer: DrawerMode = rawDrawer === 'ledger' || rawDrawer === 'records' ? rawDrawer : null;
+  const drawer: DrawerMode =
+    rawDrawer === 'ledger' || rawDrawer === 'records' || rawDrawer === 'dev' ? rawDrawer : null;
   const statsOpen = params.get('stats') === '1';
 
   return {
@@ -100,6 +101,7 @@ export function getDocumentTitle(route: RouteState): string {
   const dsLabel = route.dataset === 'final' ? 'Final' : 'Practice';
   if (route.drawer === 'ledger') return `Ledger Explorer · ${dsLabel} · ForensicPulse`;
   if (route.drawer === 'records') return `Company Records · ${dsLabel} · ForensicPulse`;
+  if (route.drawer === 'dev') return `Dev Pipeline · ${dsLabel} · ForensicPulse`;
   if (route.statsOpen) return `Ledger Statistics · ${dsLabel} · ForensicPulse`;
   switch (route.step) {
     case 1:

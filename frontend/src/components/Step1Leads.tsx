@@ -1,19 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   ArrowRight,
   BarChart3,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { CATEGORY_LABELS, expandShorthand, extractEntityName } from '../leadFormatter';
-import type { DatasetName, Lead, NextRecommendedPull, OverviewData } from '../types';
+import type {
+  AccusationProposal,
+  AutonomySettings,
+  DatasetName,
+  Lead,
+  NextRecommendedPull,
+  OverviewData,
+} from '../types';
+import { AutopilotCard } from './AutopilotCard';
+import { InfoTooltip } from './InfoTooltip';
 
 interface Props {
   dataset: DatasetName;
@@ -25,11 +31,17 @@ interface Props {
   confirmedCount: number;
   targetCulprits: number;
   loading: boolean;
+  autonomySettings: AutonomySettings;
+  onOpenSettings: () => void;
   onSelectLead: (lead: Lead) => void;
   onInspectCachedLead: (lead: Lead) => void;
+  onInspectEntry: (entryId: string, leadId?: string | null) => void;
   onClearLead: (leadId: string, note: string) => void;
+  onClearLeadSilent: (leadId: string, note: string) => void;
   onRestoreCleared: (leadId: string) => void;
   onRefresh: () => void;
+  onDataChanged: () => Promise<void> | void;
+  onEditProposalInDraft: (proposal: AccusationProposal) => void;
   onOpenStats: () => void;
   onOpenDossiers: () => void;
 }
@@ -43,7 +55,7 @@ const fmtInt = (n: number) => new Intl.NumberFormat('en-US').format(n || 0);
 
 function getEffectiveBucket(lead: Lead, isUserCleared: boolean): 'review' | 'fraud' | 'cleared' {
   if (isUserCleared || lead.resolution_status === 'cleared_by_evidence') return 'cleared';
-  if (lead.resolution_status === 'confirmed_culprit') return 'fraud';
+  if (lead.resolution_status === 'confirmed_culprit' || lead.resolution_status === 'filed_standing') return 'fraud';
   const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
   if (!hasDisclosure && (lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0)) {
     return 'fraud';
@@ -61,11 +73,17 @@ export const Step1Leads: React.FC<Props> = ({
   confirmedCount,
   targetCulprits,
   loading,
+  autonomySettings,
+  onOpenSettings,
   onSelectLead,
   onInspectCachedLead,
+  onInspectEntry,
   onClearLead,
+  onClearLeadSilent,
   onRestoreCleared,
   onRefresh,
+  onDataChanged,
+  onEditProposalInDraft,
   onOpenStats,
   onOpenDossiers,
 }) => {
@@ -87,25 +105,6 @@ export const Step1Leads: React.FC<Props> = ({
     return { review, fraud, cleared, all: leads.length };
   }, [leads, clearedLeads]);
 
-  // Spotlight: prioritize an unconfirmed, undisclosed smoking-gun lead (0 extra units!), otherwise Goal Complete or VoI next 1-unit request
-  const readyToAccuseLead = useMemo(
-    () =>
-      leads.find(
-        (l) =>
-          !clearedLeads[l.lead_id] &&
-          !(l.declared_disclosure && l.declared_disclosure.length > 0) &&
-          l.resolution_status === 'smoking_gun_ready',
-      ) ?? null,
-    [leads, clearedLeads],
-  );
-
-  const recommendedLead = useMemo(() => {
-    if (!nextPull) return null;
-    const found = leads.find((l) => l.lead_id === nextPull.lead_id);
-    if (!found || clearedLeads[found.lead_id]) return null;
-    return found;
-  }, [leads, nextPull, clearedLeads]);
-
   const visibleLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return leads
@@ -121,13 +120,11 @@ export const Step1Leads: React.FC<Props> = ({
         return true;
       })
       .sort((a, b) => {
-        // Order pending review leads by VoI score (ask for less!) then base score
         if (statusTab === 'review') {
           const va = a.voi_score ?? a.score;
           const vb = b.voi_score ?? b.score;
           if (vb !== va) return vb - va;
         }
-        // In Fraud tab, put unconfirmed smoking guns before confirmed cases
         if (statusTab === 'fraud') {
           const ra = a.resolution_status === 'smoking_gun_ready' ? 1 : 0;
           const rb = b.resolution_status === 'smoking_gun_ready' ? 1 : 0;
@@ -137,7 +134,18 @@ export const Step1Leads: React.FC<Props> = ({
       });
   }, [leads, clearedLeads, statusTab, selectedCategory, search]);
 
-  const allTargetsFound = confirmedCount >= targetCulprits;
+  const allTargetsConfirmed = dataset === 'practice' && confirmedCount >= targetCulprits;
+
+  // Distinct API-confirmed accusations linked in the Fraud Leads bucket
+  const confirmedAccusationCount = useMemo(() => {
+    const ids = new Set<string>();
+    leads.forEach((l) => {
+      if (l.resolution_status === 'confirmed_culprit' && l.matched_accusation?.accusation_id) {
+        ids.add(l.matched_accusation.accusation_id);
+      }
+    });
+    return ids.size || confirmedCount;
+  }, [leads, confirmedCount]);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -173,80 +181,23 @@ export const Step1Leads: React.FC<Props> = ({
         </p>
       </div>
 
-      {/* Primary Spotlight Card: "What Should I Do Next?" */}
-      {readyToAccuseLead ? (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-rose-200 bg-rose-50/60 px-5 py-4">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-rose-700 uppercase">
-              <AlertCircle className="h-3.5 w-3.5" />
-              Evidence Proves Fraud · 0 Extra Units Needed
-            </div>
-            <div className="text-base font-semibold text-stone-900">
-              {extractEntityName(readyToAccuseLead)}
-              <span className="ml-2 text-sm font-normal text-stone-600">
-                · {CATEGORY_LABELS[readyToAccuseLead.category] || readyToAccuseLead.category}
-              </span>
-            </div>
-            <p className="text-sm text-stone-700 line-clamp-1">
-              {readyToAccuseLead.smoking_guns[0]?.label || expandShorthand(readyToAccuseLead.description)}
-            </p>
-          </div>
-          <button
-            onClick={() => onInspectCachedLead(readyToAccuseLead)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-800"
-          >
-            Inspect &amp; Draft Verdict <ArrowRight className="h-4 w-4" />
-          </button>
-        </section>
-      ) : allTargetsFound ? (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/60 px-5 py-4">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-emerald-800 uppercase">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Goal Complete on {dataset} · {confirmedCount} of {targetCulprits} Culprits Confirmed
-            </div>
-            <p className="text-sm text-emerald-950/80">
-              All {targetCulprits} target cases have been proven and filed. Walk through each dossier from conclusion back to source documents, or inspect any remaining lead below.
-            </p>
-          </div>
-          <button
-            onClick={onOpenDossiers}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white transition hover:bg-emerald-900"
-          >
-            Review Filed Dossiers <ArrowRight className="h-4 w-4" />
-          </button>
-        </section>
-      ) : recommendedLead && nextPull ? (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-5 py-4 shadow-xs">
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tracking-wide text-stone-500 uppercase">
-              <Sparkles className="h-3.5 w-3.5 text-amber-600" />
-              Next Recommended Request · 1 Metered Unit
-              <span className="font-mono font-normal text-stone-400">({nextPull.entry_id})</span>
-            </div>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-base font-semibold text-stone-900">
-                {extractEntityName(recommendedLead)}
-              </span>
-              <span className="text-xs text-stone-500">
-                {CATEGORY_LABELS[recommendedLead.category] || recommendedLead.category}
-              </span>
-              <span className="font-mono text-xs font-medium text-stone-700 tabular-nums">
-                {fmtMoney(recommendedLead.materiality)}
-              </span>
-            </div>
-            <p className="text-sm text-stone-600 line-clamp-1">
-              {expandShorthand(recommendedLead.description)}
-            </p>
-          </div>
-          <button
-            onClick={() => onSelectLead(recommendedLead)}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-800"
-          >
-            Review &amp; Request (1 unit) <ArrowRight className="h-4 w-4" />
-          </button>
-        </section>
-      ) : null}
+      {/* Unified Autonomy / Proposal Control Card (Manual | Assisted | Full Autopilot) */}
+      <AutopilotCard
+        dataset={dataset}
+        settings={autonomySettings}
+        clearedLeadIds={Object.keys(clearedLeads)}
+        allTargetsConfirmed={allTargetsConfirmed}
+        confirmedCount={confirmedCount}
+        targetCulprits={targetCulprits}
+        leads={leads}
+        onOpenSettings={onOpenSettings}
+        onDataChanged={onDataChanged}
+        onClearLeadSilent={onClearLeadSilent}
+        onInspectEntry={onInspectEntry}
+        onOpenRequestGate={onSelectLead}
+        onEditProposalInDraft={onEditProposalInDraft}
+        onOpenDossiers={onOpenDossiers}
+      />
 
       {/* Single-Row Minimal Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -255,7 +206,7 @@ export const Step1Leads: React.FC<Props> = ({
           {(
             [
               ['review', 'To Review', counts.review],
-              ['fraud', 'Fraud Found', counts.fraud],
+              ['fraud', 'Fraud Leads', counts.fraud],
               ['cleared', 'Cleared', counts.cleared],
               ['all', 'All', counts.all],
             ] as [StatusTab, string, number][]
@@ -311,7 +262,14 @@ export const Step1Leads: React.FC<Props> = ({
       </div>
 
       {/* Scannable Editorial Lead List */}
-      <div className="overflow-hidden rounded-xl border border-stone-200 bg-white">
+      <div className="rounded-xl border border-stone-200 bg-white">
+        {statusTab === 'fraud' && counts.fraud > 0 && confirmedAccusationCount > 0 && counts.fraud !== confirmedAccusationCount && (
+          <div className="border-b border-stone-100 bg-stone-50/70 px-4 py-2 text-xs text-stone-600 rounded-t-xl">
+            Showing <strong className="font-medium text-stone-800">{counts.fraud} fraud leads</strong> linked across{' '}
+            <strong className="font-medium text-emerald-800">{confirmedAccusationCount} API-confirmed accusations</strong>{' '}
+            (a single culprit can generate multiple leads, e.g. two ghost employees under one person).
+          </div>
+        )}
         {loading && leads.length === 0 ? (
           <div className="py-16 text-center text-sm text-stone-500">Screening general ledger...</div>
         ) : visibleLeads.length === 0 ? (
@@ -336,23 +294,46 @@ export const Step1Leads: React.FC<Props> = ({
               const catLabel = CATEGORY_LABELS[lead.category] || lead.category.replace(/_/g, ' ');
               const cleanDesc = expandShorthand(lead.description);
               const userClearNote = clearedLeads[lead.lead_id];
-              const isCleared = Boolean(userClearNote) || lead.resolution_status === 'cleared_by_evidence';
-              const isConfirmed = lead.resolution_status === 'confirmed_culprit';
-              const isSmokingGun = lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0;
-              const docsReady = lead.cached_total_count > 0 || (lead.uncached_rec_cost === 0 && lead.cached_rec_count > 0);
               const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
+              const isCleared = Boolean(userClearNote) || lead.resolution_status === 'cleared_by_evidence';
+              const isConfirmed =
+                lead.resolution_status === 'confirmed_culprit' &&
+                lead.matched_accusation?.correct === true;
+              const isFiledStanding = lead.resolution_status === 'filed_standing';
+              const isSmokingGun =
+                !isConfirmed &&
+                !isFiledStanding &&
+                !hasDisclosure &&
+                (lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0);
+              const docsReady = lead.cached_total_count > 0 || (lead.uncached_rec_cost === 0 && lead.cached_rec_count > 0);
               const expanded = expandedLeadId === lead.lead_id;
-              const isTopRecommended = nextPull?.lead_id === lead.lead_id && !isCleared && !isConfirmed;
+              const isTopRecommended =
+                nextPull?.lead_id === lead.lead_id && !isCleared && !isConfirmed && !isFiledStanding;
+
+              const linkedPersonName = lead.matched_accusation?.name || '';
+              const showLinkedPerson =
+                Boolean(linkedPersonName) &&
+                linkedPersonName.toLowerCase() !== entityName.toLowerCase();
 
               const dotColor = isConfirmed
                 ? 'bg-emerald-600'
-                : isSmokingGun
-                  ? 'bg-rose-600'
-                  : isCleared
-                    ? 'bg-stone-300'
-                    : docsReady
-                      ? 'bg-amber-500'
-                      : 'bg-stone-400';
+                : isFiledStanding
+                  ? 'bg-stone-700'
+                  : isSmokingGun
+                    ? 'bg-rose-600'
+                    : isCleared
+                      ? 'bg-stone-300'
+                      : docsReady
+                        ? 'bg-amber-500'
+                        : 'bg-stone-400';
+
+              const statusTooltip = isConfirmed
+                ? `Confirmed by Audit Clue API (correct: true) — linked to accusation against ${lead.matched_accusation?.name}${lead.matched_accusation?.employee_id ? ` (#${lead.matched_accusation.employee_id})` : ''}. Multiple leads can map to one confirmed person.`
+                : isFiledStanding
+                  ? `Submitted to the Audit Clue API for ${lead.matched_accusation?.name || 'this case'} (standing, not yet graded). Only accusations returning correct: true are marked Confirmed.`
+                  : isSmokingGun
+                    ? 'Local cross-document checks found strong fraud indicators; not yet submitted or confirmed by the API.'
+                    : null;
 
               return (
                 <div key={lead.lead_id} className="transition hover:bg-stone-50/70">
@@ -368,6 +349,11 @@ export const Step1Leads: React.FC<Props> = ({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-semibold text-stone-900">{entityName}</span>
                           <span className="text-xs text-stone-500">{catLabel}</span>
+                          {showLinkedPerson && (
+                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-medium text-stone-600">
+                              → {linkedPersonName}
+                            </span>
+                          )}
                           {isTopRecommended && (
                             <span className="rounded bg-stone-900 px-1.5 py-0.5 text-[11px] font-medium text-white">
                               Top pick
@@ -396,29 +382,34 @@ export const Step1Leads: React.FC<Props> = ({
                         {fmtMoney(lead.materiality)}
                       </span>
 
-                      <span
-                        className={`hidden w-28 text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-block ${
-                          isConfirmed
-                            ? 'bg-emerald-50 text-emerald-800'
-                            : isSmokingGun
-                              ? 'bg-rose-50 text-rose-800'
-                              : isCleared
-                                ? 'bg-stone-100 text-stone-600'
-                                : docsReady
-                                  ? 'bg-amber-50 text-amber-800'
-                                  : 'bg-stone-100 text-stone-600'
-                        }`}
-                      >
-                        {isConfirmed
-                          ? 'Confirmed'
-                          : isSmokingGun
-                            ? 'Fraud found'
-                            : isCleared
-                              ? 'Cleared'
+                      {statusTooltip ? (
+                        <InfoTooltip align="right" content={statusTooltip}>
+                          <span
+                            tabIndex={0}
+                            className={`hidden w-28 cursor-help text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-block ${
+                              isConfirmed
+                                ? 'bg-emerald-50 text-emerald-800 underline decoration-emerald-400/70 decoration-dotted underline-offset-2'
+                                : isFiledStanding
+                                  ? 'bg-stone-100 text-stone-800 underline decoration-stone-400/70 decoration-dotted underline-offset-2'
+                                  : 'bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            {isConfirmed ? 'Confirmed' : isFiledStanding ? 'Filed' : 'Evidence ready'}
+                          </span>
+                        </InfoTooltip>
+                      ) : (
+                        <span
+                          className={`hidden w-28 text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-block ${
+                            isCleared
+                              ? 'bg-stone-100 text-stone-600'
                               : docsReady
-                                ? 'Docs ready'
-                                : '1 unit'}
-                      </span>
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {isCleared ? 'Cleared' : docsReady ? 'Docs ready' : '1 unit'}
+                        </span>
+                      )}
 
                       <button
                         type="button"

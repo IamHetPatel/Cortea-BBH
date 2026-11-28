@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, CloudDownload, Database } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, BookOpen, CloudDownload, Cpu, Database, MoreVertical, SlidersHorizontal } from 'lucide-react';
 import { api } from './api';
+import { AutonomySettingsModal } from './components/AutonomySettingsModal';
+import { DevPipelineDrawer } from './components/DevPipelineDrawer';
+import { InfoTooltip } from './components/InfoTooltip';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
 import { Step2RequestPBC } from './components/Step2RequestPBC';
@@ -19,6 +22,8 @@ import {
   type StepNum,
 } from './router';
 import type {
+  AccusationProposal,
+  AutonomySettings,
   DatasetName,
   Lead,
   NextRecommendedPull,
@@ -26,6 +31,15 @@ import type {
   StaffMember,
   SystemStatus,
 } from './types';
+
+const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
+  mode: 'manual',
+  maxUnitsPerRun: 10,
+  autoClearLookalikes: true,
+  requireMultiDocForAutoAccuse: true,
+};
+
+const AUTONOMY_STORAGE_KEY = 'forensicpulse_autonomy_settings';
 
 const STEPS: { num: StepNum; label: string }[] = [
   { num: 1, label: 'Leads' },
@@ -103,6 +117,45 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autonomySettings, setAutonomySettings] = useState<AutonomySettings>(() => {
+    try {
+      const raw = localStorage.getItem(AUTONOMY_STORAGE_KEY);
+      if (raw) return { ...DEFAULT_AUTONOMY_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_AUTONOMY_SETTINGS;
+  });
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateAutonomySettings = (next: AutonomySettings) => {
+    setAutonomySettings(next);
+    try {
+      localStorage.setItem(AUTONOMY_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
@@ -269,6 +322,43 @@ export const App: React.FC = () => {
     navigate(makeStepRoute(1, { leadId: null, directEntryId: null }));
   };
 
+  const handleClearLeadSilent = (leadId: string, note: string) => {
+    setClearedLeads((prev) => {
+      const next = { ...prev, [leadId]: note };
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleEditProposalInDraft = (prop: AccusationProposal) => {
+    setCitedTxIds(prop.transaction_ids);
+    setPinnedDocIds(prop.document_ids);
+    const nextAssess: Record<string, PersonAssessment> = {
+      [prop.suspect.person_id]: {
+        person_id: prop.suspect.person_id,
+        name: prop.suspect.name,
+        roleHint: prop.suspect.title,
+        status: 'suspect',
+        note: prop.suspect.benefit[0] || prop.suspect.knowledge[0] || '',
+      },
+    };
+    prop.innocent_staff.forEach((p) => {
+      nextAssess[p.person_id] = {
+        person_id: p.person_id,
+        name: p.name,
+        roleHint: p.title,
+        status: 'innocent',
+        note: 'Routine execution duties with no personal benefit.',
+      };
+    });
+    setAssessments(nextAssess);
+    navigate(makeStepRoute(4, { dossierMode: 'draft' }));
+  };
+
   const handleRestoreCleared = (leadId: string) => {
     const next = { ...clearedLeads };
     delete next[leadId];
@@ -289,10 +379,9 @@ export const App: React.FC = () => {
 
   const dsStatus = status?.datasets[dataset];
   const meteredUnits = dsStatus?.usage?.metered_units ?? overview?.usage?.metered_units ?? 0;
-  const confirmedCount =
-    dataset === 'final'
-      ? (dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0)
-      : (dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0);
+  // Strictly count accusations graded correct: true by the Audit Clue API
+  const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
+  const standingCount = dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0;
   const targetCulprits = dataset === 'practice' ? 6 : 20;
 
   const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
@@ -360,45 +449,165 @@ export const App: React.FC = () => {
           {/* Right: Goal Counter + Quiet Utility Drawers */}
           <div className="flex items-center gap-2">
             {(dsStatus?.usage || overview?.usage) && (
-              <a
-                href={buildUrl(dossiersRoute)}
-                onClick={handleSpaLink(dossiersRoute)}
-                title="Culprits confirmed vs. metered document units requested"
-                className="hidden items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-stone-700 transition hover:border-stone-300 sm:inline-flex"
+              <InfoTooltip
+                align="right"
+                position="bottom"
+                content={
+                  dataset === 'practice'
+                    ? `Confirmed means the Audit Clue API graded the accusation correct: true (${confirmedCount} of ${targetCulprits} practice culprits).`
+                    : `${standingCount} of ${targetCulprits} standing accusations submitted to the Final API (ungraded until final scoring).`
+                }
               >
-                <span className="font-mono tabular-nums text-emerald-700">
-                  {confirmedCount}/{targetCulprits} found
-                </span>
-                <span className="text-stone-300">·</span>
-                <span className="font-mono tabular-nums text-stone-600">
-                  {meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}
-                </span>
-              </a>
+                <a
+                  href={buildUrl(dossiersRoute)}
+                  onClick={handleSpaLink(dossiersRoute)}
+                  className="hidden items-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-3 py-1 text-xs font-medium text-stone-700 transition hover:border-stone-300 sm:inline-flex"
+                >
+                  <span className="font-mono tabular-nums text-emerald-700">
+                    {dataset === 'practice'
+                      ? `${confirmedCount}/${targetCulprits} confirmed`
+                      : `${standingCount}/${targetCulprits} filed`}
+                  </span>
+                  <span className="text-stone-300">·</span>
+                  <span className="font-mono tabular-nums text-stone-600">
+                    {meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}
+                  </span>
+                </a>
+              </InfoTooltip>
             )}
 
-            <button
-              onClick={() => setDrawer(drawer === 'ledger' ? null : 'ledger')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                drawer === 'ledger'
-                  ? 'border-stone-900 bg-stone-900 text-white'
-                  : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
-              }`}
-            >
-              <Database className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Ledger</span>
-            </button>
+            {/* Unified 3-Dots Tools & Dev Menu */}
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                aria-label="Tools and developer menu"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((v) => !v)}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                  menuOpen || drawer || statsOpen
+                    ? 'border-stone-900 bg-stone-900 text-white'
+                    : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
+                }`}
+              >
+                <MoreVertical className="h-4 w-4" />
+              </button>
 
-            <button
-              onClick={() => setDrawer(drawer === 'records' ? null : 'records')}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                drawer === 'records'
-                  ? 'border-stone-900 bg-stone-900 text-white'
-                  : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400 hover:text-stone-900'
-              }`}
-            >
-              <BookOpen className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Records</span>
-            </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50"
+                >
+                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+                    Workspace Tools
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'ledger' ? null : 'ledger');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'ledger' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <Database className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Ledger Explorer</div>
+                      <div className="text-[11px] text-stone-400">Search all journal entries</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'records' ? null : 'records');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'records' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Company Records</div>
+                      <div className="text-[11px] text-stone-400">Policies, staff &amp; disclosures</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setStatsOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Ledger Statistics</div>
+                      <div className="text-[11px] text-stone-400">Trends &amp; distributions</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-stone-500" />
+                      <div>
+                        <div className="font-medium text-stone-900">Autonomy Settings</div>
+                        <div className="text-[11px] text-stone-400">Manual, Assisted, or Autopilot</div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] font-medium capitalize text-stone-600">
+                      {autonomySettings.mode}
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-stone-100" />
+
+                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+                    Developer Mode
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDrawer(drawer === 'dev' ? null : 'dev');
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                      drawer === 'dev' ? 'bg-stone-100 font-medium text-stone-900' : 'text-stone-700 hover:bg-stone-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Cpu className="h-3.5 w-3.5 text-stone-700" />
+                      <div>
+                        <div className="font-medium text-stone-900">Pipeline Inspector</div>
+                        <div className="text-[11px] text-stone-400">
+                          {overview
+                            ? `${Math.round(overview.total_lines / 1000)}k rows → ${leads.length} leads`
+                            : 'Per-method breakdown'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white">
+                      DEV
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -461,11 +670,25 @@ export const App: React.FC = () => {
                 confirmedCount={confirmedCount}
                 targetCulprits={targetCulprits}
                 loading={loading}
+                autonomySettings={autonomySettings}
+                onOpenSettings={() => setSettingsOpen(true)}
                 onSelectLead={handleSelectLead}
                 onInspectCachedLead={handleInspectCachedLead}
+                onInspectEntry={(id, leadId) =>
+                  navigate(
+                    makeStepRoute(3, {
+                      leadId: leadId ?? null,
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  )
+                }
                 onClearLead={handleClearLead}
+                onClearLeadSilent={handleClearLeadSilent}
                 onRestoreCleared={handleRestoreCleared}
                 onRefresh={() => loadDataset(dataset, true)}
+                onDataChanged={() => loadDataset(dataset, false)}
+                onEditProposalInDraft={handleEditProposalInDraft}
                 onOpenStats={() => setStatsOpen(true)}
                 onOpenDossiers={() => navigate(dossiersRoute)}
               />
@@ -568,12 +791,35 @@ export const App: React.FC = () => {
 
       <UtilityDrawers
         dataset={dataset}
-        mode={drawer}
+        mode={drawer === 'ledger' || drawer === 'records' ? drawer : null}
         onClose={() => setDrawer(null)}
         onInvestigateEntry={handleInvestigateDirectEntry}
       />
 
+      <DevPipelineDrawer
+        dataset={dataset}
+        open={drawer === 'dev'}
+        onClose={() => setDrawer(null)}
+        onInspectEntry={(id) =>
+          navigate(
+            makeStepRoute(3, {
+              leadId: null,
+              inspectEntryId: id,
+              docId: null,
+              drawer: null,
+            }),
+          )
+        }
+      />
+
       <LedgerStatsModal dataset={dataset} open={statsOpen} onClose={() => setStatsOpen(false)} />
+
+      <AutonomySettingsModal
+        open={settingsOpen}
+        settings={autonomySettings}
+        onChange={updateAutonomySettings}
+        onClose={() => setSettingsOpen(false)}
+      />
     </div>
   );
 };

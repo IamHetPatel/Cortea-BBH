@@ -75,7 +75,15 @@ export type LeadResolutionStatus =
   | 'pulled_needs_review'
   | 'smoking_gun_ready'
   | 'cleared_by_evidence'
+  | 'filed_standing'
   | 'confirmed_culprit';
+
+export interface MatchedAccusation {
+  accusation_id: string;
+  name: string;
+  employee_id?: string;
+  correct: boolean | null;
+}
 
 export interface NextRecommendedPull {
   lead_id: string;
@@ -113,6 +121,7 @@ export interface Lead {
   smoking_guns: { code: string; label: string }[];
   corroborating_detectors?: string[];
   resolution_status?: LeadResolutionStatus;
+  matched_accusation?: MatchedAccusation | null;
   entity_key?: string;
   voi_score?: number;
   voi_reason?: string;
@@ -126,6 +135,144 @@ export interface LeadsResponse {
   next_recommended_pull?: NextRecommendedPull | null;
   category_posteriors?: Record<string, CategoryPosterior>;
   pending_leads_count?: number;
+}
+
+export interface DetectorSample {
+  lead_id: string;
+  title: string;
+  category: string;
+  score: number;
+  materiality: number;
+  tx_count: number;
+  sample_entry_id: string | null;
+}
+
+export interface DetectorTrace {
+  index: number;
+  fn_name: string;
+  name: string;
+  family: string;
+  method_type: string;
+  scope_source: string;
+  rows_scanned: number;
+  summary: string;
+  raw_hits: number;
+  surviving_leads: number;
+  elapsed_ms: number;
+  error: string | null;
+  top_samples: DetectorSample[];
+}
+
+export interface PipelineTrace {
+  dataset: DatasetName;
+  funnel: {
+    ledger_lines: number;
+    journal_entries: number;
+    detectors_run: number;
+    detectors_with_hits: number;
+    raw_detector_hits: number;
+    merged_duplicates: number;
+    corroborated_leads: number;
+    final_leads: number;
+    fusion_ms: number;
+    voi_picker_ms: number;
+    total_elapsed_ms: number;
+  };
+  source_counts: Record<string, number>;
+  policy_thresholds: Record<string, any>;
+  detectors: DetectorTrace[];
+  category_posteriors: Record<string, CategoryPosterior>;
+  next_recommended_pull?: NextRecommendedPull | null;
+  pending_leads_count?: number;
+}
+
+export type AutonomyMode = 'manual' | 'assisted' | 'autonomous';
+
+export interface AutonomySettings {
+  mode: AutonomyMode;
+  maxUnitsPerRun: number;
+  autoClearLookalikes: boolean;
+  requireMultiDocForAutoAccuse: boolean;
+}
+
+export interface EvidenceChainItem {
+  step: string;
+  detail: string;
+}
+
+export interface DocumentProposal {
+  lead_id: string;
+  entity_name: string;
+  category: string;
+  score: number;
+  voi_score: number;
+  voi_reason: string;
+  materiality: number;
+  entry_id: string;
+  posting_date: string;
+  source: string;
+  memo: string;
+  total_debit: number;
+  already_retrieved: boolean;
+  cost_units: number;
+  has_disclosure: boolean;
+  evidence_chain: EvidenceChainItem[];
+}
+
+export interface AccusationProposal {
+  lead_id: string | null;
+  entity_name: string;
+  category: string;
+  entry_id: string;
+  suspect: {
+    person_id: string;
+    employee_no: string;
+    name: string;
+    title: string;
+    department: string;
+    classification: string;
+    classification_label: string;
+    independent_doc_types: number;
+    benefit: string[];
+    knowledge: string[];
+  };
+  innocent_staff: {
+    person_id: string;
+    name: string;
+    title: string;
+    classification_label: string;
+  }[];
+  transaction_ids: string[];
+  document_ids: string[];
+  cited_documents: { document_id: string; filename: string; content_type: string }[];
+  total_amount: number;
+  draft_reasoning: string;
+  evidence_chain: EvidenceChainItem[];
+  checks: EvidenceCheck[];
+  auto_accuse_eligible: boolean;
+  auto_accuse_reason: string;
+}
+
+export interface AutopilotProposalResponse {
+  dataset: DatasetName;
+  pending_leads_count: number;
+  pending_accusations: AccusationProposal[];
+  next_document: DocumentProposal | null;
+}
+
+export interface AutopilotStepResponse {
+  done: boolean;
+  outcome: 'cleared_innocent' | 'proposal_ready' | 'auto_accused' | 'needs_review' | 'no_more_leads';
+  lead_id?: string | null;
+  entity_name?: string;
+  category?: string;
+  entry_id?: string;
+  metered_units_spent: number;
+  documents_count?: number;
+  message?: string;
+  verdict?: EvidenceVerdict;
+  proposal?: AccusationProposal | null;
+  accusation_result?: any;
 }
 
 export interface LedgerEntry {

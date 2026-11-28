@@ -838,8 +838,8 @@ class EvidenceAnalyzer:
                 {
                     "code": "delivery_substance",
                     "status": "pass" if "none recorded" not in disp_txt.lower() else "caution",
-                    "label": "Warehouse Shipment Confirmed" if "none recorded" not in disp_txt.lower() else "No Shipment Logged Yet",
-                    "detail": "Warehouse dispatch log confirms physical shipment of goods." if "none recorded" not in disp_txt.lower() else "Check whether advance-billing or bill-and-hold contract covers this invoice.",
+                    "label": "Warehouse Shipment Logged" if "none recorded" not in disp_txt.lower() else "No Shipment Logged Yet",
+                    "detail": "Warehouse dispatch log verifies physical shipment of goods." if "none recorded" not in disp_txt.lower() else "Check whether advance-billing or bill-and-hold contract covers this invoice.",
                     "document_id": disp_doc["document_id"],
                     "filename": disp_doc["filename"],
                 }
@@ -850,7 +850,7 @@ class EvidenceAnalyzer:
                 {
                     "code": "stage_billing_ok",
                     "status": "pass",
-                    "label": "Stage Billing Confirmed",
+                    "label": "Stage Billing Verified",
                     "detail": "Correspondence confirms the supplier bills equal instalments across completed stages of the same order.",
                     "document_id": corr_doc["document_id"],
                     "filename": corr_doc["filename"],
@@ -1006,7 +1006,7 @@ class EvidenceAnalyzer:
             reasons = "; ".join(c["label"] for c in fail_checks[:2])
             return {
                 "status": "fraud_indicated",
-                "headline": "Fraud Indicators Confirmed — Smoking-Gun Evidence Found",
+                "headline": "Fraud Indicated — Smoking-Gun Evidence Found",
                 "summary": (
                     f"{top_names + ': ' if top_names else ''}{reasons}. "
                     "Verify the failed checks below and pin the supporting documents before drafting an accusation."

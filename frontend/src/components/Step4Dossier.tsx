@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { Accusation, DatasetName, StaffMember } from '../types';
+import { InfoTooltip } from './InfoTooltip';
 import type { PersonAssessment } from './Step3InspectEvidence';
 
 interface Props {
@@ -204,6 +205,7 @@ export const Step4Dossier: React.FC<Props> = ({
 
   const standingCases = accusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
   const wrongCases = accusations.filter((a) => a.correct === false);
+  const withdrawnCases = accusations.filter((a) => Boolean(a.withdrawn));
   const totalFraudAmount = standingCases.reduce((sum, c) => sum + (c.total_amount || 0), 0);
 
   return (
@@ -215,9 +217,39 @@ export const Step4Dossier: React.FC<Props> = ({
             {mode === 'dossier' ? 'Filed Dossiers' : 'Draft Verdict'}
           </h1>
           <p className="mt-1 text-sm text-stone-500">
-            {mode === 'dossier'
-              ? `${standingCases.length} proven ${standingCases.length === 1 ? 'case' : 'cases'} · ${fmtMoney(totalFraudAmount)} total — click any entry or document to verify the source.`
-              : 'Cite the responsible person, ledger entries, and proving documents.'}
+            {mode === 'dossier' ? (
+              <>
+                <span className="font-medium text-emerald-800">
+                  {standingCases.length} {dataset === 'practice' ? 'API-confirmed' : 'standing'}
+                </span>
+                {wrongCases.length > 0 && (
+                  <>
+                    {' · '}
+                    <a
+                      href="#false-accusations"
+                      className="font-medium text-rose-700 underline decoration-rose-300 underline-offset-2 hover:text-rose-900"
+                    >
+                      {wrongCases.length} false {wrongCases.length === 1 ? 'accusation' : 'accusations'}
+                    </a>
+                  </>
+                )}
+                {withdrawnCases.length > 0 && (
+                  <>
+                    {' · '}
+                    <a
+                      href="#withdrawn-accusations"
+                      className="font-medium text-stone-600 underline decoration-stone-300 underline-offset-2 hover:text-stone-900"
+                    >
+                      {withdrawnCases.length} withdrawn
+                    </a>
+                  </>
+                )}
+                {' · '}
+                {fmtMoney(totalFraudAmount)} total — click any entry or document to verify the source.
+              </>
+            ) : (
+              'Cite the responsible person, ledger entries, and proving documents.'
+            )}
           </p>
         </div>
 
@@ -280,10 +312,28 @@ export const Step4Dossier: React.FC<Props> = ({
                       <span className="font-mono text-xs text-stone-400">
                         CASE {String(idx + 1).padStart(2, '0')}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
-                        <CheckCircle2 className="h-3 w-3" />
-                        {acc.correct === true ? 'Confirmed' : 'Standing'}
-                      </span>
+                      <InfoTooltip
+                        align="left"
+                        content={
+                          acc.correct === true
+                            ? 'Confirmed by the Audit Clue API (correct: true). This accusation has been verified as a real culprit.'
+                            : 'Submitted to the Audit Clue API and currently standing (not yet graded). Only API-verified cases with correct: true are marked Confirmed.'
+                        }
+                      >
+                        <span
+                          tabIndex={0}
+                          className={`inline-flex cursor-help items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+                            acc.correct === true
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : 'bg-stone-100 text-stone-700'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span className="underline decoration-dotted underline-offset-2">
+                            {acc.correct === true ? 'Confirmed' : 'Standing'}
+                          </span>
+                        </span>
+                      </InfoTooltip>
                       <span className="font-mono text-xs text-stone-500">#{acc.employee_id}</span>
                     </div>
                     <h2 className="mt-1 text-lg font-semibold text-stone-900">{acc.name}</h2>
@@ -362,16 +412,146 @@ export const Step4Dossier: React.FC<Props> = ({
           )}
 
           {wrongCases.length > 0 && (
-            <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-4 py-3 text-xs text-stone-500">
-              <span className="font-medium text-stone-600">Earlier false accusations ({wrongCases.length}):</span>{' '}
-              {wrongCases.map((w, i) => (
-                <span key={w.accusation_id} className="inline-flex items-center gap-1 ml-1.5">
-                  <XCircle className="h-3 w-3 text-rose-500" />
-                  {w.name}
-                  {i < wrongCases.length - 1 ? ',' : ''}
-                </span>
+            <section id="false-accusations" className="space-y-3 pt-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-stone-200 pt-5">
+                <div>
+                  <h2 className="text-base font-semibold text-stone-900">
+                    False Accusations ({wrongCases.length})
+                  </h2>
+                  <p className="text-xs text-stone-500">
+                    Accusations graded <code className="font-mono">correct: false</code> by the Audit Clue API — shown with who was accused and the submitted reasoning.
+                  </p>
+                </div>
+              </div>
+
+              {wrongCases.map((w, idx) => (
+                <article
+                  key={w.accusation_id}
+                  className="rounded-xl border border-rose-200/80 bg-rose-50/30 p-5 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-rose-200/60 pb-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-stone-400">
+                          FALSE {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <InfoTooltip
+                          align="left"
+                          content="The Audit Clue API returned correct: false for this accusation. Accusing an innocent employee costs points."
+                        >
+                          <span
+                            tabIndex={0}
+                            className="inline-flex cursor-help items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800"
+                          >
+                            <XCircle className="h-3 w-3" />
+                            <span className="underline decoration-dotted underline-offset-2">
+                              False (API: correct: false)
+                            </span>
+                          </span>
+                        </InfoTooltip>
+                        {w.employee_id && (
+                          <span className="font-mono text-xs text-stone-500">#{w.employee_id}</span>
+                        )}
+                      </div>
+                      <h3 className="mt-1 text-lg font-semibold text-stone-900">{w.name}</h3>
+                    </div>
+
+                    <div className="text-right">
+                      <div className="font-mono text-base font-semibold text-stone-800 tabular-nums">
+                        {fmtMoney(w.total_amount || 0)}
+                      </div>
+                      <div className="text-xs text-stone-500">
+                        {w.transaction_ids?.length || 0} entries · {w.cited_documents?.length || 0} docs
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-stone-500">Submitted Reasoning (Why Accused)</div>
+                    <p className="text-sm leading-relaxed whitespace-pre-wrap text-stone-700">
+                      {w.reasoning || w.message || 'No reasoning recorded.'}
+                    </p>
+                  </div>
+
+                  {((w.entry_summaries?.length || 0) > 0 || (w.cited_documents?.length || 0) > 0) && (
+                    <div className="grid grid-cols-1 gap-4 border-t border-rose-200/60 pt-3 md:grid-cols-2">
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Ledger Entries</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(w.entry_summaries || []).slice(0, 6).map((e) => (
+                            <button
+                              key={e.entry_id}
+                              type="button"
+                              onClick={() => onInspectEntry(e.entry_id)}
+                              className="rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs text-stone-700 transition hover:border-stone-900"
+                            >
+                              {e.entry_id} <span className="text-stone-400">· {fmtMoney(e.total_debit)}</span>
+                            </button>
+                          ))}
+                          {(w.entry_summaries?.length || 0) > 6 && (
+                            <span className="self-center font-mono text-xs text-stone-400">
+                              +{(w.entry_summaries?.length || 0) - 6} more
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Documents</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(w.cited_documents || []).slice(0, 6).map((d) => (
+                            <button
+                              key={d.document_id}
+                              type="button"
+                              onClick={() => setPreviewDoc(d)}
+                              className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs text-stone-700 transition hover:border-stone-900"
+                            >
+                              <FileText className="h-3 w-3 text-stone-400" />
+                              {d.filename}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </article>
               ))}
-            </div>
+            </section>
+          )}
+
+          {withdrawnCases.length > 0 && (
+            <section id="withdrawn-accusations" className="space-y-3 pt-4">
+              <div className="border-t border-stone-200 pt-5">
+                <h2 className="text-base font-semibold text-stone-900">
+                  Withdrawn Accusations ({withdrawnCases.length})
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Accusations previously submitted on {dataset} and later withdrawn.
+                </p>
+              </div>
+              {withdrawnCases.map((w) => (
+                <article
+                  key={w.accusation_id}
+                  className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-sm text-stone-900">{w.name}</span>
+                      {w.employee_id && <span className="font-mono text-xs text-stone-500">#{w.employee_id}</span>}
+                      <span className="rounded-full bg-stone-200 px-2 py-0.5 text-xs font-medium text-stone-700">
+                        Withdrawn
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs text-stone-500">
+                      {w.transaction_ids?.length || 0} entries
+                    </span>
+                  </div>
+                  {w.reasoning && (
+                    <p className="text-xs leading-relaxed text-stone-600">{w.reasoning}</p>
+                  )}
+                </article>
+              ))}
+            </section>
           )}
         </div>
       ) : (

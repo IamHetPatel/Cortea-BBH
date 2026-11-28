@@ -1,5 +1,8 @@
 import type {
   Accusation,
+  AutonomyMode,
+  AutopilotProposalResponse,
+  AutopilotStepResponse,
   DatasetName,
   EntryDetail,
   EvidenceGraph,
@@ -7,6 +10,7 @@ import type {
   LedgerEntry,
   OverviewData,
   PBCDocument,
+  PipelineTrace,
   StaffMember,
   SystemStatus,
 } from './types';
@@ -41,6 +45,8 @@ export const api = {
   getOverview: (ds: DatasetName) => apiFetch<OverviewData>(`/api/datasets/${ds}/overview`),
 
   getStatistics: (ds: DatasetName) => apiFetch<any>(`/api/datasets/${ds}/statistics`),
+
+  getPipeline: (ds: DatasetName) => apiFetch<PipelineTrace>(`/api/datasets/${ds}/pipeline`),
 
   getLeads: (ds: DatasetName, params?: { category?: string; severity?: string; q?: string; refresh?: boolean }) => {
     const sp = new URLSearchParams();
@@ -180,5 +186,26 @@ export const api = {
   withdrawAccusation: (ds: DatasetName, accusationId: string) =>
     apiFetch<any>(`/api/datasets/${ds}/accusations/${encodeURIComponent(accusationId)}`, {
       method: 'DELETE',
+    }),
+
+  getAutopilotProposal: (ds: DatasetName, excludeLeadIds: string[] = []) => {
+    const qs = excludeLeadIds.length > 0 ? `?exclude=${encodeURIComponent(excludeLeadIds.join(','))}` : '';
+    return apiFetch<AutopilotProposalResponse>(`/api/datasets/${ds}/autopilot/proposal${qs}`);
+  },
+
+  runAutopilotStep: (
+    ds: DatasetName,
+    payload: {
+      mode: AutonomyMode;
+      lead_id?: string | null;
+      entry_id?: string | null;
+      auto_submit_accusation?: boolean;
+      require_multi_doc?: boolean;
+      exclude_lead_ids?: string[];
+    },
+  ) =>
+    apiFetch<AutopilotStepResponse>(`/api/datasets/${ds}/autopilot/step`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };

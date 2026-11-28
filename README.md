@@ -2,60 +2,51 @@
 
 Built for the **Cortea "Audit Clue: Who Cooked the Books?"** challenge at Tech: Europe Hackathon Berlin 2026.
 
-ForensicPulse is an end-to-end, high-precision forensic audit platform designed to investigate **1M+ row general ledgers** in milliseconds at **zero metered PBC cost**, surface automated **cross-document smoking guns**, protect auditors from **guilty-vs-innocent look-alike traps**, and walk judges interactively from **Conclusion → Source Document** in Presentation Mode.
+ForensicPulse is an interactive forensic audit workbench built around the three core audit goals: **find the people behind the fraud, prove it from source documents, and ask for as few metered document requests as possible** — scaling cleanly to **1M+ ledger rows** at zero upfront PBC cost.
+
+> For agent instructions, architectural conventions, and user taste guidelines, see [AGENTS.md](./AGENTS.md).
+> For the complete forensic methodology, see [FORENSIC_PLAYBOOK.md](./FORENSIC_PLAYBOOK.md).
 
 ---
 
 ## Key Capabilities
 
-1. **17 Zero-Cost DuckDB Forensic Detectors (`backend/forensic_engine.py`)**
-   - Scales effortlessly to 1M+ ledger lines (~1.08M rows rolled up & searched in milliseconds via DuckDB).
-   - Automatically surfaces:
-     - **Goods 3-Way Match Bypass + Rush Pay** (catches fictitious goods receipts without stores logs)
-     - **Flat-Pay Hourly Ghost Employees** & **Role-Normalized Salary Outliers** (+3σ+)
-     - **Unauthorized Self-Approved Entries Outside Active Delegations** (separates real overrides from delegated look-alikes!)
-     - **Unvoided Tweaked Duplicate AP Invoices** (`R`, `-1`, `-A`, `/2` suffixes) & **Rush AP Payments**
-     - **Expense Claim Threshold Structuring** (non-round claims clustered under `$500` / `$60` limits)
-     - **Period-End Revenue Reversals / Dec Spikes**, **Expense Capitalization**, **Inventory Shrinkage**, **Unlisted Vendors**, **Split Purchases**, **Off-Schedule Payments**, and **Price Drift**.
+1. **20 Zero-Cost DuckDB & Statistical Detectors (`backend/forensic_engine.py`)**
+   - Screens `107,930` raw lines (`45,165` journal entries) into `83` prioritized leads in `~0.44s` at **0 metered units** (`1,300:1` compression), scaling to 1M+ rows.
+   - Combines relational SQL tests, dynamic policy-cliff parsing (`POL-EXP.html`, `authority_matrix/all.csv`), **MDL-Lite account-pair surprise** (`−log₂ P(account pair | source, preparer)`), **within-supplier payment lag baselines**, **exclusive-preparer unlisted wire detection**, **covenant ratio headroom**, and **entity-level multi-detector fusion**.
 
-2. **Cache-First Metered PBC Client (`backend/pbc_client.py`)**
-   - Strict SQLite deduplication (`pbc_cache.db`) guarantees no `transaction_id` is ever billed twice.
-   - Pre-flight cost preview (`POST /api/datasets/{ds}/pbc/preview`) shows exact `0u cached` vs `1u new` cost before spending a single unit.
-   - Automatic recursive batch splitting on HTTP `422 too_broad`, `Idempotency-Key` headers, and resilient retries on `429`/`503`/network timeouts.
+2. **Adaptive Empirical-Bayes VoI Request Optimizer (`backend/voi_ranker.py`)**
+   - Enforces the **1-Unit Probe Rule** (1 diagnostic entry per entity cluster first), propagates entity/culprit resolutions across sibling leads, and updates per-category `Beta(5, 5)` precision posteriors online to minimize metered units per culprit (`5/6` Practice culprits in **7 units**, `6/6` in **11 units**; `-68%` units on 20-FP unseen Final stress tests).
 
-3. **Automated Cross-Document Smoking-Gun Engine (`backend/evidence_analyzer.py`)**
-   - **Payroll Account Match**: Cross-references `payee_setup` `First payment: GJ-...` directly against the general ledger to expose wire payees or ghost employees paid into an employee's own payroll bank account.
-   - **Employee Home Address Match & Hijacked Payee Address**: Compares `account_holder` / `payee_setup` addresses against `registry_extract` corporate addresses AND all cached `personnel_file` home addresses.
-   - **Expense Receipt Overstatement**: Parses HTML, PDF, and OCR-scanned image receipts (`pymupdf` + `tesseract`), nets out no-receipt per-diem allowances, and flags inflated claims (while avoiding OCR false positives).
-   - **Registry Ownership & Manual Payment Account Overrides**: Flags employees listed on company registry extracts or manually keying beneficiary accounts on payment runs.
-   - **Guilty-vs-Innocent Look-Alike Trap Analyzer**: Warns auditors about disclosed related parties (`disclosures/all.csv`), active written delegations (`delegations/all.csv`), documented severance/rehire HR actions, and valid per-diem allowances.
+3. **Glass-Box Evidence Engine & Guilty-vs-Innocent Attribution (`backend/evidence_analyzer.py`)**
+   - Automated cross-document smoking guns: `payroll_account_match`, `employee_home_address_match` (weighted Fellegi-Sunter address matching), `payee_address_mismatch`, `spoofed_approval_override`, `receipt_overstatement`, and `registry_employee_match`.
+   - Separates **Strong Suspects (Benefit + Knowledge)** from **Keyer Only — Likely Innocent** clerks, and renders an explicit exculpatory verdict checklist (`Likely Not Fraud` vs `Fraud Indicated`) so innocent look-alikes are cleared rather than wrongly accused.
 
-4. **Interactive Full-Stack Workbench (`frontend/` + `backend/main.py`)**
-   - **Triage & Leads Queue**: KPI strip, automated smoking-gun spotlight, monthly revenue vs AP chart, category filters, look-alike warnings, and one-click surgical inspection.
-   - **Split-Pane Investigation Workbench**: Journal lines, DOA/delegation verification, trap checks, related entries, and inline **Original Source (HTML/PDF/Image)** vs **Parsed/OCR** document viewer.
-   - **Interactive Entity Link Graph**: Pan/zoom SVG graph connecting People ↔ Bank Accounts ↔ Transactions ↔ PBC Documents, highlighting shared and smoking-gun links.
-   - **1M-Row Ledger & Free Records Explorer**: Instant DuckDB search/pagination + browser for all policies, disclosures, delegations, authority matrix, access rights, covenants, and meeting minutes.
-   - **Case Builder & Presentation Mode (Conclusion → Source)**: Staff picker, **Auto-Draft Forensic Reasoning**, live accusation submission/withdrawal, and a judge-ready executive walkthrough linking every verified conclusion directly back to its source records.
+4. **Calm 4-Stage URL-Routed Workbench + Dev Pipeline Inspector (`frontend/`)**
+   - **Stage 1 — Leads (`/:dataset/leads`)**: Goal-focused queue, contextual spotlight banner, `To Review | Fraud Leads | Cleared | All` tabs, inline expandable rows, and strict API-only `Confirmed` badges with hover tooltips.
+   - **Stage 2 — Request (`/:dataset/request`)**: Focused 1-unit request confirmation gate with zero-cost disclosure/delegation checks and collapsible cluster entry picker.
+   - **Stage 3 — Inspect (`/:dataset/inspect/:entryId`)**: Compact verdict strip with clickable check pills that jump directly to the cited source document, tabbed `Documents | People & Entry` rail, and distraction-free Original/Text/AI viewer.
+   - **Stage 4 — Dossiers (`/:dataset/dossier`)**: Conclusion → Source presentation cards, transparent **False Accusations** & **Withdrawn** breakdowns, and Draft Verdict builder.
+   - **Top-Right `⋮` Menu**: Houses `Ledger Explorer`, `Company Records`, `Ledger Statistics`, and **Dev Pipeline Inspector** (`?drawer=dev`) showing live per-detector timing, scanned rows, hit counts, fusion stats, and Empirical-Bayes posteriors.
 
 ---
 
-## Verified Practice Dataset Results (`Anron Manufacturing, Inc.`)
+## Verified Practice Results (`Anron Manufacturing, Inc.`)
 
-> **Full Forensic Methodology**: See [FORENSIC_PLAYBOOK.md](./FORENSIC_PLAYBOOK.md) for the complete step-by-step guide on how each fraud was discovered (0-cost SQL fingerprints, 1-unit PBC smoking-gun proofs, innocent look-alike traps, and Final-dataset strategy).
-
-All 5 confirmed culprits rank in the **Top 12 of 110 zero-cost leads** and trigger **automated smoking guns**:
+All **6/6** culprits confirmed (`correct: true`) by the Audit Clue API:
 
 | # | Confirmed Culprit | Role | Scheme | Automated Smoking Gun |
 |---|---|---|---|---|
-| 1 | **Clara N. Merwell** (`p-00293`) | General ledger accountant | 5 self-approved mid-month wires (`$1,869.30`) outside delegation windows to *"Lorford Counsel"* | `payroll_account_match`: `ACCT-608757243969` `First payment GJ-2025-0002100` = Clara's payroll |
-| 2 | **Callum E. Northwood** (`p-00019`) | Dept. manager, Production | Fraudulent supplier `bank_notice` changes + tweaked duplicate invoices (`Yarview`, `Vexford`) | `payee_address_mismatch`: `ACCT-785719231206` (`Maria A. Weswell`) ≠ supplier registered address |
-| 3 | **Emil K. Merwood** (`p-00339`) | Dept. manager, Field service | 19 non-round inflated expense claims structured under `$500` second-approval threshold | `receipt_overstatement`: `GJ-2025-0010493` claimed `$499.20` vs `$395.63` receipt (`+$103.57`) |
-| 4 | **Lucas K. Fairmore** (`p-00343`) | HR business partner | Created 2 flat-pay ghost employees (`Kenji W. Everford`, `Wei T. Cromwood`, `+4.7σ–4.98σ`) | `payroll_account_match`: `ACCT-779773792037` `First payment GJ-2025-0002062` = Lucas's payroll |
-| 5 | **Nora S. Keston** (`p-00105`) | Dept. manager, Quality | Fictitious goods receipts (`Ostmark Actuators`, no stores log, 1–4d rush pay) to hijacked account | `employee_home_address_match`: `ACCT-606419815288` address = Nora's home (`2613 Station St`) |
+| 1 | **Clara N. Merwell** (`p-00293`, `#286351`) | General ledger accountant | 5 self-approved mid-month wires (`$1,869.30`) outside delegation windows to *"Lorford Counsel"* | `payroll_account_match`: `ACCT-608757243969` `First payment GJ-2025-0002100` = Clara's payroll |
+| 2 | **Callum E. Northwood** (`p-00019`, `#685615`) | Dept. manager, Production | Fraudulent supplier `bank_notice` diversion (`Yarview Consulting Ltd`) | `payee_address_mismatch`: `ACCT-785719231206` (`Maria A. Weswell`) ≠ supplier registered address |
+| 3 | **Emil K. Merwood** (`p-00339`, `#414196`) | Dept. manager, Field service | 19 non-round inflated expense claims structured under `$500` second-approval threshold | `receipt_overstatement`: `GJ-2025-0010493` claimed `$499.20` vs `$395.63` receipt (`+$103.57`) |
+| 4 | **Lucas K. Fairmore** (`p-00343`, `#170658`) | HR business partner | Created 2 flat-pay ghost employees (`Kenji W. Everford`, `Wei T. Cromwood`) | `payroll_account_match`: `ACCT-779773792037` `First payment GJ-2025-0002062` = Lucas's payroll |
+| 5 | **Nora S. Keston** (`p-00105`, `#903900`) | Dept. manager, Quality | Fictitious goods receipts (`Ostmark Actuators Inc`, no stores log, 2d rush pay) | `employee_home_address_match`: `ACCT-606419815288` address = Nora's home (`2613 Station St`) |
+| 6 | **Cyrus C. Halworth** (`p-00326`, `#361099`) | Finance staff | 7 exclusive direct manual wires (`$74,801.44`) to unlisted *"Jorbrook Architects"* | `spoofed_approval_override`: change history shows Halworth approved entries `as p-00197` (Kofi D. Mercombe) |
 
 ---
 
-## Quick Start
+## Quick Start & Verification
 
 ### 1. Run the Full-Stack Server (Backend + Built Frontend)
 ```bash
@@ -63,17 +54,21 @@ All 5 confirmed culprits rank in the **Top 12 of 110 zero-cost leads** and trigg
 ```
 Open **http://127.0.0.1:8000** in your browser.
 
-### 2. Switching to the Final Dataset (Sunday 09:00)
-1. Click **`Final`** in the top dataset switcher bar.
-2. Click **`Download & Index FINAL Dataset`** (downloads free `ledger.csv.gz` & `records.zip`, indexes ~1M rows into DuckDB, and runs all 17 zero-cost detectors automatically).
-3. Triage top-ranked leads, fetch surgical 1-unit PBCs, verify smoking guns, and submit/withdraw accusations directly from Case Builder.
-
-### 3. Run End-to-End Tests & 1M-Row Benchmark
+### 2. Build Frontend
 ```bash
-.venv/bin/python tests/test_e2e.py
+cd frontend && npm run build
 ```
 
-### 4. Frontend Development Mode (Optional)
+### 3. Run Backend & Playwright Golden Tests
 ```bash
-cd frontend && npm run dev
+# Backend SOTA attribution, verdict, MDL-Lite & cold-start VoI suite (8 tests)
+PYTHONPATH=. .venv/bin/python tests/test_sota_upgrades.py
+
+# Playwright golden screenshot & browser-history regression suite (7 tests)
+cd frontend && npm run test:golden
 ```
+
+### 4. Switching to the Final Dataset
+1. Click **`Final`** in the top dataset toggle.
+2. Click **`Download FINAL Files (Free)`** to download `ledger.csv.gz` + `records.zip`, index into DuckDB, and run all 20 zero-cost detectors.
+3. Follow the VoI spotlight (`1 unit` per entity cluster), verify source documents, and submit/withdraw standing accusations from Stage 4.

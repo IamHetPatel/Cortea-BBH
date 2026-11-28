@@ -92,6 +92,15 @@ class DraftReasoningBody(BaseModel):
     document_ids: list[str] = Field(default_factory=list)
 
 
+class AutopilotStepBody(BaseModel):
+    mode: str = Field("manual", description="manual | assisted | autonomous")
+    lead_id: str | None = None
+    entry_id: str | None = None
+    auto_submit_accusation: bool = False
+    require_multi_doc: bool = True
+    exclude_lead_ids: list[str] = Field(default_factory=list)
+
+
 # ------------------------------------------------------------------
 # Core Status & Dataset Sync
 # ------------------------------------------------------------------
@@ -215,6 +224,76 @@ def get_ledger_statistics(dataset: str) -> dict[str, Any]:
     return store.get_ledger_statistics()
 
 
+@app.get("/api/datasets/{dataset}/pipeline")
+def get_pipeline_trace(dataset: str) -> dict[str, Any]:
+    """Live per-detector telemetry showing how raw ledger lines reduce down to prioritized leads."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' is not downloaded yet.")
+
+    engine = ForensicEngine(store)
+    trace = engine.run_with_trace()
+
+    # Also compute live Empirical-Bayes category posteriors (0 API calls)
+    client = _get_client(ds)
+    cached_tx = client.get_cached_tx_ids()
+    analyzer = EvidenceAnalyzer(store, client)
+    graph = analyzer.build_evidence_graph()
+    sg_by_tx: dict[str, list[dict[str, Any]]] = {}
+    for sg in graph["smoking_guns"]:
+        for tx in sg.get("transaction_ids", []):
+            sg_by_tx.setdefault(tx, []).append(sg)
+
+    verdict_by_tx: dict[str, dict[str, Any]] = {}
+    all_cached = client.get_all_cached_documents()
+    home_idx = analyzer._extract_personnel_home_addresses(all_cached)
+    for tx_id in cached_tx:
+        det = store.get_entry_detail(tx_id)
+        if not det:
+            continue
+        tx_docs = client.get_documents_for_transactions([tx_id])
+        tx_sgs = list(sg_by_tx.get(tx_id, []))
+        tx_sgs.extend(analyzer._check_expense_receipt_delta(tx_id, tx_docs))
+        tx_sgs.extend(analyzer._check_payee_address_mismatch(tx_id, tx_docs, home_idx))
+        tx_traps = analyzer.evaluate_transaction_traps(tx_id, tx_docs)
+        tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
+        verdict_by_tx[tx_id] = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+
+    confirmed_tx_ids: set[str] = set()
+    confirmed_person_ids: set[str] = set()
+    accs: list[dict[str, Any]] = []
+    try:
+        accs = (client.list_accusations() or {}).get("accusations", [])
+        for a in accs:
+            if a.get("correct") is True and not a.get("withdrawn"):
+                for tx in a.get("transaction_ids") or []:
+                    confirmed_tx_ids.add(tx)
+                if a.get("employee_id"):
+                    confirmed_person_ids.add(str(a["employee_id"]).strip().lower())
+    except Exception:
+        pass
+
+    voi_meta = apply_adaptive_voi_ranking(
+        trace["leads"],
+        verdict_by_tx=verdict_by_tx,
+        confirmed_tx_ids=confirmed_tx_ids,
+        confirmed_person_ids=confirmed_person_ids,
+        accusations=accs,
+    )
+
+    return {
+        "dataset": ds,
+        "funnel": trace["funnel"],
+        "source_counts": trace["source_counts"],
+        "policy_thresholds": trace["policy_thresholds"],
+        "detectors": trace["detectors"],
+        "category_posteriors": voi_meta["category_posteriors"],
+        "next_recommended_pull": voi_meta["next_recommended_pull"],
+        "pending_leads_count": voi_meta["pending_leads_count"],
+    }
+
+
 # ------------------------------------------------------------------
 # Forensic Leads Triage
 # ------------------------------------------------------------------
@@ -295,10 +374,11 @@ def list_leads(
 
     confirmed_tx_ids: set[str] = set()
     confirmed_person_ids: set[str] = set()
+    accs: list[dict[str, Any]] = []
     try:
         accs = (client.list_accusations() or {}).get("accusations", [])
         for a in accs:
-            if a.get("correct") is True or (ds == "final" and not a.get("withdrawn")):
+            if a.get("correct") is True and not a.get("withdrawn"):
                 for tx in a.get("transaction_ids") or []:
                     confirmed_tx_ids.add(tx)
                 if a.get("employee_id"):
@@ -311,6 +391,7 @@ def list_leads(
         verdict_by_tx=verdict_by_tx,
         confirmed_tx_ids=confirmed_tx_ids,
         confirmed_person_ids=confirmed_person_ids,
+        accusations=accs,
     )
 
     return {
@@ -980,6 +1061,461 @@ def withdraw_accusation(dataset: str, accusation_id: str) -> dict[str, Any]:
         return client.withdraw_accusation(accusation_id)
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
+
+
+# ------------------------------------------------------------------
+# Autonomy / Human-in-the-Loop Autopilot Endpoints
+# ------------------------------------------------------------------
+def _extract_entity_label(lead: dict[str, Any]) -> str:
+    ent = lead.get("involved_entities") or {}
+    for key in ("name", "supplier", "payee", "doc_num", "preparer"):
+        val = ent.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    if ent.get("employee_no"):
+        return f"Employee #{ent['employee_no']}"
+    title = str(lead.get("title") or "")
+    return title.split(":", 1)[-1].split("(", 1)[0].strip() or "Unnamed Lead"
+
+
+def _build_document_evidence_chain(
+    store: DatasetStore,
+    lead: dict[str, Any],
+    entry_id: str,
+    already_retrieved: bool,
+) -> list[dict[str, str]]:
+    ent_name = _extract_entity_label(lead)
+    disc = lead.get("declared_disclosure") or []
+    det_detail = store.get_entry_detail(entry_id) if entry_id else None
+    doa = (det_detail or {}).get("doa_check") or {}
+
+    policy_note = (
+        f"Disclosure caution: {disc[0]['employee_raw']} declared {disc[0]['supplier_name']} ({disc[0]['nature']})."
+        if disc
+        else "No related-party disclosure on file in disclosures/all.csv."
+    )
+    if doa.get("self_approved"):
+        if doa.get("active_delegations"):
+            policy_note += " Self-approved during an active delegation window."
+        else:
+            policy_note += " Self-approved outside any active delegation window."
+
+    return [
+        {
+            "step": "1. Ledger Signal",
+            "detail": str(lead.get("description") or lead.get("title") or ""),
+        },
+        {
+            "step": "2. Free Policy & Control Check (0 units)",
+            "detail": policy_note,
+        },
+        {
+            "step": "3. 1-Unit VoI Selection",
+            "detail": (
+                f"Selected {entry_id} for {ent_name} ({lead.get('voi_reason') or 'highest expected information gain'}). "
+                + ("Documents are already retrieved (0 new units)." if already_retrieved else "Requesting 1 metered unit returns all linked entity/approval records.")
+            ),
+        },
+    ]
+
+
+def _build_accusation_proposal(
+    store: DatasetStore,
+    client: AuditClueClient,
+    analyzer: EvidenceAnalyzer,
+    lead: dict[str, Any] | None,
+    entry_id: str,
+    detail: dict[str, Any],
+    tx_docs: list[dict[str, Any]],
+    tx_sgs: list[dict[str, Any]],
+    tx_attrs: list[dict[str, Any]],
+    verdict: dict[str, Any],
+    *,
+    require_multi_doc: bool = True,
+) -> dict[str, Any] | None:
+    suspects = [a for a in tx_attrs if a.get("classification") in ("strong_suspect", "suspect")]
+    if not suspects:
+        return None
+    suspect = suspects[0]
+    innocent_staff = [a for a in tx_attrs if a.get("classification") == "keyer_only"]
+
+    # Gather proving documents (smoking-gun docs + flagged docs + core entity docs, max 15)
+    proving_doc_ids: list[str] = []
+    seen_d: set[str] = set()
+    for sg in tx_sgs:
+        did = sg.get("document_id")
+        if did and did not in seen_d:
+            seen_d.add(did)
+            proving_doc_ids.append(did)
+    for d in tx_docs:
+        if d.get("red_flags") and d["document_id"] not in seen_d:
+            seen_d.add(d["document_id"])
+            proving_doc_ids.append(d["document_id"])
+    for d in tx_docs:
+        if len(proving_doc_ids) >= 8:
+            break
+        if d["document_id"] not in seen_d:
+            seen_d.add(d["document_id"])
+            proving_doc_ids.append(d["document_id"])
+    proving_doc_ids = proving_doc_ids[:15]
+
+    doc_map = {d["document_id"]: d for d in tx_docs}
+    cited_documents = [
+        {
+            "document_id": did,
+            "filename": doc_map[did]["filename"],
+            "content_type": doc_map[did].get("content_type", ""),
+        }
+        for did in proving_doc_ids
+        if did in doc_map
+    ]
+
+    # Collect cluster transaction IDs (prioritizing the inspected entry + lead cluster)
+    tx_ids = list(dict.fromkeys([entry_id] + ((lead or {}).get("all_transaction_ids") or [])))[:50]
+    draft = analyzer.draft_accusation_reasoning(
+        person_id=suspect["person_id"],
+        transaction_ids=tx_ids,
+        document_ids=proving_doc_ids,
+    )
+    reasoning = draft.get("reasoning", "")
+    if innocent_staff:
+        reasoning += (
+            "\n\nOthers reviewed and ruled out as innocent:\n"
+            + "\n".join(
+                f"- {p['name']} ({p['person_id']}): Routine execution role with no personal financial benefit."
+                for p in innocent_staff[:4]
+            )
+        )
+
+    has_disclosure = bool((lead or {}).get("declared_disclosure"))
+    min_docs = 2 if require_multi_doc else 1
+    auto_ok = (
+        suspect.get("classification") == "strong_suspect"
+        and int(suspect.get("independent_doc_types") or 0) >= min_docs
+        and not has_disclosure
+        and len(tx_ids) >= 1
+        and len(proving_doc_ids) >= 1
+        and len(reasoning.strip()) >= 50
+    )
+
+    fail_checks = [c for c in (verdict.get("checks") or []) if c.get("status") == "fail"]
+    evidence_chain = [
+        {
+            "step": "1. Ledger Anomaly",
+            "detail": (lead or {}).get("description") or f"Flagged entry {entry_id} ({detail['entry']['memo']}).",
+        },
+        {
+            "step": "2. Cross-Document Proof",
+            "detail": "; ".join(f"{c['label']}: {c['detail']}" for c in fail_checks[:3]) or verdict.get("summary", ""),
+        },
+        {
+            "step": "3. Person Attribution (Benefit + Knowledge)",
+            "detail": (
+                f"{suspect['name']} ({suspect['person_id']}, {suspect['title']}) classified as {suspect['classification_label']} "
+                f"across {suspect.get('independent_doc_types', 0)} independent document type(s)."
+                + (
+                    f" Ruled out as innocent keyer(s): {', '.join(p['name'] for p in innocent_staff[:3])}."
+                    if innocent_staff
+                    else ""
+                )
+            ),
+        },
+    ]
+
+    return {
+        "lead_id": (lead or {}).get("lead_id"),
+        "entity_name": _extract_entity_label(lead) if lead else detail["entry"]["memo"],
+        "category": (lead or {}).get("category", "manual"),
+        "entry_id": entry_id,
+        "suspect": {
+            "person_id": suspect["person_id"],
+            "employee_no": suspect.get("employee_no") or draft.get("employee_id") or "",
+            "name": suspect["name"],
+            "title": suspect.get("title", ""),
+            "department": suspect.get("department", ""),
+            "classification": suspect.get("classification"),
+            "classification_label": suspect.get("classification_label"),
+            "independent_doc_types": suspect.get("independent_doc_types", 0),
+            "benefit": suspect.get("benefit", []),
+            "knowledge": suspect.get("knowledge", []),
+        },
+        "innocent_staff": [
+            {
+                "person_id": p["person_id"],
+                "name": p["name"],
+                "title": p.get("title", ""),
+                "classification_label": p.get("classification_label", "Keyer Only"),
+            }
+            for p in innocent_staff
+        ],
+        "transaction_ids": tx_ids,
+        "document_ids": proving_doc_ids,
+        "cited_documents": cited_documents,
+        "total_amount": draft.get("total_amount", detail["entry"]["total_debit"]),
+        "draft_reasoning": reasoning.strip(),
+        "evidence_chain": evidence_chain,
+        "checks": verdict.get("checks", []),
+        "auto_accuse_eligible": auto_ok,
+        "auto_accuse_reason": (
+            "Meets strict auto-file guardrails (Strong Suspect + Benefit & Knowledge + independent documents + no disclosure)."
+            if auto_ok
+            else "Requires human review (disclosure present, fewer than 2 independent doc types, or non-strong suspect)."
+        ),
+    }
+
+
+@app.get("/api/datasets/{dataset}/autopilot/proposal")
+def get_autopilot_proposal(
+    dataset: str,
+    exclude: str = Query("", description="Comma-separated lead_ids to skip (user-cleared)"),
+) -> dict[str, Any]:
+    """Return the next proposed 1-unit document request with its evidence chain + any ready accusation proposals (0 units)."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+
+    excluded = {x.strip() for x in exclude.split(",") if x.strip()}
+    leads_resp = list_leads(ds, category="", severity="", q="", refresh=False)
+    leads = leads_resp["leads"]
+    client = _get_client(ds)
+    analyzer = EvidenceAnalyzer(store, client)
+    cached_tx = client.get_cached_tx_ids()
+    graph = analyzer.build_evidence_graph()
+    sg_by_tx: dict[str, list[dict[str, Any]]] = {}
+    for sg in graph["smoking_guns"]:
+        for tx in sg.get("transaction_ids", []):
+            sg_by_tx.setdefault(tx, []).append(sg)
+    home_idx = analyzer._extract_personnel_home_addresses(client.get_all_cached_documents())
+
+    # 1. Build pending accusation proposals from smoking_gun_ready leads (0 extra units!)
+    pending_accusations: list[dict[str, Any]] = []
+    seen_suspects: set[str] = set()
+    for lead in leads:
+        if lead["lead_id"] in excluded:
+            continue
+        if lead.get("declared_disclosure"):
+            continue
+        if lead.get("resolution_status") != "smoking_gun_ready":
+            continue
+        pool = list(dict.fromkeys((lead.get("recommended_pbc_ids") or []) + (lead.get("all_transaction_ids") or [])))
+        pulled_tx = next((tx for tx in pool if tx in cached_tx), None)
+        if not pulled_tx:
+            continue
+        det = store.get_entry_detail(pulled_tx)
+        if not det:
+            continue
+        tx_docs = client.get_documents_for_transactions([pulled_tx])
+        tx_sgs = list(sg_by_tx.get(pulled_tx, []))
+        tx_sgs.extend(analyzer._check_expense_receipt_delta(pulled_tx, tx_docs))
+        tx_sgs.extend(analyzer._check_payee_address_mismatch(pulled_tx, tx_docs, home_idx))
+        tx_traps = analyzer.evaluate_transaction_traps(pulled_tx, tx_docs)
+        tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
+        verdict = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        prop = _build_accusation_proposal(
+            store, client, analyzer, lead, pulled_tx, det, tx_docs, tx_sgs, tx_attrs, verdict
+        )
+        if prop and prop["suspect"]["person_id"] not in seen_suspects:
+            seen_suspects.add(prop["suspect"]["person_id"])
+            pending_accusations.append(prop)
+        if len(pending_accusations) >= 5:
+            break
+
+    # 2. Next recommended 1-unit document pull (respecting excluded cleared leads)
+    pending_leads = [
+        l
+        for l in leads
+        if l.get("resolution_status") == "pending"
+        and l["lead_id"] not in excluded
+        and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
+    ]
+    pending_leads.sort(
+        key=lambda l: (-float(l.get("voi_score") or 0), -float(l.get("score") or 0), -float(l.get("materiality") or 0))
+    )
+
+    next_doc = None
+    if pending_leads:
+        top = pending_leads[0]
+        eid = (top.get("recommended_pbc_ids") or top.get("all_transaction_ids"))[0]
+        already_retrieved = eid in cached_tx
+        det = store.get_entry_detail(eid)
+        entry = (det or {}).get("entry") or {}
+        next_doc = {
+            "lead_id": top["lead_id"],
+            "entity_name": _extract_entity_label(top),
+            "category": top["category"],
+            "score": top["score"],
+            "voi_score": top.get("voi_score", top["score"]),
+            "voi_reason": top.get("voi_reason", ""),
+            "materiality": top.get("materiality", 0),
+            "entry_id": eid,
+            "posting_date": entry.get("posting_date", ""),
+            "source": entry.get("source", ""),
+            "memo": entry.get("memo", ""),
+            "total_debit": entry.get("total_debit", top.get("materiality", 0)),
+            "already_retrieved": already_retrieved,
+            "cost_units": 0 if already_retrieved else 1,
+            "has_disclosure": bool(top.get("declared_disclosure")),
+            "evidence_chain": _build_document_evidence_chain(store, top, eid, already_retrieved),
+        }
+
+    return {
+        "dataset": ds,
+        "pending_leads_count": len(pending_leads),
+        "pending_accusations": pending_accusations,
+        "next_document": next_doc,
+    }
+
+
+@app.post("/api/datasets/{dataset}/autopilot/step")
+def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
+    """Execute one surgical 1-unit PBC step: load documents, evaluate verdict, and optionally auto-file accusation."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+
+    client = _get_client(ds)
+    leads_resp = list_leads(ds, category="", severity="", q="", refresh=False)
+    leads = leads_resp["leads"]
+    excluded = set(body.exclude_lead_ids or [])
+
+    target_lead: dict[str, Any] | None = None
+    target_entry_id = body.entry_id
+
+    if body.lead_id:
+        target_lead = next((l for l in leads if l["lead_id"] == body.lead_id), None)
+    if not target_lead and not target_entry_id:
+        pending = [
+            l
+            for l in leads
+            if l.get("resolution_status") == "pending"
+            and l["lead_id"] not in excluded
+            and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
+        ]
+        pending.sort(
+            key=lambda l: (
+                -float(l.get("voi_score") or 0),
+                -float(l.get("score") or 0),
+                -float(l.get("materiality") or 0),
+            )
+        )
+        if not pending:
+            return {
+                "done": True,
+                "outcome": "no_more_leads",
+                "metered_units_spent": 0,
+                "message": "No pending leads remain to request.",
+            }
+        target_lead = pending[0]
+
+    if not target_entry_id and target_lead:
+        pool = (target_lead.get("recommended_pbc_ids") or []) + (target_lead.get("all_transaction_ids") or [])
+        if not pool:
+            raise HTTPException(status_code=400, detail="Selected lead has no ledger entries to request.")
+        target_entry_id = pool[0]
+
+    assert target_entry_id is not None
+
+    # 1. Fetch 1-unit PBC bundle (cache-first)
+    try:
+        pbc_res = client.fetch_pbc([target_entry_id], download_docs=True)
+    except PBCClientError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
+
+    # 2. Analyze the newly retrieved documents
+    analyzer = EvidenceAnalyzer(store, client)
+    det = store.get_entry_detail(target_entry_id)
+    if not det:
+        raise HTTPException(status_code=404, detail=f"Entry '{target_entry_id}' not found in ledger.")
+
+    graph = analyzer.build_evidence_graph()
+    tx_docs = client.get_documents_for_transactions([target_entry_id])
+    tx_sgs = [sg for sg in graph["smoking_guns"] if target_entry_id in sg.get("transaction_ids", [])]
+    home_idx = analyzer._extract_personnel_home_addresses(client.get_all_cached_documents())
+    tx_sgs.extend(analyzer._check_expense_receipt_delta(target_entry_id, tx_docs))
+    tx_sgs.extend(analyzer._check_payee_address_mismatch(target_entry_id, tx_docs, home_idx))
+    tx_traps = analyzer.evaluate_transaction_traps(target_entry_id, tx_docs)
+    tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
+    verdict = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+
+    entity_name = _extract_entity_label(target_lead) if target_lead else det["entry"]["memo"]
+    units_spent = int(pbc_res.get("metered_units_spent_now") or 0)
+
+    # 3. Determine outcome based on evidence verdict + autonomy mode
+    proposal = None
+    accusation_result = None
+    outcome = "needs_review"
+
+    if verdict.get("status") == "likely_not_fraud":
+        outcome = "cleared_innocent"
+    elif verdict.get("status") == "fraud_indicated":
+        proposal = _build_accusation_proposal(
+            store,
+            client,
+            analyzer,
+            target_lead,
+            target_entry_id,
+            det,
+            tx_docs,
+            tx_sgs,
+            tx_attrs,
+            verdict,
+            require_multi_doc=body.require_multi_doc,
+        )
+        outcome = "proposal_ready" if proposal else "needs_review"
+
+        # Strict Autonomous mode auto-submission ONLY when explicitly enabled AND all guardrails pass
+        if (
+            body.mode == "autonomous"
+            and body.auto_submit_accusation
+            and proposal
+            and proposal.get("auto_accuse_eligible")
+        ):
+            # Guard against duplicate accusation for the same person
+            already_accused = False
+            try:
+                existing_accs = (client.list_accusations() or {}).get("accusations", [])
+                suspect_emp = str(proposal["suspect"].get("employee_no") or "").strip().lower()
+                suspect_name = str(proposal["suspect"].get("name") or "").strip().lower()
+                for a in existing_accs:
+                    if a.get("withdrawn"):
+                        continue
+                    if (suspect_emp and str(a.get("employee_id") or "").strip().lower() == suspect_emp) or (
+                        suspect_name and str(a.get("name") or "").strip().lower() == suspect_name
+                    ):
+                        already_accused = True
+                        break
+            except Exception:
+                pass
+
+            if not already_accused:
+                try:
+                    accusation_result = client.accuse(
+                        name=proposal["suspect"]["name"],
+                        employee_id=proposal["suspect"].get("employee_no") or proposal["suspect"]["person_id"],
+                        transaction_ids=proposal["transaction_ids"],
+                        document_ids=proposal["document_ids"],
+                        reasoning=proposal["draft_reasoning"],
+                    )
+                    outcome = "auto_accused"
+                except PBCClientError as exc:
+                    accusation_result = {"error": str(exc.payload)}
+                    outcome = "proposal_ready"
+
+    return {
+        "done": False,
+        "outcome": outcome,
+        "lead_id": target_lead["lead_id"] if target_lead else None,
+        "entity_name": entity_name,
+        "category": target_lead["category"] if target_lead else det["entry"]["source"],
+        "entry_id": target_entry_id,
+        "metered_units_spent": units_spent,
+        "documents_count": len(tx_docs),
+        "verdict": verdict,
+        "proposal": proposal,
+        "accusation_result": accusation_result,
+    }
 
 
 # ------------------------------------------------------------------
