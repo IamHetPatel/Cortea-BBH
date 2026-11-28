@@ -996,12 +996,21 @@ CROSS_DETECTOR = ("cross_detector", detect_cross)
 
 
 # ------------------------------------------------------------------------------- run, write
+def register_more() -> None:
+    """Append engine.detect_more's detectors (splits, price drift, costs as assets, ...) to DETECTORS once.
+    Imported here, not at the top, because detect_more imports this module."""
+    from engine import detect_more
+    have = {n for n, _ in DETECTORS}
+    DETECTORS.extend(item for item in detect_more.DETECTORS if item[0] not in have)
+
+
 def run_detectors(con: sqlite3.Connection, only: Optional[Sequence[str]] = None,
                   strict: bool = True) -> Tuple[Dict[str, List[Lead]], List[str]]:
     """Run the detectors; return ({detector: leads}, warnings). Nothing is written.
 
     strict=False (the CLI) keeps going when one detector raises and reports it as a warning.
     """
+    register_more()
     ctx = Ctx(con)
     results: Dict[str, List[Lead]] = {}
     for name, fn in DETECTORS:
@@ -1054,6 +1063,7 @@ def format_summary(con: sqlite3.Connection, results: Dict[str, List[Lead]], warn
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI: run every detector, store the leads, print the summary and the top 25 hypotheses."""
+    register_more()
     parser = argparse.ArgumentParser(prog="python3 -m engine.detect_free", description=__doc__.split("\n")[0])
     parser.add_argument("dataset", help="folder under data/, e.g. practice")
     parser.add_argument("--dry-run", action="store_true", help="print the leads, write nothing")
