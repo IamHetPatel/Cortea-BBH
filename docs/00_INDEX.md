@@ -5,6 +5,9 @@ Read in this order. Each file is one layer; lower layers depend on the ones abov
 | Layer | File | What it holds | Owner |
 |---|---|---|---|
 | start | `11_handoff.md` | **Fresh session? Start here.** Current state, rules, next steps. | Het |
+| start | `../ENGINE.md` | **Bringing the engine into another backend (e.g. Dominik's)?** What to take, the decision contract, library and sidecar use, the rules against overfitting. | Het |
+| start | `../eval/README.md` | The checks to run before any engine commit: planted innocents, practice scoreboard, label rewording, no practice names in `engine/`. | Het |
+| start | `../SECURITY.md` | Security controls with the file that enforces each; Aikido scan and Zen. | Het |
 | start | `01_simple_flow.md` | **Read this first.** The whole plan in plain words, one page. | Het |
 | start | `02_pipeline_diagram.md` | Mermaid diagram of the whole pipeline, plus one lead worked through. | Het |
 | 0 | `../BBH_Cortea_context.md` | Event, rules, brief, team, partners. Source of truth for event rules and the team. For portal, API and data facts, `15_portal_and_data.md` wins. | Het |

@@ -1,6 +1,6 @@
 # Handoff: where the engine stands
 
-Read this first in a fresh session, then `docs/33_engine_confidence.md` (§5a gate guards, §5b recall rules, §5c robustness). Updated 29 Nov, early morning.
+Read this first in a fresh session, then `docs/33_engine_confidence.md` (§5a gate guards, §5b recall rules, §5c robustness). Updated 29 Nov, ~01:00. Bringing the engine into Dominik's backend: read `ENGINE.md` first.
 
 ## Rules that always apply
 - Commits are authored by IamHetPatel only. **Never add a Claude co-author line.** Branch: `work-by-Het`.
@@ -30,7 +30,7 @@ Read this first in a fresh session, then `docs/33_engine_confidence.md` (§5a ga
   - The planted-innocent harness gives 0 accusable.
   - Labels reworded with synonyms: still 6/0. Before the canonical label layer this dropped to 0/6.
   - A held-out synonym set: 6/0.
-- **Tests:** `python3 -m unittest discover -s tests` → **422 passing**.
+- **Tests:** `python3 -m unittest discover -s tests` → **427 passing**. **Before any engine commit:** `python3 eval/run_all.py` must end with `ALL CHECKS PASSED`.
 - **Practice units:** about 38 metered (29 in our `request_log`, 9 by teammates); they don't count. No accusation sent by us.
 
 ## Pipeline (all idempotent, no network unless stated)
@@ -53,9 +53,14 @@ After any rule change: `python3 -m engine.evidence <ds> --reset`, then run `dete
 3. **More document rules from Cortea's scheme list** (§5c): delivery to an employee's home, one account behind two counterparties, switched-and-restored, pay after leaving, onboarded-and-accepted, counted-and-approved.
 4. **Free-data detectors for Final-only families** (`engine/detect_more.py`, §5c): splits, price drift, costs as assets, asset relief, round trips, purchase cut-off, reciprocal approvals, delegation scope. 0 leads on practice; each catches a planted scheme and leaves its decoy alone.
 5. **Knowledge graph** (`engine/kg.py`) and **Dev's UI wired to the engine** (`engine/ui_api.py`, Practice-live mode, accuse only when the gate says accusable, every attempt logged).
+6. **`eval/` suite** (`eval/README.md`): planted innocents, practice scoreboard with cold-start ranks, label rewording, and a unit test that fails if a practice name or id appears in `engine/` (it caught one id in a docparse comment).
+7. **Planner discovery window** scales with the expected culprit count: 6 on practice, 20 on the Final (one unit per no-person lead; 3 of the 6 practice culprits were found this way).
+8. **Aikido** (`SECURITY.md`, `docs/80_partner_tech.md` §3): `python3 -m engine.secure` runs the API under Zen. The engine has no third-party Python dependencies; `npm audit` is at 0. **Still to do, needs a GitHub sign-in:** connect the repo at app.aikido.dev, fix findings, screenshot the report.
+9. **UI:** proof-slot verdict strip, people-on-case cards, gated accusation checklist, recommended request, entity graph, `/present` mode (demo: case 31, Halworth). `units spent` now counts held or requested entries (was 0 of 29).
+10. **`ENGINE.md`** for Dominik's agent: what to take, the contract, library and sidecar use, overfitting rules, what is and is not validated.
 
 ## Sunday runbook
-1. **08:30 freeze.** `git pull`, run the tests, then `python3 -m engine.api practice` and open the UI to check it renders.
+1. **08:30 freeze.** `git pull`, run `python3 eval/run_all.py`, then `python3 -m engine.api practice` and open the UI to check it renders.
 2. **09:00: the Final dataset folder must be named `final`.** The prior uses 20 culprits only for that name.
 3. Run `load`, `docparse`, `llm --extract`, `detect_free`, `detect_docs`, `evidence` on `final`. **Before any request**, read:
    - the loader's "memo shapes that matched no pattern" and party-resolution tables;
