@@ -60,6 +60,7 @@ export interface AuditClueAdapter {
   ): Promise<LedgerQueryResult>;
   getSampleFixtureDocuments(): Doc[];
   getSampleFixtureQueue(): RequestQueueItem[];
+  getPlannedRequests(dataset: DatasetId, limit?: number): Promise<RequestQueueItem[]>;
   getUsage(dataset: DatasetId): Promise<Usage>;
   requestPbcBatch(
     dataset: DatasetId,
@@ -441,6 +442,10 @@ class FixtureAdapter implements AuditClueAdapter {
     return SAMPLE_FIXTURE_QUEUE;
   }
 
+  async getPlannedRequests(_dataset: DatasetId, _limit?: number): Promise<RequestQueueItem[]> {
+    return [];
+  }
+
   async getUsage(_dataset: DatasetId): Promise<Usage> {
     const ledgerSummary = await fetchRealPracticeSummary();
     return {
@@ -596,6 +601,34 @@ class LiveEngineAdapter implements AuditClueAdapter {
 
   getSampleFixtureQueue(): RequestQueueItem[] {
     return SAMPLE_FIXTURE_QUEUE;
+  }
+
+  async getPlannedRequests(_dataset: DatasetId, limit = 15): Promise<RequestQueueItem[]> {
+    try {
+      const raw = (await this.getJson(`/plan?n=${limit}`)) as {
+        plan?: {
+          entry_number?: string;
+          person?: string;
+          party?: string;
+          slot?: string;
+          score?: number;
+          reason?: string;
+        }[];
+      };
+      return (raw.plan ?? [])
+        .filter((item) => Boolean(item.entry_number))
+        .map((item) => ({
+          id: `plan-${item.entry_number}`,
+          entryNumber: item.entry_number!,
+          personId: item.person || undefined,
+          rationale: item.reason || `Target slot ${item.slot ?? "S1"}`,
+          expectedGain: Math.max(0.05, Math.min(1, Number(item.score ?? 0.25))),
+          status: "queued" as const,
+          isFixture: false,
+        }));
+    } catch {
+      return [];
+    }
   }
 
   async getUsage(_dataset: DatasetId): Promise<Usage> {

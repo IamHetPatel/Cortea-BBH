@@ -42,9 +42,9 @@ const DEMO_STEPS = [
   },
   {
     time: "1:55",
-    title: "Audit trail and scoreboard efficiency",
-    route: "/scoreboard",
-    body: "Finish on the Scoreboard to show metered efficiency versus the 45,165-unit naive baseline and print-ready case files for every standing finding.",
+    title: "Accusations and metered efficiency",
+    route: "/accusations",
+    body: "Finish on Accusations to review standing filings and metered efficiency versus the 45,165-unit naive baseline.",
   },
 ];
 
@@ -132,7 +132,7 @@ export function GuidedDemoOverlay() {
             <button
               type="button"
               onClick={() => goToStep(guidedDemoStep + 1)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-xs whitespace-nowrap"
             >
               <span>Next</span>
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -141,7 +141,7 @@ export function GuidedDemoOverlay() {
             <button
               type="button"
               onClick={() => setGuidedDemoOpen(false)}
-              className="btn btn-primary min-h-[2rem] px-2.5 text-[var(--text-xs)] whitespace-nowrap"
+              className="btn btn-primary min-h-[2rem] px-2.5 text-xs whitespace-nowrap"
             >
               <span>Finish</span>
             </button>

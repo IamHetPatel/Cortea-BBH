@@ -79,6 +79,12 @@ export function CommandCenterPage() {
     queryFn: () => adapter.getPeopleDirectory(dataset, { includeSampleFixture }),
   });
 
+  const { data: plannedRequests = [] } = useQuery({
+    queryKey: ["planned-requests", mode, dataset],
+    queryFn: () => adapter.getPlannedRequests(dataset, 25),
+    enabled: mode !== "fixture",
+  });
+
   const { data: evidenceLookup } = useQuery({
     queryKey: ["ledger-modal-lookup", mode, dataset, evidenceEntryId],
     queryFn: () =>
@@ -113,39 +119,77 @@ export function CommandCenterPage() {
   }, [evidenceEntryId, evidenceLookup]);
 
   const leads: Person[] = useMemo(() => {
-    const raw = peopleDir?.people ?? [];
-    const active = raw
-      .filter((p) => (p.entriesPrepared ?? 0) > 0 || (p.entriesApproved ?? 0) > 0 || p.isFixture)
-      .map((p) => {
-        const acc = sessionAccusations[p.id];
-        if (acc?.status === "standing") return { ...p, status: "accused" as const };
-        return p;
+    const dirById = new Map<string, Person>();
+    for (const p of peopleDir?.people ?? []) dirById.set(p.id, p);
+
+    const planEntryByPerson = new Map<string, string>();
+    for (const item of plannedRequests) {
+      if (item.personId && !planEntryByPerson.has(item.personId)) {
+        planEntryByPerson.set(item.personId, item.entryNumber);
+      }
+    }
+
+    let active: Person[];
+    if (data?.engineConnected && (data.people?.length ?? 0) > 0) {
+      // Deduplicate engine hypotheses by personId (preserving highest-ranked hypothesis order)
+      const seen = new Set<string>();
+      active = [];
+      for (const hypPerson of data.people) {
+        if (seen.has(hypPerson.id)) continue;
+        seen.add(hypPerson.id);
+        const dir = dirById.get(hypPerson.id);
+        const plannedEntry = planEntryByPerson.get(hypPerson.id);
+        const acc = sessionAccusations[hypPerson.id];
+        active.push({
+          ...dir,
+          ...hypPerson,
+          entriesPrepared: dir?.entriesPrepared ?? hypPerson.entriesPrepared ?? 0,
+          entriesApproved: dir?.entriesApproved ?? hypPerson.entriesApproved ?? 0,
+          citedEntries:
+            hypPerson.citedEntries.length > 0
+              ? hypPerson.citedEntries
+              : plannedEntry
+                ? [plannedEntry]
+                : dir?.citedEntries ?? [],
+          status: acc?.status === "standing" ? ("accused" as const) : hypPerson.status,
+        });
+      }
+    } else {
+      const raw = peopleDir?.people ?? [];
+      active = raw
+        .filter((p) => (p.entriesPrepared ?? 0) > 0 || (p.entriesApproved ?? 0) > 0 || p.isFixture)
+        .map((p) => {
+          const acc = sessionAccusations[p.id];
+          if (acc?.status === "standing") return { ...p, status: "accused" as const };
+          return p;
+        });
+      active.sort((a, b) => {
+        const rank = (p: Person) =>
+          p.status === "ready"
+            ? 4
+            : p.status === "accused"
+              ? 3
+              : p.severity === "high"
+                ? 2
+                : p.severity === "medium"
+                  ? 1
+                  : 0;
+        const diff = rank(b) - rank(a);
+        if (diff !== 0) return diff;
+        return (
+          (b.entriesPrepared ?? 0) +
+          (b.entriesApproved ?? 0) -
+          ((a.entriesPrepared ?? 0) + (a.entriesApproved ?? 0))
+        );
       });
-    active.sort((a, b) => {
-      const rank = (p: Person) =>
-        p.status === "ready"
-          ? 4
-          : p.status === "accused"
-            ? 3
-            : p.severity === "high"
-              ? 2
-              : p.severity === "medium"
-                ? 1
-                : 0;
-      const diff = rank(b) - rank(a);
-      if (diff !== 0) return diff;
-      return (
-        (b.entriesPrepared ?? 0) +
-        (b.entriesApproved ?? 0) -
-        ((a.entriesPrepared ?? 0) + (a.entriesApproved ?? 0))
-      );
-    });
+    }
+
     const q = search.trim().toLowerCase();
     if (!q) return active;
     return active.filter((p) =>
-      `${p.id} ${p.name} ${p.role} ${p.department}`.toLowerCase().includes(q),
+      `${p.id} ${p.name} ${p.role} ${p.department} ${p.summary ?? ""}`.toLowerCase().includes(q),
     );
-  }, [peopleDir, sessionAccusations, search]);
+  }, [data, peopleDir, plannedRequests, sessionAccusations, search]);
 
   function openLead(personId: string) {
     setTransitionPersonId(personId);

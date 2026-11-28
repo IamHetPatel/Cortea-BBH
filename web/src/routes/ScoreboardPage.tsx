@@ -1,86 +1,35 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Pause, Play, RotateCcw, SkipForward } from "lucide-react";
+import { ArrowRight, CheckCircle2, ShieldAlert, Undo2 } from "lucide-react";
 import { getAdapter } from "@/api/client";
 import { FixtureTag } from "@/components/FixtureTag";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useWorkspaceStore } from "@/store/workspaceStore";
 
-const REPLAY_TIMELINE = [
-  {
-    step: 1,
-    timestamp: "09:00:05 UTC",
-    label: "Ingested general ledger and company records zip",
-    detail: "Parsed 45,165 distinct entries and joined 350 real staff records (0 metered units).",
-    units: 0,
-  },
-  {
-    step: 2,
-    timestamp: "09:02:14 UTC",
-    label: "Ranked high-signal leads from free ledger fingerprints",
-    detail: "Identified candidate Entry numbers for targeted PBC verification.",
-    units: 0,
-  },
-  {
-    step: 3,
-    timestamp: "09:04:30 UTC",
-    label: "Requested first max-3 PBC batch with Idempotency-Key",
-    detail: "Sample fixture replay: 2 new Entry numbers requested, 1 cached entry excluded.",
-    units: 2,
-  },
-  {
-    step: 4,
-    timestamp: "09:05:12 UTC",
-    label: "Verified SHA-256 document checksum and extracted contradiction",
-    detail: "Document payee IBAN contradicted supplier master; neighbouring AP clerk cleared.",
-    units: 2,
-  },
-  {
-    step: 5,
-    timestamp: "09:06:00 UTC",
-    label: "Completed accusation gate checklist and human sign-off",
-    detail: "All 5 gate conditions met (dry-run only in Fixture mode).",
-    units: 2,
-  },
-];
-
 export function ScoreboardPage() {
-  const { mode, includeSampleFixture, sessionAccusations } = useWorkspaceStore();
+  const {
+    mode,
+    includeSampleFixture,
+    sessionAccusations,
+    withdrawSessionAccusation,
+  } = useWorkspaceStore();
   const dataset = mode === "final-live" ? "final" : "practice";
   const adapter = getAdapter(mode);
 
-  const [replayIndex, setReplayIndex] = useState(REPLAY_TIMELINE.length - 1);
-  const [playing, setPlaying] = useState(false);
+  const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const { data } = useQuery({
     queryKey: ["command-center", mode, dataset, includeSampleFixture],
     queryFn: () => adapter.getCommandCenter(dataset, { includeSampleFixture }),
   });
 
-  useEffect(() => {
-    if (!playing) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) {
-      setReplayIndex(REPLAY_TIMELINE.length - 1);
-      setPlaying(false);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setReplayIndex((prev) => {
-        if (prev >= REPLAY_TIMELINE.length - 1) {
-          setPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 1100);
-    return () => window.clearInterval(timer);
-  }, [playing]);
-
-  const standingCount = Object.values(sessionAccusations).filter(
+  const standingList = Object.values(sessionAccusations).filter(
     (a) => a.status === "standing",
-  ).length;
-  const wronglyAccused = Object.values(sessionAccusations).filter(
+  );
+  const standingCount = standingList.length;
+  const wronglyAccused = standingList.filter(
     (a) => a.practiceResult && !a.practiceResult.correct,
   ).length;
 
@@ -88,20 +37,50 @@ export function ScoreboardPage() {
   const naiveBaseline = data?.usage.naiveBaselineUnits ?? 45165;
   const people = data?.people ?? [];
 
+  async function handleWithdraw(personId: string, accusationId: string) {
+    setWithdrawingId(accusationId);
+    setFeedback(null);
+    try {
+      await adapter.withdrawAccusation(dataset, accusationId);
+      withdrawSessionAccusation(personId);
+      setFeedback(`Withdrew accusation ${accusationId}.`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not withdraw accusation.");
+    } finally {
+      setWithdrawingId(null);
+    }
+  }
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-rule pb-4">
-        <div className="min-w-0">
-          <h1>Scoreboard and Investigation Replay</h1>
-          <p className="mt-1 text-[var(--text-sm)] text-ink-2">
-            Tracks standing accusations, false-accusation precision, metered unit efficiency, and chronological replay for demo verification.
+    <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-5">
+        <div className="min-w-0 space-y-1.5">
+          <h1 className="editorial-headline text-ink">Accusations</h1>
+          <p className="text-[var(--text-sm)] text-ink-2">
+            Standing accusations, precision tracking, and metered unit efficiency versus the full-ledger baseline.
           </p>
         </div>
-        <FixtureTag />
+        {mode === "fixture" && includeSampleFixture && <FixtureTag />}
       </div>
 
+      {feedback && (
+        <div
+          role="status"
+          className="console-panel flex items-center justify-between gap-3 px-4 py-3 text-[var(--text-xs)] text-ink-2"
+        >
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="btn min-h-[2rem] px-2.5 text-xs"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Primary KPI strip */}
-      <section className="console-seam-grid grid-cols-2 lg:grid-cols-4" aria-label="Scoreboard figures">
+      <section className="console-seam-grid grid-cols-2 lg:grid-cols-4" aria-label="Accusation metrics">
         <div className="p-4">
           <p className="text-[var(--text-xs)] font-medium text-muted">
             Standing accusations
@@ -126,7 +105,7 @@ export function ScoreboardPage() {
           </p>
           <p className="stat-figure mt-1.5 text-ink">{meteredUnits.toLocaleString()}</p>
           <p className="mt-1 text-[var(--text-xs)] text-muted">
-            {mode === "fixture" ? "0 in Fixture mode" : "From GET /usage"}
+            {mode === "fixture" ? "0 in Fixture mode" : "From engine summary"}
           </p>
         </div>
         <div className="p-4">
@@ -142,7 +121,7 @@ export function ScoreboardPage() {
 
       {/* Hypothesis funnel */}
       <section className="console-panel p-5" aria-label="Hypothesis funnel">
-        <h2>Hypothesis funnel</h2>
+        <h2>Case status breakdown</h2>
         <p className="mt-1 text-[var(--text-xs)] text-muted">
           Counts reflect current workspace state (cleared colleagues are preserved as a first-class outcome).
         </p>
@@ -167,80 +146,100 @@ export function ScoreboardPage() {
         </div>
       </section>
 
-      {/* Investigation Replay */}
-      <section className="console-panel p-5 space-y-4" aria-label="Investigation replay">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Standing Accusations list */}
+      <section className="console-panel overflow-hidden" aria-label="Standing accusations">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule px-5 py-4">
           <div>
-            <h2>Investigation replay</h2>
+            <h2>Standing accusations</h2>
             <p className="mt-0.5 text-[var(--text-xs)] text-muted">
-              Chronological step-through of the audit workflow for backup demo recording.
+              Every filing requires cited Entry numbers, received Document IDs, and 50 to 4,000 characters of reasoning.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (replayIndex >= REPLAY_TIMELINE.length - 1) setReplayIndex(0);
-                setPlaying(!playing);
-              }}
-              className="btn btn-primary whitespace-nowrap"
-            >
-              {playing ? (
-                <>
-                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Pause</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Play replay</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPlaying(false);
-                setReplayIndex((i) => Math.min(REPLAY_TIMELINE.length - 1, i + 1));
-              }}
-              disabled={replayIndex >= REPLAY_TIMELINE.length - 1}
-              className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
-            >
-              <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Step</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPlaying(false);
-                setReplayIndex(0);
-              }}
-              className="btn min-h-[2rem] px-2.5 text-[var(--text-xs)]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reset</span>
-            </button>
-          </div>
+          <Link to="/" className="btn min-h-[2rem] px-3 text-xs no-underline whitespace-nowrap">
+            <span>Review leads</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
         </div>
 
-        <ol className="audit-spine space-y-3">
-          {REPLAY_TIMELINE.slice(0, replayIndex + 1).map((item) => (
-            <li key={item.step} className="console-well p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--text-xs)]">
-                <span className="measured text-cool">{item.timestamp}</span>
-                <span className="text-muted">
-                  Cumulative units: <strong className="num text-ink">{item.units}</strong>
-                </span>
+        {standingList.length === 0 ? (
+          <div className="p-10 text-center space-y-2.5">
+            <p className="text-[var(--text-sm)] font-medium text-ink">
+              No accusations filed yet
+            </p>
+            <p className="mx-auto max-w-[46ch] text-[var(--text-xs)] text-muted">
+              Open a lead on Case Home, verify supporting documents in the Evidence overlay, and use Prepare accusation when all proof slots are met.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-rule">
+            {standingList.map((acc) => (
+              <div key={acc.id} className="p-5 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[var(--text-sm)] font-medium text-ink">
+                        {acc.personName}
+                      </span>
+                      <span className="measured text-[var(--text-xs)] text-muted">
+                        {acc.personId}
+                      </span>
+                      {acc.isFixture && <FixtureTag />}
+                      {acc.practiceResult && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-[var(--radius-chip)] px-2 py-0.5 text-[var(--text-xs)] font-medium ${
+                            acc.practiceResult.correct
+                              ? "bg-ok-soft text-ok"
+                              : "bg-bad-soft text-bad"
+                          }`}
+                        >
+                          {acc.practiceResult.correct ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {acc.practiceResult.correct ? "Confirmed" : "Incorrect"} (
+                            {acc.practiceResult.entriesMatched}/{acc.practiceResult.entriesCited})
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[var(--text-xs)] text-ink-2 leading-relaxed">
+                      {acc.reasoning}
+                    </p>
+                  </div>
+
+                  {(mode === "final-live" || mode === "fixture") && (
+                    <button
+                      type="button"
+                      disabled={withdrawingId === acc.id}
+                      onClick={() => handleWithdraw(acc.personId, acc.id)}
+                      className="btn min-h-[2rem] px-3 text-xs whitespace-nowrap"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Withdraw</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 text-[var(--text-xs)] text-muted">
+                  <span>
+                    Entries:{" "}
+                    <span className="measured text-ink-2">
+                      {acc.entryNumbers.join(", ")}
+                    </span>
+                  </span>
+                  <span>
+                    Documents:{" "}
+                    <span className="measured text-cool">
+                      {acc.documentIds.join(", ")}
+                    </span>
+                  </span>
+                </div>
               </div>
-              <p className="mt-1 text-[var(--text-sm)] font-medium text-ink">
-                {item.label}
-              </p>
-              <p className="mt-0.5 text-[var(--text-xs)] text-ink-2">
-                {item.detail}
-              </p>
-            </li>
-          ))}
-        </ol>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

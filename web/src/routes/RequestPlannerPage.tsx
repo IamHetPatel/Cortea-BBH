@@ -74,23 +74,36 @@ export function RequestPlannerPage() {
     queryFn: () => adapter.getUsage(dataset),
   });
 
+  const { data: enginePlan = [] } = useQuery({
+    queryKey: ["planned-requests", mode, dataset],
+    queryFn: () => adapter.getPlannedRequests(dataset, 15),
+    enabled: mode !== "fixture",
+  });
+
   const allItems: RequestQueueItem[] = useMemo(() => {
-    const fixtureItems = includeSampleFixture
-      ? adapter.getSampleFixtureQueue().map((item) => ({
-          ...item,
-          status: cachedEntryIds.includes(item.entryNumber)
-            ? ("cached" as const)
-            : item.status,
-        }))
-      : [];
+    const fixtureItems =
+      mode === "fixture" && includeSampleFixture
+        ? adapter.getSampleFixtureQueue().map((item) => ({
+            ...item,
+            status: cachedEntryIds.includes(item.entryNumber)
+              ? ("cached" as const)
+              : item.status,
+          }))
+        : [];
+    const livePlanItems = enginePlan.map((item) => ({
+      ...item,
+      status: cachedEntryIds.includes(item.entryNumber)
+        ? ("cached" as const)
+        : item.status,
+    }));
     const merged = new Map<string, RequestQueueItem>();
-    for (const item of [...requestQueue, ...fixtureItems]) {
+    for (const item of [...requestQueue, ...livePlanItems, ...fixtureItems]) {
       if (!merged.has(item.entryNumber)) merged.set(item.entryNumber, item);
     }
     return Array.from(merged.values()).sort(
       (a, b) => b.expectedGain - a.expectedGain,
     );
-  }, [adapter, includeSampleFixture, requestQueue, cachedEntryIds]);
+  }, [adapter, mode, includeSampleFixture, requestQueue, enginePlan, cachedEntryIds]);
 
   function toggleSelect(entryNumber: string, isCached: boolean) {
     if (isCached) return;
@@ -136,10 +149,10 @@ export function RequestPlannerPage() {
   }
 
   return (
-    <div className="mx-auto max-w-[56rem] space-y-6 pb-24">
+    <div className="mx-auto max-w-[56rem] px-5 py-8 sm:px-10 space-y-6 pb-24">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1>Document Requests</h1>
+          <h1 className="editorial-headline text-ink">Document Requests</h1>
           <p className="mt-1 text-[var(--text-sm)] text-muted">
             Select up to 3 uncached Entry numbers per batch. Metered units spent:{" "}
             <strong className="num text-ink">
@@ -149,17 +162,19 @@ export function RequestPlannerPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {includeSampleFixture && <FixtureTag />}
-          <button
-            type="button"
-            onClick={() => setIncludeSampleFixture(!includeSampleFixture)}
-            className="btn min-h-[2.125rem] text-[var(--text-xs)] whitespace-nowrap"
-          >
-            <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{includeSampleFixture ? "Clear fixture" : "Load sample fixture"}</span>
-          </button>
-        </div>
+        {mode === "fixture" && (
+          <div className="flex items-center gap-2">
+            {includeSampleFixture && <FixtureTag />}
+            <button
+              type="button"
+              onClick={() => setIncludeSampleFixture(!includeSampleFixture)}
+              className="btn min-h-[2.125rem] text-xs whitespace-nowrap"
+            >
+              <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{includeSampleFixture ? "Clear fixture" : "Load sample fixture"}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {feedback && (
@@ -294,7 +309,7 @@ export function RequestPlannerPage() {
                 type="button"
                 disabled={submitting}
                 onClick={handleSubmitBatch}
-                className="btn btn-primary min-h-[2.125rem] px-4 text-[var(--text-xs)] whitespace-nowrap"
+                className="btn btn-primary min-h-[2.125rem] px-4 text-xs whitespace-nowrap"
               >
                 <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>

@@ -105,11 +105,11 @@ export function EvidenceLedgerPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-6xl px-5 py-8 sm:px-10 space-y-6">
       {/* Calm Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <h1>General Ledger</h1>
+          <h1 className="editorial-headline text-ink">General Ledger</h1>
           <p className="mt-1 text-[var(--text-sm)] text-muted">
             <span className="num text-ink-2">{data.filteredCount.toLocaleString()}</span> of{" "}
             <span className="num">{data.totalCount.toLocaleString()}</span> entries. Click any row to inspect fields and source documents.

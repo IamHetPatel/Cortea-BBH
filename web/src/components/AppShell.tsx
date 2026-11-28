@@ -26,7 +26,7 @@ const FLOW_STEPS = [
   { to: "/evidence", label: "Scan" },
   { to: "/", label: "Leads" },
   { to: "/requests", label: "Verify" },
-  { to: "/scoreboard", label: "Accuse" },
+  { to: "/accusations", label: "Accuse" },
 ];
 
 const MODES: { id: WorkspaceMode; label: string }[] = [
