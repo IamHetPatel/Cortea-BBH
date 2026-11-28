@@ -10,3 +10,5 @@ fixtures/live/
 *.sqlite
 .DS_Store
 data/
+.hallmark/
+web/public/data/practice-ledger-entries.json

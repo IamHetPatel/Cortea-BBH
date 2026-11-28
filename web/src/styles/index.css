@@ -1,0 +1,292 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (deal 2/3, seed cortea-audit-clue-forensic-f7ff·29b7448d·2026-11-28·r0)
+ * nav: top bar + collapsible rail · signature: evidence chain · states: loading, empty, error, full · console: graphite+paper · modes: light+dark
+ * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: R, kept dense tables responsive via mobile stacked rows and sticky-id scroll containers */
+
+@import url("./fonts.css");
+@import url("./tokens.css");
+@import url("./base.css");
+@import "tailwindcss";
+
+@theme {
+  --color-paper: var(--color-paper);
+  --color-paper-2: var(--color-paper-2);
+  --color-paper-3: var(--color-paper-3);
+  --color-ink: var(--color-ink);
+  --color-ink-2: var(--color-ink-2);
+  --color-muted: var(--color-muted);
+  --color-rule: var(--color-rule);
+  --color-rule-2: var(--color-rule-2);
+  --color-accent: var(--color-accent);
+  --color-accent-ink: var(--color-accent-ink);
+  --color-accent-soft: var(--color-accent-soft);
+  --color-focus: var(--color-focus);
+  --color-cool: var(--color-cool);
+  --color-cool-soft: var(--color-cool-soft);
+  --color-ok: var(--color-ok);
+  --color-ok-soft: var(--color-ok-soft);
+  --color-bad: var(--color-bad);
+  --color-bad-soft: var(--color-bad-soft);
+
+  --font-display: var(--font-display);
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-mono);
+
+  --radius-card: var(--radius-card);
+  --radius-pill: var(--radius-pill);
+  --radius-chip: var(--radius-chip);
+}
+
+@layer components {
+  /* Hero and stat focal figures */
+  .hero-figure {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-size: 2.5rem;
+    font-weight: 500;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+  }
+
+  .stat-figure {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-size: var(--text-2xl);
+    font-weight: 500;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+
+  /* Hairline panel grammar */
+  .console-panel {
+    background: var(--color-paper-2);
+    color: var(--color-ink);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-card);
+  }
+
+  .overlay-surface {
+    background: var(--color-paper-2);
+    color: var(--color-ink);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .console-well {
+    background: var(--color-paper-3);
+    color: var(--color-ink);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-pill);
+  }
+
+  .console-seam-grid {
+    display: grid;
+    gap: var(--rule-hair);
+    background: var(--color-rule);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+  }
+
+  .console-seam-grid > * {
+    background: var(--color-paper-2);
+  }
+
+  /* Interactive controls (eight states, state-only transitions) */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-xs);
+    min-height: 2.25rem;
+    padding: var(--space-xs) var(--space-sm);
+    border: var(--rule-hair) solid var(--color-rule-2);
+    border-radius: var(--radius-pill);
+    background: var(--color-paper-2);
+    color: var(--color-ink);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    transition-property: background-color, border-color, color, opacity, transform;
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .btn:hover:not(:disabled),
+  .btn.is-hover {
+    background: var(--color-paper-3);
+    border-color: var(--color-ink-2);
+  }
+
+  .btn:active:not(:disabled),
+  .btn.is-active {
+    transform: translateY(1px);
+  }
+
+  .btn:disabled,
+  .btn.is-disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .btn.is-focus {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  .btn.btn-primary {
+    background: var(--color-accent);
+    border-color: var(--color-accent);
+    color: var(--color-accent-ink);
+  }
+
+  .btn.btn-primary:hover:not(:disabled),
+  .btn.btn-primary.is-hover {
+    background: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink));
+    border-color: color-mix(in oklab, var(--color-accent) 88%, var(--color-ink));
+    color: var(--color-accent-ink);
+  }
+
+  .btn-destructive {
+    background: var(--color-paper-2);
+    border-color: var(--color-bad);
+    color: var(--color-bad);
+  }
+
+  .btn-destructive:hover:not(:disabled),
+  .btn-destructive.is-hover {
+    background: var(--color-bad-soft);
+    border-color: var(--color-bad);
+  }
+
+  .btn-success,
+  .btn.is-success {
+    background: var(--color-paper-2);
+    border-color: var(--color-ok);
+    color: var(--color-ok);
+  }
+
+  .btn-error,
+  .btn.is-error {
+    background: var(--color-paper-2);
+    border-color: var(--color-bad);
+    color: var(--color-bad);
+  }
+
+  /* Citation chips (strictly measured mono, app control height 32px) */
+  .citation-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2xs);
+    max-width: 100%;
+    min-height: 2rem;
+    padding: var(--space-2xs) var(--space-xs);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-chip);
+    background: var(--color-cool-soft);
+    color: var(--color-cool);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums slashed-zero;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    transition-property: background-color, border-color, color;
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .citation-chip:hover {
+    border-color: var(--color-cool);
+    background: color-mix(in oklab, var(--color-cool-soft) 78%, var(--color-cool));
+  }
+
+  .citation-chip--person {
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .citation-chip--person:hover {
+    border-color: var(--color-accent);
+  }
+
+  /* Hairline audit trail spine */
+  .audit-spine {
+    position: relative;
+    padding-left: var(--space-md);
+    border-left: var(--rule-hair) solid var(--color-rule-2);
+  }
+
+  /* Inputs (>= 3:1 field boundary contrast against surrounding panel) */
+  .console-input {
+    width: 100%;
+    min-height: 2.25rem;
+    padding: var(--space-xs) var(--space-sm);
+    border: var(--rule-hair) solid var(--color-muted);
+    border-radius: var(--radius-pill);
+    background: var(--color-paper-3);
+    color: var(--color-ink);
+    font-size: var(--text-sm);
+    transition-property: border-color, background-color;
+    transition-duration: var(--dur-micro);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .console-input:hover {
+    border-color: var(--color-ink-2);
+  }
+
+  .console-input:focus-visible {
+    border-color: var(--color-focus);
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  .skeleton-block {
+    background: var(--color-paper-3);
+    color: var(--color-muted);
+    border: var(--rule-hair) solid var(--color-rule);
+    border-radius: var(--radius-chip);
+    animation: pulse-subtle 1.6s var(--ease-in-out) infinite;
+  }
+}
+
+/* Printable Case File stylesheet (Screen 6) */
+@media print {
+  header,
+  aside,
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: var(--color-paper) !important;
+    color: var(--color-ink) !important;
+  }
+
+  main {
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .console-panel,
+  .console-well {
+    break-inside: avoid;
+    box-shadow: none !important;
+  }
+}
+
+/* Skeleton shimmer-free pulse */
+@keyframes pulse-subtle {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.75;
+  }
+}
