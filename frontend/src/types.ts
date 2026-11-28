@@ -190,7 +190,6 @@ export type AutonomyMode = 'manual' | 'assisted' | 'autonomous';
 
 export interface AutonomySettings {
   mode: AutonomyMode;
-  maxUnitsPerRun: number;
   autoClearLookalikes: boolean;
   requireMultiDocForAutoAccuse: boolean;
 }
@@ -211,8 +210,17 @@ export interface DocumentProposal {
   entry_id: string;
   posting_date: string;
   source: string;
+  doc_num?: string;
   memo: string;
+  preparer?: string;
+  approver?: string;
   total_debit: number;
+  lines?: { account: string; debit: number; credit: number }[];
+  doa_check?: {
+    self_approved: boolean;
+    over_limit: boolean;
+    approver_limit: number | null;
+  };
   already_retrieved: boolean;
   cost_units: number;
   has_disclosure: boolean;
@@ -258,6 +266,23 @@ export interface AutopilotProposalResponse {
   pending_leads_count: number;
   pending_accusations: AccusationProposal[];
   next_document: DocumentProposal | null;
+}
+
+export interface AccusationSafetyCheck {
+  verdict: 'safe_to_submit' | 'caution' | 'high_false_accusation_risk';
+  can_auto_accuse: boolean;
+  person_id: string;
+  person_name: string;
+  has_factual_contradiction: boolean;
+  contradictions: { code: string; label: string; detail: string; filename: string }[];
+  person_classification: string;
+  person_classification_label: string;
+  is_keyer_only: boolean;
+  independent_doc_types: number;
+  collusion_signals: { code: string; severity: string; label: string; detail: string; linked_actors?: string[] }[];
+  blockers: string[];
+  warnings: string[];
+  exculpatory_notes: string[];
 }
 
 export interface AutopilotStepResponse {

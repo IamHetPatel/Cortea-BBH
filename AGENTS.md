@@ -24,7 +24,7 @@ Capture and honor these recurring patterns from our collaboration:
 ### Visual & UX Taste
 - **Keep the warm-stone editorial aesthetic**: `#FAFAF9` canvas, `white` cards, `stone-900` ink/primary, `stone-500` muted secondary, `emerald` cleared/API-confirmed, `rose` fraud/smoking-gun, `amber` caution/metered cost, `Inter` + `JetBrains Mono` (`tabular-nums` for amounts/counts).
 - **Aggressively eliminate clutter**:
-  - Avoid walls of heavy bordered cards, redundant summary boxes, wrapping rows of 12+ pill filters, and blocking intermediate popups/modals.
+  - Avoid walls of heavy bordered cards, redundant summary boxes, wrapping rows of 12+ pill filters, unrequested extra knobs/budget caps, and blocking intermediate popups/modals.
   - Prefer calm spacing, clean horizontal scannable rows with inline expand-on-click details, centered single-column confirmation screens (Stage 2), and spacious 2-column reading workbenches (Stage 3).
   - Tuck power-user & developer tools neatly inside the top-right **`⋮` (3-dots) menu** (`Ledger Explorer`, `Company Records`, `Ledger Statistics`, `Dev Pipeline Inspector`) rather than crowding the main navigation bar.
 - **Browser-native navigation always works**:
@@ -69,7 +69,7 @@ Capture and honor these recurring patterns from our collaboration:
 - [App.tsx](frontend/src/App.tsx) — Shell, minimal top bar, `⋮` Tools & Developer menu, URL-synced route state.
 - [router.ts](frontend/src/router.ts) — Zero-dependency History API SPA router (`parseRoute`, `buildUrl`, `getDocumentTitle`).
 - [components/Step1Leads.tsx](frontend/src/components/Step1Leads.tsx) & [components/AutopilotCard.tsx](frontend/src/components/AutopilotCard.tsx) — Stage 1: Investigation Queue with 3-level Autonomy Control (`Manual Co-Pilot` proposing next doc + evidence chain, `Assisted` auto-loading docs & pausing for human accusation approval, `Full Autopilot` with strict guardrails), `To Review | Fraud Leads | Cleared | All`, inline expandable rows, and API-confirmed tooltips.
-- [components/AutonomySettingsModal.tsx](frontend/src/components/AutonomySettingsModal.tsx) — Settings dialog (accessible from `⋮` menu & Stage 1 `Change mode`) to configure autonomy level, unit budget cap, auto-clear look-alikes, and ≥2 independent doc-type guardrails.
+- [components/AutonomySettingsModal.tsx](frontend/src/components/AutonomySettingsModal.tsx) — Settings dialog (accessible from `⋮` menu & Stage 1 `Change mode`) to configure autonomy level, auto-clear look-alikes, and ≥2 independent doc-type guardrails.
 - [components/Step2RequestPBC.tsx](frontend/src/components/Step2RequestPBC.tsx) — Stage 2: Focused 1-Unit Request Gate with free-record checks and collapsible cluster entry picker.
 - [components/Step3InspectEvidence.tsx](frontend/src/components/Step3InspectEvidence.tsx) — Stage 3: Evidence Workbench (compact verdict strip with clickable document-jump check pills + tabbed `Documents | People & Entry` rail + spacious viewer).
 - [components/Step4Dossier.tsx](frontend/src/components/Step4Dossier.tsx) — Stage 4: Filed Dossiers (Conclusion → Source), full False Accusations & Withdrawn sections, and Draft Verdict builder.
@@ -120,4 +120,4 @@ cd frontend && npm run test:golden:update
 - **2026-11-28**: Adopted SOTA forensic upgrades (per-person Benefit/Knowledge/Opportunity attribution, MDL-Lite bit-surprise, Fellegi-Sunter address matching, quote-offset grounding, dynamic policy threshold parsing, covenant headroom).
 - **2026-11-28**: Discovered Culprit #6 (`Cyrus C. Halworth`) via generalizable exclusive-preparer manual wire detector (`#20`) + spoofed approval override check.
 - **2026-11-28**: Redesigned UI for calm editorial clarity, added History API URL routing, strict API-only `"Confirmed"` wording with `InfoTooltip`, full False Accusations reporting in Dossiers, consolidated `⋮` tools/dev menu, and live `Dev Pipeline Inspector` + Playwright golden visual regression tests.
-- **2026-11-28**: Added 3-level configurable **Autonomy Settings** (`Manual Co-Pilot` with evidence-chain doc proposals & 1-click step loading, `Assisted` auto-loading docs & pausing for human accusation approval, and `Full Autopilot` with budget cap & strict multi-doc guardrails) via `⋮` → `Autonomy Settings` and `/autopilot/proposal` + `/autopilot/step`.
+- **2026-11-28**: Added 3-level configurable **Autonomy Settings** (`Manual Co-Pilot` with evidence-chain doc proposals & 1-click step loading, `Assisted` auto-loading docs & pausing for human accusation approval, and `Full Autopilot` with strict multi-doc guardrails) via `⋮` → `Autonomy Settings` and `/autopilot/proposal` + `/autopilot/step`, plus hard Factual-Contradiction/Keyer-Only pre-submission safety gate and collusion-safe convergence detector.

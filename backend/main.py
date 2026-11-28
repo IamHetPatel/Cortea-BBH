@@ -1037,6 +1037,22 @@ def draft_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
     )
 
 
+@app.post("/api/datasets/{dataset}/accusations/preflight")
+def preflight_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
+    """Run the hard Factual-Contradiction + Keyer-Only + Collusion-Safe pre-submission safety check."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+    client = _get_client(ds)
+    analyzer = EvidenceAnalyzer(store, client)
+    return analyzer.evaluate_accusation_safety(
+        person_id=body.person_id,
+        transaction_ids=body.transaction_ids,
+        document_ids=body.document_ids,
+    )
+
+
 @app.post("/api/datasets/{dataset}/accusations")
 def submit_accusation(dataset: str, body: AccuseRequestBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
@@ -1188,10 +1204,14 @@ def _build_accusation_proposal(
         )
 
     has_disclosure = bool((lead or {}).get("declared_disclosure"))
-    min_docs = 2 if require_multi_doc else 1
+    safety = analyzer.evaluate_accusation_safety(
+        person_id=suspect["person_id"],
+        transaction_ids=tx_ids,
+        document_ids=proving_doc_ids,
+        require_multi_doc=require_multi_doc,
+    )
     auto_ok = (
-        suspect.get("classification") == "strong_suspect"
-        and int(suspect.get("independent_doc_types") or 0) >= min_docs
+        safety["can_auto_accuse"]
         and not has_disclosure
         and len(tx_ids) >= 1
         and len(proving_doc_ids) >= 1
@@ -1257,10 +1277,12 @@ def _build_accusation_proposal(
         "checks": verdict.get("checks", []),
         "auto_accuse_eligible": auto_ok,
         "auto_accuse_reason": (
-            "Meets strict auto-file guardrails (Strong Suspect + Benefit & Knowledge + independent documents + no disclosure)."
+            "Passed Factual-Contradiction + Strong Suspect + multi-document safety gate."
             if auto_ok
-            else "Requires human review (disclosure present, fewer than 2 independent doc types, or non-strong suspect)."
+            else "; ".join(safety["blockers"] or safety["warnings"])
+            or "Requires human review before filing."
         ),
+        "safety_check": safety,
     }
 
 
@@ -1340,6 +1362,8 @@ def get_autopilot_proposal(
         already_retrieved = eid in cached_tx
         det = store.get_entry_detail(eid)
         entry = (det or {}).get("entry") or {}
+        doa = (det or {}).get("doa_check") or {}
+        raw_lines = (det or {}).get("lines") or []
         next_doc = {
             "lead_id": top["lead_id"],
             "entity_name": _extract_entity_label(top),
@@ -1351,8 +1375,24 @@ def get_autopilot_proposal(
             "entry_id": eid,
             "posting_date": entry.get("posting_date", ""),
             "source": entry.get("source", ""),
+            "doc_num": entry.get("doc_num", ""),
             "memo": entry.get("memo", ""),
+            "preparer": entry.get("preparer", ""),
+            "approver": entry.get("approver", ""),
             "total_debit": entry.get("total_debit", top.get("materiality", 0)),
+            "lines": [
+                {
+                    "account": l.get("account_clean") or l.get("account") or "",
+                    "debit": round(float(l.get("debit") or 0), 2),
+                    "credit": round(float(l.get("credit") or 0), 2),
+                }
+                for l in raw_lines[:8]
+            ],
+            "doa_check": {
+                "self_approved": bool(doa.get("self_approved")),
+                "over_limit": bool(doa.get("over_limit")),
+                "approver_limit": doa.get("approver_limit"),
+            },
             "already_retrieved": already_retrieved,
             "cost_units": 0 if already_retrieved else 1,
             "has_disclosure": bool(top.get("declared_disclosure")),

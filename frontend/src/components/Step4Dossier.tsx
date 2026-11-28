@@ -1,16 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   ExternalLink,
   FileText,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Accusation, DatasetName, StaffMember } from '../types';
+import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
 import { InfoTooltip } from './InfoTooltip';
 import type { PersonAssessment } from './Step3InspectEvidence';
 
@@ -56,6 +59,11 @@ export const Step4Dossier: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{ document_id: string; filename: string; content_type?: string } | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
+  const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
+  const [safetyCheck, setSafetyCheck] = useState<AccusationSafetyCheck | null>(null);
+  const [checkingSafety, setCheckingSafety] = useState(false);
+  const [overrideRisk, setOverrideRisk] = useState(false);
 
   useEffect(() => {
     setPreviewHtml(null);
@@ -116,6 +124,38 @@ export const Step4Dossier: React.FC<Props> = ({
   const docList = docInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const innocentNotes = Object.values(assessments).filter((a) => a.status === 'innocent');
 
+  // Automatic zero-cost Pre-Submission False-Accusation Safety Check
+  useEffect(() => {
+    setOverrideRisk(false);
+    if (mode !== 'draft' || !selectedPerson || txList.length === 0) {
+      setSafetyCheck(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setCheckingSafety(true);
+      api
+        .preflightAccusation(dataset, {
+          person_id: selectedPerson.person_id,
+          transaction_ids: txList,
+          document_ids: docList,
+        })
+        .then((res) => {
+          if (active) setSafetyCheck(res);
+        })
+        .catch(() => {
+          if (active) setSafetyCheck(null);
+        })
+        .finally(() => {
+          if (active) setCheckingSafety(false);
+        });
+    }, 220);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dataset, mode, selectedPerson?.person_id, txInput, docInput]);
+
   const filteredStaff = useMemo(() => {
     const q = staffQuery.trim().toLowerCase();
     if (!q) return [];
@@ -162,7 +202,13 @@ export const Step4Dossier: React.FC<Props> = ({
     docs: docList.length >= 1 && docList.length <= 20,
     reason: reasoning.trim().length >= 50 && reasoning.trim().length <= 4000,
   };
-  const allValid = validChecklist.person && validChecklist.txs && validChecklist.docs && validChecklist.reason;
+  const highRiskBlocked = safetyCheck?.verdict === 'high_false_accusation_risk' && !overrideRisk;
+  const allValid =
+    validChecklist.person &&
+    validChecklist.txs &&
+    validChecklist.docs &&
+    validChecklist.reason &&
+    !highRiskBlocked;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -370,7 +416,10 @@ export const Step4Dossier: React.FC<Props> = ({
                       Cited Ledger Entries
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {(acc.entry_summaries || []).slice(0, 8).map((e) => (
+                      {(expandedEntries[acc.accusation_id]
+                        ? acc.entry_summaries || []
+                        : (acc.entry_summaries || []).slice(0, 8)
+                      ).map((e) => (
                         <button
                           key={e.entry_id}
                           type="button"
@@ -381,9 +430,20 @@ export const Step4Dossier: React.FC<Props> = ({
                         </button>
                       ))}
                       {(acc.entry_summaries?.length || 0) > 8 && (
-                        <span className="self-center font-mono text-xs text-stone-400">
-                          +{(acc.entry_summaries?.length || 0) - 8} more
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedEntries((prev) => ({
+                              ...prev,
+                              [acc.accusation_id]: !prev[acc.accusation_id],
+                            }))
+                          }
+                          className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                        >
+                          {expandedEntries[acc.accusation_id]
+                            ? 'Show less'
+                            : `+${(acc.entry_summaries?.length || 0) - 8} more`}
+                        </button>
                       )}
                     </div>
                   </div>
@@ -478,7 +538,10 @@ export const Step4Dossier: React.FC<Props> = ({
                       <div>
                         <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Ledger Entries</div>
                         <div className="flex flex-wrap gap-1.5">
-                          {(w.entry_summaries || []).slice(0, 6).map((e) => (
+                          {(expandedEntries[w.accusation_id]
+                            ? w.entry_summaries || []
+                            : (w.entry_summaries || []).slice(0, 6)
+                          ).map((e) => (
                             <button
                               key={e.entry_id}
                               type="button"
@@ -489,9 +552,20 @@ export const Step4Dossier: React.FC<Props> = ({
                             </button>
                           ))}
                           {(w.entry_summaries?.length || 0) > 6 && (
-                            <span className="self-center font-mono text-xs text-stone-400">
-                              +{(w.entry_summaries?.length || 0) - 6} more
-                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedEntries((prev) => ({
+                                  ...prev,
+                                  [w.accusation_id]: !prev[w.accusation_id],
+                                }))
+                              }
+                              className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                            >
+                              {expandedEntries[w.accusation_id]
+                                ? 'Show less'
+                                : `+${(w.entry_summaries?.length || 0) - 6} more`}
+                            </button>
                           )}
                         </div>
                       </div>
@@ -499,7 +573,10 @@ export const Step4Dossier: React.FC<Props> = ({
                       <div>
                         <div className="mb-1.5 text-xs font-medium text-stone-500">Cited Documents</div>
                         <div className="flex flex-wrap gap-1.5">
-                          {(w.cited_documents || []).slice(0, 6).map((d) => (
+                          {(expandedDocs[w.accusation_id]
+                            ? w.cited_documents || []
+                            : (w.cited_documents || []).slice(0, 6)
+                          ).map((d) => (
                             <button
                               key={d.document_id}
                               type="button"
@@ -510,6 +587,22 @@ export const Step4Dossier: React.FC<Props> = ({
                               {d.filename}
                             </button>
                           ))}
+                          {(w.cited_documents?.length || 0) > 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDocs((prev) => ({
+                                  ...prev,
+                                  [w.accusation_id]: !prev[w.accusation_id],
+                                }))
+                              }
+                              className="self-center rounded-md border border-stone-200 bg-white px-2 py-1 font-mono text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                            >
+                              {expandedDocs[w.accusation_id]
+                                ? 'Show less'
+                                : `+${(w.cited_documents?.length || 0) - 6} more`}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -705,6 +798,81 @@ export const Step4Dossier: React.FC<Props> = ({
                       • <strong>{a.name}</strong>: {a.note || 'Routine duties'}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Hard Pre-Submission False-Accusation Safety Gate */}
+              {checkingSafety && (
+                <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-500">
+                  Verifying factual contradictions &amp; person attribution...
+                </div>
+              )}
+              {!checkingSafety && safetyCheck && (
+                <div
+                  className={`rounded-lg border p-3 text-xs space-y-2 ${
+                    safetyCheck.verdict === 'safe_to_submit'
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                      : safetyCheck.verdict === 'high_false_accusation_risk'
+                        ? 'border-rose-200 bg-rose-50/80 text-rose-950'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-950'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {safetyCheck.verdict === 'safe_to_submit' ? (
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : safetyCheck.verdict === 'high_false_accusation_risk' ? (
+                      <AlertCircle className="h-3.5 w-3.5 text-rose-700" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-700" />
+                    )}
+                    <span>
+                      {safetyCheck.verdict === 'safe_to_submit'
+                        ? 'Factual Contradiction & Attribution Verified'
+                        : safetyCheck.verdict === 'high_false_accusation_risk'
+                          ? 'High False-Accusation Risk'
+                          : 'Additional Verification Recommended'}
+                    </span>
+                  </div>
+
+                  {safetyCheck.blockers.length > 0 && (
+                    <ul className="space-y-1 text-[11px] leading-relaxed text-rose-900">
+                      {safetyCheck.blockers.map((b, i) => (
+                        <li key={i}>• {b}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {safetyCheck.warnings.length > 0 && (
+                    <ul className="space-y-1 text-[11px] leading-relaxed text-amber-900">
+                      {safetyCheck.warnings.map((w, i) => (
+                        <li key={i}>• {w}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {safetyCheck.contradictions.length > 0 && (
+                    <div className="text-[11px] text-emerald-900">
+                      <strong>Proof:</strong> {safetyCheck.contradictions.map((c) => c.label).slice(0, 2).join('; ')}
+                    </div>
+                  )}
+
+                  {safetyCheck.collusion_signals.length > 0 && (
+                    <div className="rounded bg-white/80 px-2 py-1 text-[11px] text-rose-800">
+                      <strong>Convergence alert:</strong> {safetyCheck.collusion_signals[0].label}
+                    </div>
+                  )}
+
+                  {safetyCheck.verdict === 'high_false_accusation_risk' && (
+                    <label className="flex cursor-pointer items-start gap-2 border-t border-rose-200/70 pt-2 text-[11px] text-rose-900">
+                      <input
+                        type="checkbox"
+                        checked={overrideRisk}
+                        onChange={(e) => setOverrideRisk(e.target.checked)}
+                        className="mt-0.5 h-3.5 w-3.5 accent-rose-700"
+                      />
+                      <span>I have manually verified contradicting evidence outside this check</span>
+                    </label>
+                  )}
                 </div>
               )}
 

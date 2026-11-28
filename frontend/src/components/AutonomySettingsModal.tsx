@@ -30,7 +30,7 @@ const MODES: {
     title: 'Assisted Investigation',
     tag: 'Recommended',
     summary: 'Automatically loads 1-unit documents and clears verified look-alikes, then pauses with the full evidence chain for you to approve every accusation.',
-    details: 'Auto-loads docs within budget · Human approves every accusation API call',
+    details: 'Auto-loads docs step by step · Human approves every accusation API call',
     icon: ShieldCheck,
   },
   {
@@ -42,8 +42,6 @@ const MODES: {
     icon: Zap,
   },
 ];
-
-const BUDGET_OPTIONS = [5, 10, 15, 25];
 
 export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChange, onClose }) => {
   useEffect(() => {
@@ -153,27 +151,7 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
             <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-3">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
                 <Bot className="h-3.5 w-3.5 text-stone-500" />
-                Run Budget &amp; Safety Guardrails
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-stone-600">Max metered units per run</span>
-                <div className="flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
-                  {BUDGET_OPTIONS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => onChange({ ...settings, maxUnitsPerRun: n })}
-                      className={`rounded-md px-2.5 py-1 font-mono font-medium transition ${
-                        settings.maxUnitsPerRun === n
-                          ? 'bg-stone-900 text-white'
-                          : 'text-stone-600 hover:text-stone-900'
-                      }`}
-                    >
-                      {n}u
-                    </button>
-                  ))}
-                </div>
+                Safety Guardrails
               </div>
 
               <label className="flex cursor-pointer items-center justify-between gap-3 text-xs text-stone-700">

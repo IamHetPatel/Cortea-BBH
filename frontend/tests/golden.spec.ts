@@ -141,6 +141,13 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
 
     await captureGolden(page, '05-dossier-filed');
 
+    // Verify "+N more" button expands all cited entries inline and collapses cleanly
+    const moreEntriesBtn = page.getByRole('button', { name: /^\+\d+ more$/ }).first();
+    await expect(moreEntriesBtn).toBeVisible();
+    await moreEntriesBtn.click();
+    await expect(page.getByRole('button', { name: /^Show less$/ }).first()).toBeVisible();
+    await page.getByRole('button', { name: /^Show less$/ }).first().click();
+
     // Scroll to the False Accusations section to verify count, accused names, and submitted reasoning
     const falseHeading = page.getByRole('heading', { name: /False Accusations \(2\)/i });
     await falseHeading.scrollIntoViewIfNeeded();
@@ -154,6 +161,14 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByText(/Pre-Submission Sign-Off/i)).toBeVisible();
 
     await captureGolden(page, '06-dossier-draft');
+
+    // Verify Pre-Submission False-Accusation Safety Gate warns on Mei P. Hartson + Torwick entry
+    await page.getByPlaceholder(/Search staff by name/i).fill('Mei P. Hartson');
+    await page.getByRole('button', { name: /Mei P\. Hartson/i }).click();
+    await page.getByPlaceholder(/GJ-2025-0000884/i).fill('GJ-2025-0032522');
+    await expect(page.getByText(/High False-Accusation Risk/i)).toBeVisible();
+    await expect(page.getByText(/Keyer Only/i)).toBeVisible();
+    await captureGolden(page, '06b-draft-safety-gate');
 
     expect(errors).toEqual([]);
   });
@@ -227,8 +242,15 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
     // Default Manual Co-Pilot shows proposed next document & evidence chain
     await expect(page.getByText(/Manual Co-Pilot/i)).toBeVisible();
-    await expect(page.getByText(/Proposed Next Document/i)).toBeVisible();
+    const proposedTrigger = page.getByText(/Proposed Next Document/i);
+    await expect(proposedTrigger).toBeVisible();
     await expect(page.getByRole('button', { name: /Load Next Document/i })).toBeVisible();
+
+    // Hovering Proposed Next Document reveals the ledger line preview (Memo, Preparer, Journal Lines)
+    await proposedTrigger.hover();
+    const entryTooltip = page.getByRole('tooltip').filter({ hasText: /Journal Lines/i });
+    await expect(entryTooltip).toBeVisible();
+    await captureGolden(page, '08c-proposed-doc-hover');
 
     // Open Autonomy Settings via the "Change mode" button
     await page.getByRole('button', { name: /Change mode/i }).click();
@@ -236,12 +258,12 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
 
     // Select Assisted Investigation (middle mode: auto-docs, human approves accusations)
     await page.getByRole('radio', { name: /Assisted Investigation/i }).click();
-    await expect(page.getByText(/Max metered units per run/i)).toBeVisible();
+    await expect(page.getByText('Safety Guardrails', { exact: true })).toBeVisible();
     await captureGolden(page, '08a-autonomy-settings');
 
     // Close modal -> Leads page reflects Assisted mode cleanly
     await page.getByRole('button', { name: /^Done$/i }).click();
-    await expect(page.getByRole('button', { name: /Run Assisted \(max 10u\)/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Run Assisted$/i })).toBeVisible();
     await captureGolden(page, '08b-assisted-mode');
 
     // Switch to Full Autopilot and verify strict multi-doc guardrail option appears
@@ -249,7 +271,7 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await page.getByRole('radio', { name: /Full Autopilot/i }).click();
     await expect(page.getByText(/Require ≥2 independent document types/i)).toBeVisible();
     await page.getByRole('button', { name: /^Done$/i }).click();
-    await expect(page.getByRole('button', { name: /Start Autopilot \(max 10u\)/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Start Autopilot$/i })).toBeVisible();
 
     expect(errors).toEqual([]);
   });

@@ -24,6 +24,7 @@ import type {
   AutopilotProposalResponse,
   AutopilotStepResponse,
   DatasetName,
+  DocumentProposal,
   Lead,
 } from '../types';
 import { InfoTooltip } from './InfoTooltip';
@@ -56,6 +57,101 @@ interface TraceLogItem {
 
 const fmtMoney = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n || 0);
+
+const fmtExactMoney = (n: number) =>
+  new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n || 0);
+
+const ProposedEntryHover: React.FC<{ doc: DocumentProposal; children: React.ReactNode }> = ({ doc, children }) => (
+  <span className="group/entry relative inline-flex items-center">
+    <span
+      tabIndex={0}
+      className="inline-flex cursor-help items-center gap-1.5 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 transition hover:border-stone-400 hover:bg-white focus:border-stone-900 focus:outline-none"
+    >
+      {children}
+    </span>
+
+    <div
+      role="tooltip"
+      className="pointer-events-none invisible absolute top-full left-0 z-50 mt-2 w-[420px] max-w-[90vw] rounded-xl border border-stone-200 bg-white p-3.5 text-left opacity-0 shadow-xl transition duration-150 group-hover/entry:visible group-hover/entry:opacity-100 group-focus-within/entry:visible group-focus-within/entry:opacity-100"
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-stone-100 pb-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-xs font-semibold text-stone-900">{doc.entry_id}</span>
+            {doc.posting_date && <span className="font-mono text-[11px] text-stone-500">{doc.posting_date}</span>}
+            {doc.source && (
+              <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium text-stone-600">
+                {doc.source}
+              </span>
+            )}
+          </div>
+          {doc.doc_num && (
+            <div className="mt-0.5 font-mono text-[11px] text-stone-400">Doc: {doc.doc_num}</div>
+          )}
+        </div>
+        <div className="shrink-0 text-right">
+          <div className="font-mono text-xs font-semibold text-stone-900 tabular-nums">
+            {fmtExactMoney(doc.total_debit)}
+          </div>
+          <div className="text-[10px] text-amber-700">
+            {doc.cost_units === 0 ? 'Already retrieved' : '1 metered unit'}
+          </div>
+        </div>
+      </div>
+
+      {doc.memo && (
+        <div className="mt-2 text-xs text-stone-700">
+          <span className="text-stone-400">Memo: </span>
+          {doc.memo}
+        </div>
+      )}
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-stone-600">
+        <span>
+          <span className="text-stone-400">Preparer:</span>{' '}
+          <strong className="font-medium text-stone-800">{doc.preparer || 'SYSTEM'}</strong>
+        </span>
+        <span>
+          <span className="text-stone-400">Approver:</span>{' '}
+          <strong className="font-medium text-stone-800">{doc.approver || 'Auto-matched'}</strong>
+        </span>
+        {doc.doa_check?.self_approved && (
+          <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+            Self-approved
+          </span>
+        )}
+        {doc.doa_check?.over_limit && (
+          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+            Over limit
+          </span>
+        )}
+      </div>
+
+      {doc.lines && doc.lines.length > 0 && (
+        <div className="mt-2.5 border-t border-stone-100 pt-2">
+          <div className="mb-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+            Journal Lines ({doc.lines.length})
+          </div>
+          <table className="w-full font-mono text-[11px]">
+            <tbody className="divide-y divide-stone-100">
+              {doc.lines.map((l, idx) => (
+                <tr key={idx}>
+                  <td className="py-0.5 pr-2 font-sans text-stone-700 truncate max-w-[210px]">{l.account}</td>
+                  <td className="py-0.5 pr-2 text-right text-stone-900 tabular-nums">
+                    {l.debit > 0 ? fmtExactMoney(l.debit) : ''}
+                  </td>
+                  <td className="py-0.5 text-right text-stone-500 tabular-nums">
+                    {l.credit > 0 ? fmtExactMoney(l.credit) : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  </span>
+);
 
 const MODE_META = {
   manual: {
@@ -184,7 +280,7 @@ export const AutopilotCard: React.FC<Props> = ({
     }
   };
 
-  // Assisted or Autonomous multi-step loop with instant Stop & budget cap
+  // Assisted or Autonomous multi-step loop with instant Stop
   const handleStartLoop = async () => {
     if (runningLoop) return;
     stopRef.current = false;
@@ -194,11 +290,9 @@ export const AutopilotCard: React.FC<Props> = ({
 
     let spent = 0;
     const localCleared = [...clearedLeadIds];
-    let safetyIters = 0;
 
     try {
-      while (!stopRef.current && spent < settings.maxUnitsPerRun && safetyIters < settings.maxUnitsPerRun + 5) {
-        safetyIters += 1;
+      while (!stopRef.current) {
         const res = await api.runAutopilotStep(dataset, {
           mode: settings.mode,
           auto_submit_accusation: settings.mode === 'autonomous',
@@ -242,13 +336,6 @@ export const AutopilotCard: React.FC<Props> = ({
             msg: `Autopilot filed accusation for ${res.proposal?.suspect.name || res.entity_name}.`,
           });
         }
-      }
-
-      if (spent >= settings.maxUnitsPerRun && !stopRef.current) {
-        setFeedback({
-          ok: true,
-          msg: `Reached run budget cap (${settings.maxUnitsPerRun} units). Review results or continue.`,
-        });
       }
     } catch (e: any) {
       setFeedback({ ok: false, msg: e.message });
@@ -297,10 +384,10 @@ export const AutopilotCard: React.FC<Props> = ({
   const nextLeadObj = nextDoc ? leads.find((l) => l.lead_id === nextDoc.lead_id) || null : null;
 
   return (
-    <section className="overflow-hidden rounded-xl border border-stone-200 bg-white">
+    <section className="rounded-xl border border-stone-200 bg-white">
       {/* Optional Goal Complete Slim Banner inside the card when Practice 6/6 API-confirmed */}
       {allTargetsConfirmed && !activeProposal && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-200 bg-emerald-50/70 px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-xl border-b border-emerald-200 bg-emerald-50/70 px-5 py-3">
           <div className="flex items-center gap-2 text-xs text-emerald-900">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
             <InfoTooltip
@@ -327,18 +414,17 @@ export const AutopilotCard: React.FC<Props> = ({
       )}
 
       {/* Calm Top Control Strip: Active Autonomy Mode + 1-Click Settings */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/60 px-5 py-2.5">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/60 px-5 py-2.5 ${
+          !(allTargetsConfirmed && !activeProposal) ? 'rounded-t-xl' : ''
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-stone-900 px-2.5 py-0.5 font-medium text-white">
             <ModeIcon className="h-3 w-3" />
             {meta.label}
           </span>
           <span className="text-stone-500">{meta.short}</span>
-          {settings.mode !== 'manual' && (
-            <span className="font-mono text-[11px] text-stone-400">
-              · cap {settings.maxUnitsPerRun}u
-            </span>
-          )}
         </div>
 
         <button
@@ -479,8 +565,12 @@ export const AutopilotCard: React.FC<Props> = ({
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500">
-                    <span className="font-semibold text-stone-800">Proposed Next Document</span>
-                    <span className="font-mono text-stone-700">{nextDoc.entry_id}</span>
+                    <ProposedEntryHover doc={nextDoc}>
+                      <span className="font-semibold text-stone-800">Proposed Next Document</span>
+                      <span className="font-mono text-stone-700 underline decoration-stone-400/70 decoration-dotted underline-offset-2">
+                        {nextDoc.entry_id}
+                      </span>
+                    </ProposedEntryHover>
                     <span>·</span>
                     <span>{CATEGORY_LABELS[nextDoc.category] || nextDoc.category}</span>
                     <span>·</span>
@@ -559,12 +649,22 @@ export const AutopilotCard: React.FC<Props> = ({
                 : 'Full autopilot: auto-load documents & file guarded accusations'}
             </div>
             <p className="text-xs leading-relaxed text-stone-500">
-              {nextDoc
-                ? `Next in VoI queue: ${nextDoc.entity_name} (${nextDoc.entry_id}, ${nextDoc.cost_units}u). `
-                : 'No pending leads left in queue. '}
+              {nextDoc ? (
+                <>
+                  Next in VoI queue: <strong className="font-medium text-stone-700">{nextDoc.entity_name}</strong>{' '}
+                  <ProposedEntryHover doc={nextDoc}>
+                    <span className="font-mono text-[11px] text-stone-700 underline decoration-stone-400/70 decoration-dotted underline-offset-2">
+                      {nextDoc.entry_id}
+                    </span>
+                  </ProposedEntryHover>
+                  {' · '}
+                </>
+              ) : (
+                'No pending leads left in queue. '
+              )}
               {settings.mode === 'assisted'
-                ? `Stops immediately when fraud evidence is ready so you can review the chain and approve the API call (budget cap: ${settings.maxUnitsPerRun} units).`
-                : `Automatically files accusations only for Strong Suspects${settings.requireMultiDocForAutoAccuse ? ' with ≥2 independent document types & 0 disclosures' : ''} (budget cap: ${settings.maxUnitsPerRun} units).`}
+                ? 'Stops immediately when fraud evidence is ready so you can review the chain and approve the API call.'
+                : `Automatically files accusations only for Strong Suspects${settings.requireMultiDocForAutoAccuse ? ' with ≥2 independent document types & 0 disclosures' : ''}.`}
             </p>
           </div>
 
@@ -576,7 +676,7 @@ export const AutopilotCard: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-4 py-2 text-xs font-medium text-white transition hover:bg-rose-800"
               >
                 <Square className="h-3 w-3 fill-current" />
-                Stop ({unitsSpentInRun}/{settings.maxUnitsPerRun}u)
+                Stop ({unitsSpentInRun}u pulled)
               </button>
             ) : (
               <button
@@ -586,9 +686,7 @@ export const AutopilotCard: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                {settings.mode === 'assisted'
-                  ? `Run Assisted (max ${settings.maxUnitsPerRun}u)`
-                  : `Start Autopilot (max ${settings.maxUnitsPerRun}u)`}
+                {settings.mode === 'assisted' ? 'Run Assisted' : 'Start Autopilot'}
               </button>
             )}
           </div>

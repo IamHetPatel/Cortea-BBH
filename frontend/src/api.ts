@@ -1,5 +1,6 @@
 import type {
   Accusation,
+  AccusationSafetyCheck,
   AutonomyMode,
   AutopilotProposalResponse,
   AutopilotStepResponse,
@@ -165,6 +166,12 @@ export const api = {
   draftReasoning: (ds: DatasetName, payload: { person_id: string; transaction_ids: string[]; document_ids: string[] }) =>
     apiFetch<{ name: string; employee_id: string; total_amount: number; smoking_gun_count: number; reasoning: string }>(
       `/api/datasets/${ds}/accusations/draft`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  preflightAccusation: (ds: DatasetName, payload: { person_id: string; transaction_ids: string[]; document_ids: string[] }) =>
+    apiFetch<AccusationSafetyCheck>(
+      `/api/datasets/${ds}/accusations/preflight`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
 

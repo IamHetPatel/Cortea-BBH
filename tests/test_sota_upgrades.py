@@ -343,6 +343,57 @@ def test_8_voi_ranker_minimizes_pbc_requests() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_9_preflight_safety_gate_and_collusion_convergence():
+    """Verify false accusations (Leslie & Mei) are hard-blocked while all 6 true culprits & department-wide collusion pass."""
+    print("\n=== TEST 9: PRE-SUBMISSION SAFETY GATE (BLOCKS FALSE ACCUSATIONS, COLLUSION-SAFE) ===")
+    store, tmp = _make_snapshot_store()
+    try:
+        client = AuditClueClient("practice")
+        an = EvidenceAnalyzer(store, client)
+
+        # 9a. Both historical Practice false accusations MUST be blocked as high_false_accusation_risk!
+        false_cases = [
+            ("Leslie K. Dunman (per-diem)", "p-00115", ["GJ-2025-0032912"]),
+            ("Mei P. Hartson (AP keyer)", "p-00169", ["GJ-2025-0032522"]),
+        ]
+        for label, pid, txs in false_cases:
+            res = an.evaluate_accusation_safety(person_id=pid, transaction_ids=txs)
+            print(f"  BLOCKED {label:30s} -> verdict={res['verdict']} | auto={res['can_auto_accuse']} | blockers={res['blockers'][:1]}")
+            assert res["verdict"] == "high_false_accusation_risk", f"Expected high_false_accusation_risk for {label}, got {res}"
+            assert res["can_auto_accuse"] is False
+            assert len(res["blockers"]) >= 1
+
+        # 9b. All 6 confirmed Practice culprits MUST have factual contradictions & zero blockers!
+        true_cases = [
+            ("Clara N. Merwell", "p-00293", ["GJ-2025-0009923"]),
+            ("Callum E. Northwood", "p-00019", ["GJ-2025-0021071"]),
+            ("Emil K. Merwood", "p-00339", ["GJ-2025-0010493"]),
+            ("Lucas K. Fairmore", "p-00343", ["GJ-2026-0044192"]),
+            ("Nora S. Keston", "p-00105", ["GJ-2025-0010262"]),
+            ("Cyrus C. Halworth", "p-00326", ["GJ-2025-0000884"]),
+        ]
+        for label, pid, txs in true_cases:
+            res = an.evaluate_accusation_safety(person_id=pid, transaction_ids=txs, require_multi_doc=False)
+            print(f"  ALLOWED {label:30s} -> verdict={res['verdict']} | contradictions={len(res['contradictions'])} | cls={res['person_classification']}")
+            assert res["has_factual_contradiction"] is True, f"Expected factual contradiction for {label}"
+            assert res["blockers"] == [], f"Unexpected blockers for true culprit {label}: {res['blockers']}"
+            assert res["verdict"] == "safe_to_submit", f"Expected safe_to_submit for {label}, got {res}"
+
+        # 9c. Synthetic Department-Wide Collusion Test (3 peers in Sales converging on 1 shared account & 1 instigator)
+        collusion_events = [
+            {"person_id": "p-90001", "destination_account": "ACCT-999888777", "instigator_id": "p-90099"},
+            {"person_id": "p-90002", "destination_account": "ACCT-999888777", "instigator_id": "p-90099"},
+            {"person_id": "p-90003", "destination_account": "ACCT-999888777", "instigator_id": "p-90099"},
+        ]
+        conv = an.detect_collusion_convergence(peer_events=collusion_events)
+        codes = {s["code"] for s in conv}
+        print(f"  COLLUSION CONVERGENCE (3-person dept scheme) -> {sorted(codes)}")
+        assert "collusion_shared_account" in codes, "Failed to detect shared-account department collusion"
+        assert "collusion_shared_instigator" in codes, "Failed to detect shared-instigator management override"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_1_per_person_attribution_separates_instigators_from_keyers()
     test_2_quote_offset_grounding_blocks_hallucinations()
@@ -352,4 +403,5 @@ if __name__ == "__main__":
     test_6_full_practice_regression_and_voi_picker()
     test_7_evidence_verdict_explains_innocent_vs_fraud()
     test_8_voi_ranker_minimizes_pbc_requests()
-    print("\nALL 8 SOTA A/B VERIFICATION TESTS PASSED!")
+    test_9_preflight_safety_gate_and_collusion_convergence()
+    print("\nALL 9 SOTA A/B VERIFICATION TESTS PASSED!")

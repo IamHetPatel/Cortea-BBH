@@ -34,7 +34,6 @@ import type {
 
 const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
   mode: 'manual',
-  maxUnitsPerRun: 10,
   autoClearLookalikes: true,
   requireMultiDocForAutoAccuse: true,
 };
