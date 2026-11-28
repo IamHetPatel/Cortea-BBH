@@ -130,6 +130,13 @@ CONFIG: Dict[str, object] = {
     # claim lines that need no receipt by policy (per diem, allowances): left out of the claim-vs-receipts check
     "allowance_words": ["allowance", "per diem", "per-diem", "no receipt", "mileage"],
     "claim_shortfall_share": 0.01,  # claimed minus receipted must exceed this share of the claim (and the tolerance)
+    # ---- incentives: a payout that exists only because of sales that were later credited or shipped late
+    "target_labels": ["target"],
+    "booked_labels": ["booked"],
+    "payout_labels": ["payout"],
+    "credited_after_labels": ["credited after the period"],
+    "clawback_labels": ["clawback due"],
+    "receipt_number_labels": ["receipt no.", "receipt no", "receipt number", "receipt"],
     "later_adjustment_labels": ["later adjustment", "later adjustments"],
     "approval_label_words": ["approv"],           # an S1 field about approving
     "shown_labels": ["shown to the approver"],
@@ -179,6 +186,10 @@ KINDS: Dict[str, Tuple[float, str]] = {
     "claimed_above_receipts": (7, "S1"),       # the claimant's claim exceeds its receipts (allowances left out)
     "reimbursed_to_claimant": (5, "S2"),       # ... and the claimant was paid for it
     "claim_exceeds_receipts": (5, "S3"),
+    "incentive_payout_link": (7, "S2"),        # the rep's payout exists only because of the contested sales
+    "credited_after_payout": (5, "S3"),        # sales credited after the period, payout kept, no clawback
+    "receipt_reused": (5, "S3"),               # one receipt backs claims on two entries
+    "claimed_with_reused_receipt": (5, "S1"),  # the claimant of such a claim
     "account_holder_differs": (5, "S3"),
     "amount_mismatch": (5, "S3"),
     "ledger_amount_mismatch": (5, "S3"),
@@ -1165,6 +1176,84 @@ class Engine:
         self.facts[entry].append(Fact(entry, "claim_exceeds_receipts", f"claim:{entry}", receipts[0],
                                       receipts[0].top(cfg_list("receipt_total_labels"))[0], what))
 
+    def incentives(self) -> None:
+        """A sales incentive paid only because of sales that were credited after the period or shipped late.
+
+        Per statement row (Target T, Booked B, Payout P, Credited after the period C): the payout depends on the
+        contested sales X when T <= B and B - X < T, X = the larger of C and the late-shipped sales of the rep on the
+        held entries. S2 for the statement's person on those entries. C > 0 with the payout kept and no clawback is
+        S3. A rep far above target (B - X >= T) is cleared by the arithmetic, whatever was credited.
+        """
+        labels = {k: set(cfg_list(k)) for k in ("target_labels", "booked_labels", "payout_labels",
+                                                  "credited_after_labels", "clawback_labels")}
+        for doc in self.docs.values():
+            rep = self.subject(doc)
+            if not rep:
+                continue
+            for cells in doc.rows().values():
+                def value(key: str) -> Optional[float]:
+                    found = [to_money(c.value) for c in cells if c.nl in labels[key]]
+                    return next((v for v in found if v is not None), None)
+                target, booked, payout = value("target_labels"), value("booked_labels"), value("payout_labels")
+                if target is None or booked is None or payout is None or payout <= 0:
+                    continue
+                credited = value("credited_after_labels") or 0.0
+                clawback = value("clawback_labels") or 0.0
+                targets = self.targets(doc)
+                late = sum(abs(self.entry(e)["amount"]) for e in targets if self.entry(e) is not None
+                           and any(f.kind == "shipped_after_posting" for f in self.facts.get(e, [])))
+                contested = max(credited, late)
+                payout_cell = next(c for c in cells if c.nl in labels["payout_labels"])
+                period = next((c.value for c in cells if c.nl == "period"), "")
+                if contested > 0 and target <= booked and booked - contested < target:
+                    what = (f"{period} payout {payout:,.2f}: booked {booked:,.2f} against target {target:,.2f}; without"
+                            f" the contested {contested:,.2f} the target is missed, so the payout rests on them")
+                    for entry in targets:
+                        hid = self.emit(rep, entry, "incentive_payout_link", f"incentive:{doc.id}:{period}", doc=doc,
+                                        field=payout_cell, note=f"{self.name(rep)}: " + what)
+                        self.s2_on[entry][rep] = (hid, what)
+                elif contested > 0:
+                    self.skip("D: incentive cleared by the arithmetic (booked minus contested sales still meets"
+                              " target)", f"{doc.id} {period}")
+                if credited > 0 and clawback <= 0:
+                    for entry in targets:
+                        self.facts[entry].append(Fact(entry, "credited_after_payout", f"credited:{doc.id}:{period}",
+                                                      doc, payout_cell, f"{period}: {credited:,.2f} of sales credited"
+                                                      f" after the period, payout {payout:,.2f} kept, no clawback"))
+
+    def reused_receipts(self) -> None:
+        """One receipt (same number and total) backing claims on two different entries: S3 on both, and the
+        claimant of each claim gets S1. Needs both claims' documents held."""
+        seen: Dict[Tuple[str, float], List[Tuple[str, Doc, Field]]] = collections.defaultdict(list)
+        for doc in self.docs.values():
+            if doc.any(cfg_list("claim_line_labels")):
+                continue
+            numbers = [f for f in doc.top(cfg_list("receipt_number_labels")) if not is_blank(f.value)]
+            totals = [to_money(f.value) for f in doc.top(cfg_list("receipt_total_labels"))]
+            if not numbers or not totals or totals[0] is None:
+                continue
+            for entry in doc.entries:
+                seen[(norm(numbers[0].value), round(totals[0], 2))].append((entry, doc, numbers[0]))
+        for (number, total), uses in seen.items():
+            entries = sorted({e for e, _d, _f in uses})
+            if len(entries) < 2:
+                continue
+            for entry, doc, field in uses:
+                others = [e for e in entries if e != entry]
+                what = f"receipt {field.value} ({total:,.2f}) also backs the claim on {', '.join(others)}"
+                self.facts[entry].append(Fact(entry, "receipt_reused", f"receipt:{number}:{total}", doc, field, what))
+                row = self.entry(entry)
+                claim = next((d for d in self.entry_docs.get(entry, []) if d.any(cfg_list("claim_line_labels"))
+                              and self.subject(d)), None)
+                if row is not None and row["employee_id"] and claim is not None \
+                        and self.subject(claim) == row["employee_id"]:
+                    subject = next(f for f in claim.top(cfg_list("subject_labels")) if f.person_id)
+                    self.emit(row["employee_id"], entry, "claimed_with_reused_receipt", f"reused:{entry}",
+                              doc=claim, field=subject, note=f"{self.name(row['employee_id'])} claimed with a {what}")
+                    paid = [f for f in claim.top(cfg_list("person_account_labels")) if not is_blank(f.value)]
+                    self.emit(row["employee_id"], entry, "reimbursed_to_claimant", f"claim:{entry}", doc=claim,
+                              field=(paid or [subject])[0], note=f"the claim was paid to {self.name(row['employee_id'])}")
+
     def _peers(self, staged: Dict[str, List[Fact]], evaluated: collections.Counter) -> None:
         """A document kind or filled field that peers of the same entry type hold and this entry lacks."""
         by_type: Dict[str, List[str]] = collections.defaultdict(list)
@@ -1625,6 +1714,8 @@ class Engine:
         self.collisions()
         self.link_actors()
         self.contradictions()
+        self.incentives()
+        self.reused_receipts()
         self.second_pass()
 
 

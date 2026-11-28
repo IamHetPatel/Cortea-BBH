@@ -769,6 +769,60 @@ class RecallRules(Case):
         self.assertTrue(any("no readable total" in k for k in engine.skipped))
 
 
+class FinalFamilies(Case):
+    """Rules for scheme families practice lacked: incentive-driven sales, reused receipts."""
+
+    def statement(self, target: str, booked: str, payout: str, credited: str, clawback: str = "0.00") -> None:
+        self.entry(kind="sales_invoice", party="Quarry Co", amount=40000.0)
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Unrelated Co', NULL, 'x')", (D,))
+        self.doc("sales_order", [("Sales order", "SO-1"), ("Sales representative", f"Ann A. Alpha ({A})"),
+                                 ("Billing release overridden by", f"Ann A. Alpha ({A})")])
+        self.doc("incentive_statement", [("Person ID", A), ("Period", "2025-Q4", 0), ("Target", target, 0),
+                                         ("Booked", booked, 0), ("Payout", payout, 0),
+                                         ("Credited after the period", credited, 0), ("Clawback due", clawback, 0)])
+
+    def test_payout_that_rests_on_sales_credited_later(self):
+        self.statement(target="100000.00", booked="104000.00", payout="5000.00", credited="40000.00")
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual(kinds.get("incentive_payout_link"), "S2")
+        self.assertEqual(kinds.get("credited_after_payout"), "S3")
+        self.assertEqual(kinds.get("control_bypass"), "S1")
+        self.assertEqual(self.replay(A).status, "accusable")
+
+    def test_rep_far_above_target_is_cleared_by_the_arithmetic(self):
+        self.statement(target="100000.00", booked="180000.00", payout="9000.00", credited="40000.00")
+        engine = self.run_rules()
+        self.assertEqual(self.rows(kind="incentive_payout_link"), [])
+        self.assertTrue(any("cleared by the arithmetic" in k for k in engine.skipped))
+
+    def test_nothing_credited_nothing_contested(self):
+        self.statement(target="100000.00", booked="101000.00", payout="5000.00", credited="0.00")
+        self.run_rules()
+        self.assertEqual(self.rows(kind="incentive_payout_link"), [])
+        self.assertEqual(self.rows(kind="credited_after_payout"), [])
+
+    def test_one_receipt_behind_two_claims(self):
+        for number in (E1, E2):
+            self.entry(number, kind="expense_claim", party="", employee=A, amount=80.0)
+            self.doc("claim_form", [("Person ID", A), ("Reimbursed to account", "ACCT-5"), ("Claimed", "80.00", 0)],
+                     (number,))
+            self.doc("expense_receipt", [("Receipt No.", "R-77"), ("Total", "USD 80.00")], (number,))
+        self.run_rules()
+        [fact] = self.rows(kind="receipt_reused")              # one receipt, one event on the claimant's case
+        self.assertIn("also backs the claim on", fact["note"])
+        acts = self.rows(person_id=A, kind="claimed_with_reused_receipt")
+        self.assertEqual(({r["entry_number"] for r in acts}, {r["slot"] for r in acts}), ({E1, E2}, {"S1"}))
+
+    def test_same_merchant_amount_with_distinct_receipts_is_fine(self):
+        for number, receipt in ((E1, "R-1"), (E2, "R-2")):
+            self.entry(number, kind="expense_claim", party="", employee=A, amount=80.0)
+            self.doc("claim_form", [("Person ID", A), ("Claimed", "80.00", 0)], (number,))
+            self.doc("expense_receipt", [("Receipt No.", receipt), ("Total", "USD 80.00")], (number,))
+        self.run_rules()
+        self.assertEqual(self.rows(kind="receipt_reused"), [])
+
+
 class FalseAccusationReview(Case):
     """Regressions from the adversarial review of 28 Nov: planted-innocent patterns that must stay innocent."""
 
