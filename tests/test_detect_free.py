@@ -263,24 +263,26 @@ class ApprovalTests(unittest.TestCase):
 
 
 class ExpenseTests(unittest.TestCase):
-    def test_cliff_and_whole_amounts_per_claimant(self):
+    def test_odd_amounts_under_the_cliff_flag_and_whole_allowances_do_not(self):
         b = Builder(people=40)
         rng = random.Random(3)
         for i in range(1, 31):
             for _ in range(40):
                 b.entry("expense_claim", round(rng.uniform(5, 300), 2), prep=f"u-{i:03d}", emp=f"u-{i:03d}")
-            b.entry("expense_claim", round(rng.uniform(77.05, 79.95), 2), prep=f"u-{i:03d}", emp=f"u-{i:03d}")
-        for _ in range(30):     # one claimant sits just under 80, in whole amounts
-            b.entry("expense_claim", float(rng.choice([77, 78, 79])), prep="u-031", emp="u-031")
-        for _ in range(60):     # pile from several others so the cliff is the population's, at 80
-            b.entry("expense_claim", round(rng.uniform(76.05, 79.95), 2), prep=f"u-{rng.randint(1, 30):03d}",
-                    emp=None)
+            for _ in range(3):  # everyone piles a little just under 80, so the cliff is the population's
+                b.entry("expense_claim", round(rng.uniform(76.05, 79.95), 2), prep=f"u-{i:03d}", emp=f"u-{i:03d}")
+        for _ in range(30):     # one claimant sits just under 80 in odd amounts: structuring
+            b.entry("expense_claim", round(rng.uniform(77.01, 79.99), 2) + 0.01 * (rng.random() < 0.5),
+                    prep="u-031", emp="u-031")
+        for _ in range(30):     # another sits just under 80 in whole amounts: a fixed allowance
+            b.entry("expense_claim", float(rng.choice([77, 78, 79])), prep="u-032", emp="u-032")
         leads, warnings = b.run("expenses")
         mine = [l for l in leads["expenses"] if l.person_id == "u-031"]
-        self.assertEqual(sorted(l.kind for l in mine), ["expense_under_cliff_extreme", "expense_whole_amounts"])
+        self.assertEqual([l.kind for l in mine], ["expense_under_cliff_extreme"])
         self.assertTrue(all((l.act, l.party) == ("expenses", "") for l in mine))
         self.assertIn("free:expense_cliff:80", [l.group_key for l in mine])
-        self.assertEqual({l.person_id for l in leads["expenses"]}, {"u-031"})
+        self.assertIn("odd amounts", mine[0].note)
+        self.assertEqual({l.person_id for l in leads["expenses"]}, {"u-031"})   # the allowance claimant is clear
 
     def test_claim_without_employee_is_not_pinned_on_the_clerk(self):
         b = Builder()
@@ -324,8 +326,8 @@ class PayrollTests(unittest.TestCase):
             for p in self.PERIODS[4:]:
                 self.pay(b, pid, p, 9000.0)
         leads = b.run("payroll")[0]["payroll"]
-        self.assertEqual({l.person_id for l in leads}, {"u-101", "u-102"})
-        self.assertEqual(sorted(l.kind for l in leads if l.person_id == "u-101"),
+        self.assertEqual({l.person_id for l in leads}, {d.record_placeholder("u-101"), d.record_placeholder("u-102")})
+        self.assertEqual(sorted(l.kind for l in leads if l.person_id == d.record_placeholder("u-101")),
                          ["payroll_flat_late_start_shared", "payroll_peer_outlier"])
         self.assertTrue(all((l.act, l.party) == ("payroll", "") for l in leads))
 
@@ -349,8 +351,8 @@ class PayrollTests(unittest.TestCase):
                 self.pay(b, "u-204", p, 1500 if i == 4 else 4000 + i,
                          "final pay" if i == 4 else "severance" if i > 4 else "")
         leads = by_kind(b.run("payroll")[0]["payroll"], "payroll_resumes")
-        self.assertEqual({l.person_id for l in leads}, {"u-201", "u-202", "u-203"})
-        notes = {l.person_id: l.note for l in leads}
+        self.assertEqual({l.person_id for l in leads}, {d.record_placeholder(p) for p in ("u-201", "u-202", "u-203")})
+        notes = {l.person_id.rsplit(" ", 1)[-1]: l.note for l in leads}
         self.assertIn("no pay for 1 period", notes["u-201"])
         self.assertIn("marked final pay", notes["u-202"])
         self.assertIn("followed by", notes["u-203"])
@@ -457,16 +459,16 @@ class CrossAndWriteTests(unittest.TestCase):
 
     def test_cross_needs_two_detectors_with_different_entries(self):
         ctx = d.Ctx(Builder().con)
-        found = [self.lead("expenses", "u-001", "expense_whole_amounts", ["E1"], act="expenses"),
+        found = [self.lead("expenses", "u-001", "expense_under_cliff", ["E1"], act="expenses"),
                  self.lead("sales", "u-001", "manual_sales_invoice", ["E2"], act="sales"),
                  # same entries seen by two detectors: one pattern
                  self.lead("approvals", "u-002", "self_approval", ["E3", "E4"]),
                  self.lead("unlisted_wires", "u-002", "self_approved_non_supplier_wire", ["E3"]),
                  # role-bound, exculpating and placeholder leads never count
                  self.lead("double_paid", "u-003", "keyed_duplicate_invoice", ["E5"]),
-                 self.lead("expenses", "u-003", "expense_whole_amounts", ["E6"]),
+                 self.lead("expenses", "u-003", "expense_under_cliff", ["E6"]),
                  self.lead("approvals", "u-004", "delegation_exists", ["E7"]),
-                 self.lead("expenses", "u-004", "expense_whole_amounts", ["E8"]),
+                 self.lead("expenses", "u-004", "expense_under_cliff", ["E8"]),
                  self.lead("double_paid", "party:A", "double_paid_invoice", ["E9"]),
                  self.lead("fast_payment", "party:A", "paid_faster_than_peers", ["E10"])]
         cross = d.detect_cross(ctx, found)

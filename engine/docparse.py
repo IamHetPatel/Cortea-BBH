@@ -910,8 +910,9 @@ def load(con: sqlite3.Connection, pbc: pathlib.Path) -> dict:
 def summary(con: sqlite3.Connection, stats: dict) -> str:
     """Build the printed summary from the database."""
     lines = [f"documents {stats['documents']}  entry links {stats['links']}  fields {stats['fields']}"]
-    parsed = con.execute("SELECT SUM(parsed), SUM(1 - parsed) FROM document").fetchone()
-    lines.append(f"parsed {parsed[0] or 0}  unparsed {parsed[1] or 0}")
+    by = dict(con.execute("SELECT parsed, COUNT(*) FROM document GROUP BY parsed").fetchall())
+    model = sum(n for k, n in by.items() if k not in (0, 1))      # parsed = 2: transcribed by the model
+    lines.append(f"parsed {by.get(1, 0)}  extracted by model {model}  unparsed {by.get(0, 0)}")
     lines.append(f"person id pattern: {stats.get('person_id_pattern', PERSON_ID_RE.pattern)}")
     with_id = con.execute("SELECT COUNT(*) FROM doc_field WHERE person_id IS NOT NULL").fetchone()[0]
     if stats["fields"] and not with_id:

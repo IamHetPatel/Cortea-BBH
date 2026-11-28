@@ -620,6 +620,209 @@ class VerifyClaim(Case):
                                                              field_value=None, source="free"))[0])
 
 
+class RecallRules(Case):
+    """Step 3 (28 Nov night): the generic chains behind the six practice culprits, each with its innocent twin."""
+
+    def personnel(self, person: str, home: str, account: str = "") -> str:
+        name = self.con.execute("SELECT name FROM person WHERE person_id = ?", (person,)).fetchone()[0]
+        fields = [("Person ID", person), ("Employee", name), ("Home address", home)]
+        if account:
+            fields.append(("Payroll account", account))
+        return self.doc("personnel_file", fields, ())
+
+    def register(self) -> None:
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Unrelated Co', NULL, 'x')", (D,))
+
+    def test_payee_first_paid_to_an_employees_payroll_is_their_account(self):
+        # Merwell: the wire payee's account was first used for her own payroll (free ledger lookup)
+        self.entry("GJ-9", kind="payroll", party="", employee=A)
+        self.entry(E1, kind="wire", party="Lorford Counsel", preparer=A, approver=A)
+        self.doc("wire_instruction", [("Journal entry", E1), ("Beneficiary name", "Lorford Counsel"),
+                                      ("Beneficiary account", "ACCT-1")])
+        self.doc("payee_setup", [("Account", "ACCT-1"), ("Payee name as keyed", "Lorford Counsel"),
+                                 ("First payment", "GJ-9")])
+        self.run_rules()
+        [row] = self.rows(person_id=A, kind="shared_account")
+        self.assertEqual((row["slot"], row["party"]), ("S2", "Lorford Counsel"))
+        self.assertIn("its first payment GJ-9 was their payroll", row["note"])
+
+    def test_first_payment_to_a_counterparty_is_no_staff_link(self):
+        self.entry("GJ-9", kind="wire", party="Lormont Planning")
+        self.entry(E1, kind="wire", party="Lormont Planning", preparer=A, approver=A)
+        self.doc("wire_instruction", [("Journal entry", E1), ("Beneficiary name", "Lormont Planning"),
+                                      ("Beneficiary account", "ACCT-1")])
+        self.doc("payee_setup", [("Account", "ACCT-1"), ("Payee name as keyed", "Lormont Planning"),
+                                 ("First payment", "GJ-9")])
+        self.run_rules()
+        self.assertEqual(self.rows(slot="S2"), [])
+
+    def ghost(self, ghost_home: str) -> None:
+        # Fairmore: A created employee C's record; C's pay goes to an account first used for A's payroll
+        self.entry("GJ-8", kind="payroll", party="", employee=A)
+        self.entry(E1, kind="payroll", party="", employee=C)
+        self.personnel(A, "9 Elm Road; Tolland")
+        self.personnel(C, ghost_home)
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Journal entry", E1), ("Changed by", f"Ann A. Alpha ({A})", 0), ("Record", C, 0),
+                             ("Field", "record", 0), ("New value", "created", 0)])
+        self.doc("payslip", [("Person ID", C), ("Paid to account", "ACCT-7")])
+        self.doc("payee_setup", [("Account", "ACCT-7"), ("Payee name as keyed", "name as keyed on the payment"),
+                                 ("First payment", "GJ-8")])
+
+    def test_ghost_paid_into_the_creators_account(self):
+        self.ghost("1 Nowhere Lane; Faketon")
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual(kinds.get("shared_account"), "S2")
+        self.assertEqual(kinds.get("account_shared_between_staff"), "S3")
+        self.assertEqual(kinds.get("logged_act"), "S1")
+        self.assertEqual(self.replay(A).status, "accusable")
+        self.assertNotIn("account_holder_differs", kinds)   # template text is not a holder name
+
+    def test_two_staff_of_one_household_sharing_an_account_is_not_a_ghost(self):
+        self.ghost("9 Elm Road; Tolland")
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual(kinds.get("shared_account_household"), "none")
+        self.assertNotIn("account_shared_between_staff", kinds)
+        self.assertNotEqual(self.replay(A).status, "accusable")
+
+    def diverted(self, holder: str) -> None:
+        # Northwood: B filed a bank notice switching the supplier's account to one held by someone else
+        self.con.execute("INSERT INTO supplier VALUES ('supplier-1', 'Acme Ltd', 'services', NULL)")
+        self.entry(preparer=C)
+        self.register()
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Journal entry", E1), ("Changed by", f"Bob B. Beta ({B})", 0), ("Record", "supplier-1", 0),
+                             ("Field", "bank_notice", 0), ("New value", "ACCT-9", 0)])
+        self.doc("payment_instruction", [("Journal entry", E1), ("Supplier", "Acme Ltd (supplier-1)"),
+                                         ("Beneficiary account", "ACCT-9")])
+        self.doc("account_holder", [("Account", "ACCT-9"), ("Account holder", holder)])
+
+    def test_supplier_account_switched_to_an_individual(self):
+        self.diverted("Maria A. Weswell")
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=B)}
+        self.assertEqual(kinds.get("diverted_to_other_holder"), "S2")
+        self.assertEqual(kinds.get("account_holder_not_counterparty"), "S3")
+        self.assertEqual(self.rows(person_id=C, slot="S3"), [])           # the clerk who keyed it is a bystander
+
+    def test_genuine_bank_change_to_the_suppliers_own_account(self):
+        self.diverted("ACME Limited")
+        self.run_rules()
+        self.assertEqual(self.rows(kind="diverted_to_other_holder"), [])
+        self.assertEqual(self.rows(kind="account_holder_not_counterparty"), [])
+
+    def test_approval_recorded_under_someone_elses_identity(self):
+        # Halworth: the change log shows A recorded the approval "as" B; B is cleared, A gets S1
+        self.entry(kind="wire", preparer=A, approver=B)
+        ev.get_or_create_hypothesis(self.con, B, "wire", "Acme Ltd")   # B's free lead as the ledger approver
+        self.doc("history", [("Journal entry", E1), ("Changed by", f"Ann A. Alpha ({A})", 0), ("Field", "approval", 0),
+                             ("New value", f"approved as {B}", 0)])
+        self.doc("voucher", [("Journal entry", E1), ("Prepared by", f"Ann A. Alpha ({A})"),
+                             ("Approved by", f"Bob B. Beta ({B})"), ("Approval route", "override"),
+                             ("Approval recorded by", f"Ann A. Alpha ({A})")])
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual(kinds.get("impersonated_approval"), "S1")
+        self.assertEqual(kinds.get("sod_prepared_and_recorded_approval"), "S3")
+        [cleared] = self.rows(person_id=B, kind="impersonated_by_other")
+        self.assertLess(cleared["weight_db"], 0)
+
+    def test_self_recorded_approval_names_nobody_else(self):
+        self.entry(kind="wire", preparer=A, approver=A)
+        self.doc("history", [("Journal entry", E1), ("Changed by", f"Ann A. Alpha ({A})", 0), ("Field", "approval", 0),
+                             ("New value", f"approved as {A}", 0)])
+        self.run_rules()
+        self.assertEqual(self.rows(kind="impersonated_approval"), [])
+
+    def claim(self, lines, receipts) -> None:
+        # Merwood: a claim whose receipted lines exceed the receipts
+        self.entry(kind="expense_claim", party="", employee=A, amount=sum(a for a, _ in lines))
+        self.register()
+        cells = [("Person ID", A), ("Reimbursed to account", "ACCT-5")]
+        for i, (amount, category) in enumerate(lines):
+            cells += [("Category", category, i), ("Claimed", f"{amount:.2f}", i)]
+        self.doc("claim_form", cells)
+        for total in receipts:
+            self.doc("expense_receipt", [("Receipt No.", "R1"), ("Total", total)])
+
+    def test_claim_above_its_receipts(self):
+        self.claim([(499.20, "Office and supplies")], ["USD 395.63"])
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual((kinds.get("claimed_above_receipts"), kinds.get("reimbursed_to_claimant"),
+                          kinds.get("claim_exceeds_receipts")), ("S1", "S2", "S3"))
+        self.assertEqual(self.replay(A).status, "accusable")
+
+    def test_allowance_lines_need_no_receipt(self):
+        # Dunman's look-alike: a per-diem line without a receipt next to a receipted line that matches
+        self.claim([(60.00, "Daily travel allowance - no receipt required"), (35.50, "Taxi")], ["USD 35.50"])
+        self.run_rules()
+        self.assertEqual(self.rows(kind="claimed_above_receipts"), [])
+
+    def test_unreadable_receipt_is_not_a_missing_one(self):
+        # Winley's look-alike: a receipt whose total could not be read
+        self.claim([(491.24, "Travel")], ["USD 300.00", "illegible"])
+        engine = self.run_rules()
+        self.assertEqual(self.rows(kind="claimed_above_receipts"), [])
+        self.assertTrue(any("no readable total" in k for k in engine.skipped))
+
+
+class FinalFamilies(Case):
+    """Rules for scheme families practice lacked: incentive-driven sales, reused receipts."""
+
+    def statement(self, target: str, booked: str, payout: str, credited: str, clawback: str = "0.00") -> None:
+        self.entry(kind="sales_invoice", party="Quarry Co", amount=40000.0)
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Unrelated Co', NULL, 'x')", (D,))
+        self.doc("sales_order", [("Sales order", "SO-1"), ("Sales representative", f"Ann A. Alpha ({A})"),
+                                 ("Billing release overridden by", f"Ann A. Alpha ({A})")])
+        self.doc("incentive_statement", [("Person ID", A), ("Period", "2025-Q4", 0), ("Target", target, 0),
+                                         ("Booked", booked, 0), ("Payout", payout, 0),
+                                         ("Credited after the period", credited, 0), ("Clawback due", clawback, 0)])
+
+    def test_payout_that_rests_on_sales_credited_later(self):
+        self.statement(target="100000.00", booked="104000.00", payout="5000.00", credited="40000.00")
+        self.run_rules()
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=A)}
+        self.assertEqual(kinds.get("incentive_payout_link"), "S2")
+        self.assertEqual(kinds.get("credited_after_payout"), "S3")
+        self.assertEqual(kinds.get("control_bypass"), "S1")
+        self.assertEqual(self.replay(A).status, "accusable")
+
+    def test_rep_far_above_target_is_cleared_by_the_arithmetic(self):
+        self.statement(target="100000.00", booked="180000.00", payout="9000.00", credited="40000.00")
+        engine = self.run_rules()
+        self.assertEqual(self.rows(kind="incentive_payout_link"), [])
+        self.assertTrue(any("cleared by the arithmetic" in k for k in engine.skipped))
+
+    def test_nothing_credited_nothing_contested(self):
+        self.statement(target="100000.00", booked="101000.00", payout="5000.00", credited="0.00")
+        self.run_rules()
+        self.assertEqual(self.rows(kind="incentive_payout_link"), [])
+        self.assertEqual(self.rows(kind="credited_after_payout"), [])
+
+    def test_one_receipt_behind_two_claims(self):
+        for number in (E1, E2):
+            self.entry(number, kind="expense_claim", party="", employee=A, amount=80.0)
+            self.doc("claim_form", [("Person ID", A), ("Reimbursed to account", "ACCT-5"), ("Claimed", "80.00", 0)],
+                     (number,))
+            self.doc("expense_receipt", [("Receipt No.", "R-77"), ("Total", "USD 80.00")], (number,))
+        self.run_rules()
+        [fact] = self.rows(kind="receipt_reused")              # one receipt, one event on the claimant's case
+        self.assertIn("also backs the claim on", fact["note"])
+        acts = self.rows(person_id=A, kind="claimed_with_reused_receipt")
+        self.assertEqual(({r["entry_number"] for r in acts}, {r["slot"] for r in acts}), ({E1, E2}, {"S1"}))
+
+    def test_same_merchant_amount_with_distinct_receipts_is_fine(self):
+        for number, receipt in ((E1, "R-1"), (E2, "R-2")):
+            self.entry(number, kind="expense_claim", party="", employee=A, amount=80.0)
+            self.doc("claim_form", [("Person ID", A), ("Claimed", "80.00", 0)], (number,))
+            self.doc("expense_receipt", [("Receipt No.", receipt), ("Total", "USD 80.00")], (number,))
+        self.run_rules()
+        self.assertEqual(self.rows(kind="receipt_reused"), [])
+
+
 class FalseAccusationReview(Case):
     """Regressions from the adversarial review of 28 Nov: planted-innocent patterns that must stay innocent."""
 

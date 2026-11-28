@@ -93,6 +93,13 @@ def execute_pbc(dataset: str, con: sqlite3.Connection, tx_ids: List[str], live: 
                     )
                 docs_out.extend(resp.get("documents", []))
             con.commit()
+            try:
+                from engine import detect_docs, docparse
+                docparse.load(con, cortea_client.cache_dir(dataset))
+                detect_docs.run(con)
+                con.commit()
+            except Exception:
+                pass
         finally:
             _IN_FLIGHT_SEM.release()
 

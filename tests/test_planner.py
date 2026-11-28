@@ -388,17 +388,26 @@ class PlaceholderTest(unittest.TestCase):
         self.lead = ev.get_or_create_hypothesis(self.con, f"party:{PARTY}", "payables", PARTY)
         ev.add_evidence(self.con, self.lead, "strong", "free:dup", source="free", weight_db=7, entry_number="E-INV-5")
 
-    def test_placeholder_hypothesis_is_refused(self):
+    def test_best_placeholders_are_planned_once_to_discover_who_acted(self):
+        rows = [r for r in planner.plan(self.con, 5) if r.hypothesis_id == self.lead]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("No responsible person is known yet", rows[0].reason)
+        with mock.patch.dict(planner.CONFIG, {"max_placeholder_hypotheses": 0}):
+            p = planner.build(self.con)
+            self.assertEqual([r for r in p.rows if r.hypothesis_id == self.lead], [])
+            self.assertEqual(p.refusals[planner.REFUSE_PLACEHOLDER], 1)
+
+    def test_placeholder_gets_one_unit_only(self):
+        self.con.execute("INSERT INTO request_log (entry_number, hypothesis_id, expected_slot) VALUES ('E-X', ?, 'S1')",
+                         (self.lead,))
         p = planner.build(self.con)
         self.assertEqual([r for r in p.rows if r.hypothesis_id == self.lead], [])
         self.assertEqual(p.refusals[planner.REFUSE_PLACEHOLDER], 1)
-        with mock.patch.dict(planner.CONFIG, {"plan_placeholder_persons": True}):
-            self.assertIn(self.lead, {r.hypothesis_id for r in planner.plan(self.con, 5)})
 
     def test_placeholders_do_not_crowd_the_window(self):
         entry(self.con, "E-INV-6", "invoice", party=PARTY, ref="R6", preparer=P)
         h = hypothesis(self.con)   # ranks below the placeholder lead
-        with mock.patch.dict(planner.CONFIG, {"max_hypotheses": 1}):
+        with mock.patch.dict(planner.CONFIG, {"max_hypotheses": 1, "max_placeholder_hypotheses": 0}):
             rows = planner.plan(self.con, 5)
         self.assertEqual({r.hypothesis_id for r in rows if r.slot != planner.EXPLORE}, {h})
 
@@ -567,6 +576,15 @@ class ColdStartTest(unittest.TestCase):
             ev.add_evidence(self.con, h, "lead", f"free:{act}", source="free", weight_db=weight, entry_number=cited)
         lead = ev.get_or_create_hypothesis(self.con, "party:Delta Co", "payables", "Delta Co")
         ev.add_evidence(self.con, lead, "lead", "free:dup", source="free", weight_db=12, entry_number="E-INV-3")
+        # these tests are about staff leads; placeholder discovery is covered in PlaceholderTest
+        patcher = mock.patch.dict(planner.CONFIG, {"max_placeholder_hypotheses": 0})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_placeholder_lead_explores_its_own_entry_when_allowed(self):
+        with mock.patch.dict(planner.CONFIG, {"max_placeholder_hypotheses": 5}):
+            rows = planner.build(self.con).rows
+        self.assertIn("E-INV-3", {r.entry_number for r in rows})
 
     def test_leads_explore_one_entry_per_unknown_type_above_the_floor(self):
         p = planner.build(self.con)

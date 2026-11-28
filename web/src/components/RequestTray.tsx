@@ -22,6 +22,9 @@ export function RequestTray({ totalEntries }: { totalEntries: number }) {
       const res = await engineApi.requestPbc(trayEntries);
       queryClient.invalidateQueries({ queryKey: ["engine-summary"] });
       queryClient.invalidateQueries({ queryKey: ["engine-plan"] });
+      queryClient.invalidateQueries({ queryKey: ["engine-hypotheses"] });
+      queryClient.invalidateQueries({ queryKey: ["hypothesis-detail"] });
+      queryClient.invalidateQueries({ queryKey: ["entry-detail"] });
       setFeedback(
         `Done: ${res.requested.length} requested (${res.units_spent} units), ${res.skipped_cached.length} cached free.`,
       );
