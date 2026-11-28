@@ -27,7 +27,7 @@ from engine import db
 # =====================================================================================
 
 # --- person ids -------------------------------------------------------------------
-# Matches "Name (p-00169)" and a bare "signed by p-00192"; item codes like "P-05" do not match.
+# Matches "Name (p-00001)" and a bare "signed by p-00002"; item codes like "P-05" do not match.
 # This constant is only the fallback: load() derives the pattern from person.person_id when
 # that table has rows (see person_id_pattern), so another id format needs no code change.
 PERSON_ID_RE = re.compile(r"(?<![A-Za-z0-9-])p-\d{3,}(?![A-Za-z0-9])")
