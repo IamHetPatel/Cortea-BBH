@@ -1459,7 +1459,7 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
 
     # 1. Fetch 1-unit PBC bundle (cache-first)
     try:
-        pbc_res = client.fetch_pbc([target_entry_id], download_docs=True)
+        pbc_res = client.request_pbc([target_entry_id], download_docs=True)
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
 

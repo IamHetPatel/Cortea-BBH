@@ -24,10 +24,17 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
     try {
-      const data = await res.json();
-      msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data);
+      const raw = await res.text();
+      if (raw) {
+        try {
+          const data = JSON.parse(raw);
+          msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data);
+        } catch {
+          msg = raw;
+        }
+      }
     } catch {
-      msg = await res.text();
+      // keep default HTTP status message
     }
     throw new Error(msg);
   }

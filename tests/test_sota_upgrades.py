@@ -390,7 +390,19 @@ def test_9_preflight_safety_gate_and_collusion_convergence():
         print(f"  COLLUSION CONVERGENCE (3-person dept scheme) -> {sorted(codes)}")
         assert "collusion_shared_account" in codes, "Failed to detect shared-account department collusion"
         assert "collusion_shared_instigator" in codes, "Failed to detect shared-instigator management override"
+
+        # 9d. Smoke-test run_autopilot_step on already-cached Torwick entry (0 metered units!)
+        from backend.main import AutopilotStepBody, run_autopilot_step
+        DatasetStore._instances["practice"] = store
+        step_res = run_autopilot_step(
+            "practice",
+            AutopilotStepBody(mode="assisted", entry_id="GJ-2025-0032522", auto_submit_accusation=False),
+        )
+        print(f"  AUTOPILOT STEP (cached 0u Torwick) -> outcome={step_res['outcome']} | units={step_res['metered_units_spent']}")
+        assert step_res["outcome"] == "cleared_innocent", f"Expected cleared_innocent, got {step_res}"
+        assert step_res["metered_units_spent"] == 0
     finally:
+        DatasetStore._instances.pop("practice", None)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
