@@ -851,6 +851,88 @@ class FinalFamilies(Case):
         self.assertEqual(self.rows(kind="receipt_reused"), [])
 
 
+class CreativeSchemes(Case):
+    """Schemes from Cortea's list and the brainstorm of 28 Nov: each with its decoy."""
+
+    def actor(self, number: str = E1) -> None:
+        self.doc(f"voucher_{number}", [("Journal entry", number), ("Check overridden by", f"Ann A. Alpha ({A})")],
+                 (number,))
+
+    def test_goods_delivered_to_an_employees_home(self):
+        self.entry()
+        self.doc("personnel_file", [("Person ID", B), ("Home address", "9 Elm Road; Tolland")], ())
+        self.doc("purchase_order", [("Supplier", "Acme Ltd"), ("Delivery address", "9 Elm Road, Tolland")])
+        self.run_rules()
+        [row] = self.rows(person_id=B, kind="address_is_staff")
+        self.assertEqual(row["slot"], "S2")
+
+    def test_one_account_behind_two_vendor_names(self):
+        self.entry()
+        self.entry(E2, party="Other Co", ref="INV-2")
+        self.actor()
+        self.doc("payment", [("Journal entry", E1), ("Supplier", "Acme Ltd"), ("Beneficiary account", "ACCT-3")])
+        self.doc("payment", [("Journal entry", E2), ("Supplier", "Other Co"), ("Beneficiary account", "ACCT-3")], (E2,))
+        self.run_rules()
+        [row] = self.rows(kind="account_shared_by_counterparties")
+        self.assertEqual((row["person_id"], row["slot"]), (A, "S3"))
+
+    def test_one_vendor_one_account_is_fine(self):
+        self.entry()
+        self.actor()
+        self.doc("payment", [("Journal entry", E1), ("Supplier", "Acme Ltd"), ("Beneficiary account", "ACCT-3")])
+        self.doc("vendor_master", [("Name", "Acme Ltd", 0), ("Remittance account", "ACCT-3", 0)])
+        self.run_rules()
+        self.assertEqual(self.rows(kind="account_shared_by_counterparties"), [])
+
+    def test_account_switched_for_a_window_then_back(self):
+        self.entry()
+        self.actor()
+        self.doc("payment", [("Journal entry", E1), ("Supplier", "Acme Ltd"), ("Beneficiary account", "ACCT-TEMP")])
+        self.doc("vendor_change_history", [("Supplier", "Acme Ltd"),
+                                           ("Effective on", "2025-01-01", 0), ("New remittance account", "ACCT-REAL", 0),
+                                           ("Effective on", "2025-03-01", 1), ("New remittance account", "ACCT-TEMP", 1),
+                                           ("Effective on", "2025-04-01", 2), ("New remittance account", "ACCT-REAL", 2)])
+        self.run_rules()
+        [row] = self.rows(kind="account_switched_and_restored")
+        self.assertEqual((row["field_value"], row["slot"]), ("ACCT-TEMP", "S3"))
+
+    def test_bank_statement_movements_are_not_switches(self):
+        self.entry()
+        self.actor()
+        self.doc("payment", [("Journal entry", E1), ("Supplier", "Acme Ltd"), ("Beneficiary account", "ACCT-A")])
+        self.doc("bank_statement", [("Date", "2025-01-01", 0), ("Account", "ACCT-A", 0), ("Date", "2025-02-01", 1),
+                                    ("Account", "ACCT-B", 1), ("Date", "2025-03-01", 2), ("Account", "ACCT-A", 2)])
+        self.run_rules()
+        self.assertEqual(self.rows(kind="account_switched_and_restored"), [])
+
+    def paid_after(self, hr_note: str) -> None:
+        self.entry(kind="payroll", party="", employee=B, date="2025-06-26")
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Journal entry", E1), ("Changed by", f"Ann A. Alpha ({A})", 0), ("Record", B, 0),
+                             ("Field", "payroll_status", 0), ("New value", "active", 0)])
+        self.doc("personnel_file", [("Person ID", B), ("Leave date", "2025-03-31"), ("HR action", hr_note, 0)])
+
+    def test_pay_months_after_the_leave_date(self):
+        self.paid_after("None recorded")
+        self.run_rules()
+        [row] = self.rows(kind="paid_after_leave")
+        self.assertEqual((row["person_id"], row["slot"]), (A, "S3"))
+
+    def test_documented_severance_is_not_late_pay(self):
+        self.paid_after("Severance agreement HR-59353")
+        engine = self.run_rules()
+        self.assertEqual(self.rows(kind="paid_after_leave"), [])
+        self.assertTrue(any("documented on the personnel file" in k for k in engine.skipped))
+
+    def test_onboarded_the_supplier_and_accepted_its_goods(self):
+        self.entry()
+        self.doc("history", [("Journal entry", E1), ("Supplier onboarded by", f"Ann A. Alpha ({A})")])
+        self.doc("goods_receipt", [("Journal entry", E1), ("Accepted by", f"Ann A. Alpha ({A})"),
+                                   ("Stores log entry", "SL-1")])
+        self.run_rules()
+        self.assertEqual({r["slot"] for r in self.rows(person_id=A, kind="sod_onboarded_and_accepted")}, {"S3"})
+
+
 class FalseAccusationReview(Case):
     """Regressions from the adversarial review of 28 Nov: planted-innocent patterns that must stay innocent."""
 

@@ -117,6 +117,8 @@ CONFIG: Dict[str, object] = {
         "log": ["logged by"],
         "setup_payee": ["account entered on that payment by", "beneficiary account keyed manually by"],
         "change": ["changed by"],
+        "onboard": ["supplier onboarded by", "onboarded by"],
+        "count": ["counted by"],
     },
     # all: roles one person must hold; unless_other: an independent person in this role cancels the rule;
     # s1_roles: holding one of these non-routine roles also claims S1; scope "document" = same document only.
@@ -126,6 +128,9 @@ CONFIG: Dict[str, object] = {
          "s1_roles": ["accept"], "needs_log": True},
         {"name": "setup_payee_and_approved", "all": ["setup_payee", "approve"], "s1_roles": ["setup_payee"]},
         {"name": "prepared_and_recorded_approval", "all": ["prepare", "record_approval"]},
+        {"name": "onboarded_and_approved", "all": ["onboard", "approve"]},
+        {"name": "onboarded_and_accepted", "all": ["onboard", "accept"]},
+        {"name": "counted_and_approved", "all": ["count", "approve"]},
         {"name": "subject_and_approved", "all": ["subject", "approve"], "s1_roles": ["approve"],
          "scope": "document"},
     ],
@@ -142,7 +147,8 @@ CONFIG: Dict[str, object] = {
     "first_payment_labels": ["first payment"],    # entry number whose type tells what the account is for
     "row_entry_labels": ["journal entry"],        # statement row: the entry a movement belongs to
     "party_name_labels": ["beneficiary name", "supplier", "payer", "customer", "name", "entity"],
-    "party_address_labels": ["registered address", "invoicing address", "billing address"],
+    "party_address_labels": ["registered address", "invoicing address", "billing address", "delivery address",
+                             "ship to", "ship-to address", "shipping address", "deliver to", "delivered to"],
     "home_address_labels": ["home address"],
     "household_address_labels": ["address"],      # inside a household section of a person's own file
     "household_section_words": ["emergency", "household", "contact", "family", "kin", "spouse", "partner",
@@ -187,6 +193,10 @@ CONFIG: Dict[str, object] = {
     "credited_after_labels": ["credited after the period"],
     "clawback_labels": ["clawback due"],
     "receipt_number_labels": ["receipt no.", "receipt no", "receipt number", "receipt"],
+    # ---- pay after the leave date in the personnel file (documented severance or rehire excluded)
+    "leave_date_labels": ["leave date", "termination date", "left on", "employment end date", "end of employment"],
+    "documented_late_pay_words": ["sever", "final pay", "settlement", "rehire", "re-hire", "notice pay", "garden leave"],
+    "late_pay_grace_days": 35,      # one pay period after leaving is normal (final pay)
     "later_adjustment_labels": ["later adjustment", "later adjustments"],
     "approval_label_words": ["approv"],           # an S1 field about approving
     "shown_labels": ["shown to the approver"],
@@ -237,6 +247,9 @@ KINDS: Dict[str, Tuple[float, str]] = {
     "reimbursed_to_claimant": (5, "S2"),       # ... and the claimant was paid for it
     "claim_exceeds_receipts": (5, "S3"),
     "incentive_payout_link": (7, "S2"),        # the rep's payout exists only because of the contested sales
+    "account_shared_by_counterparties": (5, "S3"),  # one bank account paid for two different counterparties
+    "account_switched_and_restored": (5, "S3"),     # a counterparty's account changed and later changed back
+    "paid_after_leave": (5, "S3"),                  # paid more than a period after the leave date on file
     "credited_after_payout": (5, "S3"),        # sales credited after the period, payout kept, no clawback
     "receipt_reused": (5, "S3"),               # one receipt backs claims on two entries
     "claimed_with_reused_receipt": (5, "S1"),  # the claimant of such a claim
@@ -1324,6 +1337,79 @@ class Engine:
                                                       doc, payout_cell, f"{period}: {credited:,.2f} of sales credited"
                                                       f" after the period, payout {payout:,.2f} kept, no clawback"))
 
+    def shared_counterparty_accounts(self) -> None:
+        """One bank account paid for two different counterparties (a shell network, or one account behind
+        several vendor names): S3 on the entries of each."""
+        uses: Dict[str, Dict[str, List[Doc]]] = collections.defaultdict(lambda: collections.defaultdict(list))
+        labels = set(cfg_list("party_account_labels"))
+        for doc in self.docs.values():
+            if self.subject(doc):
+                continue
+            party = self.party_name(doc)
+            for f in doc.fields:
+                if f.nl in labels and not is_blank(f.value) and party:
+                    uses[norm_account(f.value)][norm_company(party)].append(doc)
+        for account, by_party in uses.items():
+            if len(by_party) < 2:
+                continue
+            names = sorted({self.party_name(d) for docs in by_party.values() for d in docs})
+            what = f"account {self.raw_account.get(account, account)} is paid for {len(names)} counterparties: {', '.join(names)}"
+            for docs in by_party.values():
+                for doc in docs:
+                    f = next(f for f in doc.fields if f.nl in labels and norm_account(f.value) == account)
+                    for entry in self.targets(doc):
+                        self.facts[entry].append(Fact(entry, "account_shared_by_counterparties", f"multi:{account}",
+                                                      doc, f, what))
+
+    def switched_and_restored(self) -> None:
+        """A counterparty's bank account changed to another and later changed back: the account in between was
+        used for a window only. S3 on the document's entries, citing the temporary account."""
+        for doc in self.docs.values():
+            if self.subject(doc):
+                continue
+            steps: List[Tuple[datetime.date, str, Field]] = []
+            for cells in doc.rows().values():
+                when = next((d for d in (to_date(c.value) for c in cells) if d), None)
+                acct = [c for c in cells if not is_blank(c.value) and norm_account(c.value) in self.accounts_known
+                        and "new" in c.nl.split()]          # rows that set an account, not statement movements
+                if when and acct:
+                    steps.append((when, norm_account(acct[-1].value), acct[-1]))
+            steps.sort(key=lambda s: s[0])
+            for i, (_d, first, _f) in enumerate(steps):
+                later = [s for s in steps[i + 1:]]
+                if len(later) >= 2 and later[0][1] != first and any(s[1] == first for s in later[1:]):
+                    temp = later[0]
+                    what = (f"account changed to {temp[2].value} on {temp[0]} and later back to"
+                            f" {self.raw_account.get(first, first)}")
+                    for entry in self.targets(doc):
+                        self.facts[entry].append(Fact(entry, "account_switched_and_restored", f"restored:{temp[1]}",
+                                                      doc, temp[2], what))
+                    break
+
+    def paid_after_leave(self) -> None:
+        """Pay on an entry dated well after the leave date on the employee's own personnel file, unless the file
+        documents a severance, final pay, settlement or rehire."""
+        grace = datetime.timedelta(days=int(CONFIG["late_pay_grace_days"]))  # type: ignore[arg-type]
+        words = cfg_list("documented_late_pay_words")
+        for entry, docs in self.entry_docs.items():
+            row = self.entry(entry)
+            if row is None or not row["employee_id"]:
+                continue
+            posted = to_date(row["posting_date"])
+            files = [d for d in docs if self.subject(d) == row["employee_id"] and d.top(cfg_list("leave_date_labels"))]
+            for doc in files:
+                field = doc.top(cfg_list("leave_date_labels"))[0]
+                left = to_date(field.value)
+                if not left or not posted or posted <= left + grace:
+                    continue
+                if any(has_word(norm(f.value), words) or any(w in norm(f.value) for w in words) for f in doc.fields
+                       if f.row_index is not None):
+                    self.skip("D: paid after leaving, documented on the personnel file (severance, rehire)", entry)
+                    continue
+                self.facts[entry].append(Fact(entry, "paid_after_leave", f"leave:{entry}", doc, field,
+                                              f"{self.name(row['employee_id'])} left on {left}; this pay is posted"
+                                              f" {posted}"))
+
     def reused_receipts(self) -> None:
         """One receipt (same number and total) backing claims on two different entries: S3 on both, and the
         claimant of each claim gets S1. Needs both claims' documents held."""
@@ -1819,6 +1905,9 @@ class Engine:
         self.contradictions()
         self.incentives()
         self.reused_receipts()
+        self.shared_counterparty_accounts()
+        self.switched_and_restored()
+        self.paid_after_leave()
         self.second_pass()
 
 
