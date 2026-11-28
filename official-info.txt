@@ -1,0 +1,378 @@
+This is just text copied from website as context.
+
+## TechEurope
+
+Cortea
+Corteaby Cortea
+Feast for best detectives: fancy dinner on us! Founders and engineers spend an evening with the winning team.
+−
+Find the people behind the fraud, prove it, and use as few document requests as you can.
+The problem
+
+AI can flag odd numbers in a ledger. An auditor still has to work out who did it and whether the documents actually prove it. Accusing an innocent person is a serious mistake.
+What to build
+
+An investigation tool an auditor can use to:
+
+    Find the people. Who is committing fraud, who isn't, and how much each case is worth.
+    Prove it. Follow leads through the records and show the documents behind every accusation. Suspicion isn't proof, and unsupported accusations cost you points.
+    Ask for less. Pick which documents to request next instead of requesting everything.
+
+We judge a working tool in a live demo, not a list of names. Use any stack you like.
+What we provide
+
+    Practice case: a small made-up company, to learn the API and see what fraud looks like in the records. We publish its solution during the event.
+    Main case: a made-up manufacturer with about a million ledger entries over 13 months. Its staff, supplier, customer and company records are free downloads.
+    Document requests: send transaction IDs to the API and get back the documents behind them (invoices, receipts, bank statements, scans, photos). Every ID you send counts toward your total on the public leaderboard. Auditors call these PBC requests, short for "prepared by client".
+    Accusations: send a person's name and employee number, and cite the documents that prove it.
+    Docs: worked examples of common frauds, and the API reference.
+    People: Cortea auditors and engineers on site all weekend.
+
+Judging
+
+    Detection and evidence how many of the people responsible you find, how well you judge how serious each case is, and whether your evidence holds up. Accusing innocent people costs points.
+    Efficiency: how much you find for how many document requests.
+    Tool and demo a working tool an auditor could use to investigate and check sources, shown clearly in the live demo.
+    Creativity: an original approach that makes the investigation better.
+
+Questions? Ask Cortea
+#cortea
+
+    Eduard Maghakyan
+    Message
+
+    Vlad Tabakov
+
+    Founding Engineer @cortea
+    Message
+
+## https://audit-clue.exe.xyz/
+
+
+Skip to content
+Cortea
+Audit Clue
+Tech: Europe hackathon
+Brief
+Join
+Datasets
+Docs
+Your team
+API
+Cortea · Tech: Europe hackathon track
+Audit Clue:
+Who Cooked the Books?
+
+Follow the money. Find who was responsible. Build the tool that proves it.
+
+A suspicious transaction is a lead, not a verdict. Build an interactive AI investigation tool that helps an auditor connect company records, inspect evidence and distinguish knowing involvement from an innocent employee simply doing their job.
+Register your team
+API
+
+Use your preferred stack. Bring a working investigation experience, not just a list of suspects.
+Stages
+How the weekend runs
+
+    Practice: Saturday
+
+    A small company whose 2025 books have been cooked. Your job is to find out who did it. Register, read its brief on Datasets, download the ledger and build your tool against it. Accuse the people you suspect through the API and you are told at once whether each one is right. Practice does not count.
+    Final: Sunday 09:00 to 14:00
+
+    A much larger company and a different problem, released by the organizers. Same API. Every request is metered; using fewer units is better. You accuse the same way, but you only find out whether you were right after the event.
+    Live demo: Sunday afternoon
+
+    You run your tool in front of the judges, making real requests, and walk them from your conclusion back to the records.
+
+The records desk
+What you can ask for
+
+What is PBC? "Prepared by client". When auditors need a record, they ask the company for it and the company hands it over. That list of requests is called the PBC list. Here the PBC API plays the company: you ask it for records and it gives you what exists.
+
+    Downloads, free. The full ledger and a zip of the company's records that do not belong to a single ledger entry. Both are on the Datasets page.
+    Documents behind a ledger entry, metered. POST /api/{dataset}/pbc with the ledger's Entry number returns the documents that belong to that entry. One unit per ID, every time you ask for it.
+
+{"transaction_ids": ["GJ-2025-0000123"]}
+
+The API hands over records that exist. It never writes new ones and never tells you who is guilty.
+Accusing someone
+
+POST /api/practice/accuse   {"name": "Jordan Example", "employee_id": "100123",
+                            "transaction_ids": ["..."], "document_ids": ["..."],
+                            "reasoning": "..."}
+
+Every accusation names the person, lists the ledger entries involved, cites documents you received and gives your reasoning in plain text; judges read all of it. Practice has 6 people to find, the Final has 20. Practice answers correct: true or false at once: an accusation is right when the person is responsible and at least one entry you cite is part of what they did. Wrong ones are counted. In the Final every accusation stands until you withdraw it, wrong ones count against you, and you learn nothing until the event ends.
+
+New to this? Docs walks through one worked example with the real documents that prove it, from a different company, and lists other patterns.
+
+The API page has every call with an example, the limits, and a way to try requests in the browser.
+Judging
+How you are evaluated
+
+Judges score the live demo of your tool on the Final case, together with your Final accusations and your metered units.
+Did it find who did it?
+
+The one question that matters is who. Name the people responsible and cite the ledger entries and documents that tie them to it. You do not have to name the scheme or say how much it cost. Accusing someone the records do not support counts against you.
+How efficiently?
+
+Fewer metered units on the Final is better. Asking for the same transaction twice is charged twice. Your team page shows your count.
+Is it a tool an auditor could use?
+
+A working product a person can follow from conclusion to source, shown clearly, with an original idea behind it.
+
+The prize: dinner on Cortea. The winning team spends an evening with Cortea's founders and engineers.
+Common questions
+Do I need to be an auditor or use a particular model?
+
+How is Final different from Practice?
+
+How do we hand in our answer?
+
+Can we share one token across the team?
+
+Is this a hacking or security challenge?
+
+Start with the ledger. Finish with evidence.
+
+Register your team, read the brief on Datasets and make your first request.
+Register your team
+Open the API page
+
+## https://audit-clue.exe.xyz/datasets
+
+
+Skip to content
+Cortea
+Audit Clue
+Tech: Europe hackathon
+Brief
+Join
+Datasets
+Docs
+Your team
+API
+Datasets
+Practice — released
+The engagement
+
+Anron Manufacturing, Inc. has engaged you as its audit team. The financial year is 2025. Every company, person and record is fictional.
+Your task
+
+6 people at this company have been cooking the 2025 books. Find out who. They did not all act together.
+
+    When you know, accuse them through the API.
+    Be ready to show which records tie each person to it.
+    Be ready to show why the people around them are not to blame.
+
+Not every oddity is fraud. Expect honest mistakes, unusual but legitimate transactions and missing paperwork next to the real thing.
+What you have
+
+    The general ledger: every journal line of this company, as one download.
+    The company records, as one download (a zip): what the company holds about itself. How it is organised, its staff, supplier and customer lists, its policies, its financing and its board papers. Its index.csv lists them.
+    The documents behind ledger entries, on request by transaction ID: the entry's own paperwork and the records of the people and companies involved in it. Each ID requested counts as one unit.
+
+Good to know
+
+    A ledger entry's Entry number is its transaction ID when you request support.
+    Asking again returns the same records.
+    An accusation names the person, the ledger entries it concerns, the IDs of documents you were given that support it, and your reasoning in writing. Refer to a file from the zip by its path.
+
+Downloads
+File 	ID 	Size
+General ledger, all months in one file 	ledger 	2.5 MB
+Company records (zip) 	records 	487 KB
+
+No token needed. From a terminal:
+
+for f in ledger records; do
+  curl -fsS -OJ "https://audit-clue.exe.xyz/api/practice/downloads/$f"
+done
+
+How to request records
+Final — not released
+
+One million ledger lines. 20 people to find. Sunday 09:00 to 14:00.
+
+## https://audit-clue.exe.xyz/docs
+
+
+Skip to content
+Cortea
+Audit Clue
+Tech: Europe hackathon
+Brief
+Join
+Datasets
+Docs
+Your team
+API
+Docs: what wrongdoing looks like in company books
+
+One worked example shows a kind of wrongdoing as it appears in a company's records: the ledger lines that give the first hint, the actual documents that settle who did it, an innocent look-alike, and the person a hasty reader would blame by mistake.
+
+The example comes from a small illustrative company, Exemplar Manufacturing, Inc. It is not the company you investigate, and nothing in it carries over: not the people, the suppliers or the numbers.
+A supplier that belongs to an employee
+What it is
+
+An employee secretly owns a company, has it taken on as a supplier, orders from it and signs for deliveries that never arrive.
+What it looks like in the ledger
+
+One supplier is paid within days although its terms are 30 days: an invoice entered on 13 February is paid on 18 February. Both entries were keyed by Tariq S. Cromton in accounts payable.
+Entry number	Date	Document number	Memo	Amount
+GJ-2025-0008743	02/13/2025	INV-194077	Dorway Bearings LLC inv INV-194077	2524.28
+GJ-2025-0009640	02/18/2025	PAYREF-0228-00015	AP pymt - Dorway Bearings LLC inv INV-194077	2524.28
+What proves who did it
+
+Zara K. Pemwood, department manager:
+
+    She requested the order. (view)
+    The invoice allows 30 days to pay. (view)
+    She accepted the goods herself; the stores log has no entry. (view)
+    The company registry names her as the supplier's only member (owner). (view)
+    She brought the supplier in. (view)
+    She declared no interest. (view)
+    Asked by stores where the deliveries were, she said she had signed for them, and pressed for quick payment. (view)
+
+What an innocent version looks like
+
+Hugo B. Thornwick, a machine operator, also has an interest in a supplier, but declared it (view).
+The trap
+
+Tariq S. Cromton, accounts payable specialist: his name is on the ledger lines because entering and paying invoices is his job, and this one was marked as received.
+The documents
+01-purchase-order.html
+Step 1. She requested the order.
+02-supplier-invoice.pdf
+Step 2. The invoice allows 30 days to pay.
+03-goods-receipt-and-stores-log.html
+Step 3. She accepted the goods herself; the stores log has no entry.
+04-registry-extract-supplier.html
+Step 4. The company registry names her as the supplier's only member (owner).
+05-supplier-master-record.csv
+Step 5. She brought the supplier in.
+06-disclosures-register-requester.csv
+Step 6. She declared no interest.
+07-correspondence-supplier.html
+Step 7. Asked by stores where the deliveries were, she said she had signed for them, and pressed for quick payment.
+08-innocent-disclosures-register.csv
+Innocent look-alike. Another employee with a supplier interest declared it on the register.
+Other patterns
+
+    An invoice paid twice: the same supplier, order and amount paid a second time, sometimes into a different account.
+    Expense claims for more than was spent: the claim states more than the receipt, or the same receipt is claimed twice.
+    A supplier nobody can find: payments to a vendor with no real address, or bank details that match an employee.
+    Someone on payroll who isn't there: salary going to a person with no manager, no time records, or a shared bank account.
+    Purchases split to stay under a limit: several orders just below an approval threshold, same supplier, same week.
+    Prices that drift up for one supplier: the same item costs more each time, approved by the same person.
+    Sales booked in the wrong period: revenue just before year-end that is reversed or credited just after.
+    Stock or assets that quietly disappear: write-offs, scrapping or "lost" items with thin paperwork.
+    Stock that is counted but isn't there: a signed count that the movement records don't support.
+    Costs recorded as assets: everyday spending booked as equipment or projects, so profit looks higher.
+    Sales that aren't real sales: a customer whose payments are funded by the company itself.
+    In some of these nobody takes money: the books are made to look better, usually to reach a target.
+    Honest mistakes look similar: a duplicate that was voided, a late invoice, a typo in an account. Check whether it was caught and reversed before calling it fraud.
+
+Other kinds exist and are not listed here.
+
+## https://audit-clue.exe.xyz/api
+
+
+Skip to content
+Cortea
+Audit Clue
+Tech: Europe hackathon
+Brief
+Join
+Datasets
+Docs
+Your team
+API
+API
+
+TOKEN=the-token-you-get-when-you-register
+
+    Send Authorization: Bearer $TOKEN on every call. One token per team, from Join, valid for 48 hours.
+    The dataset is part of the path: practice or final.
+    A transaction ID is the ledger's Entry number, not the Line ID.
+
+Calls
+Request the documents behind ledger entries
+
+curl "https://audit-clue.exe.xyz/api/practice/pbc" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"transaction_ids":["GJ-2025-0000123"]}'
+
+Download
+
+curl "https://audit-clue.exe.xyz$DOWNLOAD_PATH" -H "Authorization: Bearer $TOKEN" -o evidence.pdf
+
+    $DOWNLOAD_PATH is the download_path of a document in a response. Documents are PDF, image, HTML or CSV files; the X-Content-SHA256 response header carries the checksum.
+    The ledger and the zip of company records are free downloads that need no token; they are on Datasets.
+
+Accuse
+
+curl "https://audit-clue.exe.xyz/api/practice/accuse" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Jordan Example","employee_id":"100123","transaction_ids":["GJ-2025-0000123"],"document_ids":["DOCUMENT_ID"],"reasoning":"Why the cited entries and documents show that this person did it, in your own words."}'
+
+    name is the full name as it appears in the records; employee_id is the person's employee number, or the person ID the ledger prints in its Preparer ID and Approver ID columns. Send both: either one can identify the person. Sending the same accusation again changes nothing and costs nothing.
+    transaction_ids: 1 to 100 ledger Entry numbers involved.
+    document_ids: 1 to 20 documents that prove it. Each must be a document you received from a request; anything else is rejected and costs no try.
+    reasoning: plain text, 50 to 4000 characters, saying how those documents tie the person to it. Judges read it; name any file from the records zip here.
+    Practice: correct is true only when the person is responsible and at least one entry you cite is part of what they did. Wrong accusations are counted, test names included.
+    GET /api/final/accuse lists yours. DELETE /api/final/accuse/ACCUSATION_ID withdraws one.
+
+Usage
+
+curl "https://audit-clue.exe.xyz/api/practice/usage" -H "Authorization: Bearer $TOKEN"
+
+    metered_units is what you are measured on. Fewer is better.
+
+Rules
+
+    Rejections. An unknown transaction ID is 422 UNKNOWN_TRANSACTION. A 422 CLARIFICATION_REQUIRED with reason too_broad means the IDs together have more than 50 documents: send fewer IDs.
+    Limits. 60 requests a minute per team, counted across both datasets and including rejected ones, and 4 at once. Over that you get a 429; its Retry-After header says how many seconds to wait. A 503 is also safe to retry, with the same key.
+    Size. At most 100 transaction IDs per request and 50 documents per response. Three IDs always fit; ten often do not. A document's first download can take a few seconds.
+    Retries. The optional Idempotency-Key header (1–128 printable ASCII characters) makes a retry free: the same key with the same body replays the stored answer or rejection. Without it, each POST is logged as a new request and metered again.
+
+Try it
+
+    Choose Authorize and paste your team token. It stays in this page's memory, not browser storage; reload to clear it. Never paste an organizer password here.
+    Try it out makes real requests and they are metered like any other. The example values are placeholders.
+    The raw specification is OpenAPI JSON.
+
+Audit Clue API
+
+ 0.1.0 
+
+OAS 3.1
+
+/openapi.json
+
+PBC means "prepared by client": the records an auditor asks a company to hand over. The ledger and a zip of the company's general records are free downloads. The documents behind a ledger entry come from POST /api/{dataset}/pbc, by transaction ID (the ledger's Entry number, not the Line ID). The service returns only records that already exist. It never writes documents and never says who is responsible. Requests are metered: one unit per transaction ID in every served request, charged again if you ask for the same ID again. Rejected, failed and rate-limited calls are free. Examples below are illustrative: IDs, filenames and hashes are placeholders, not records of the practice or final case.
+Servers
+Authorize
+default
+POST
+/api/teams/register
+Register a team while signup is open
+POST
+/api/{dataset}/pbc
+PBC request: the documents behind ledger entries
+GET
+/api/{dataset}/documents/{document_id}
+Download a granted document
+GET
+/api/{dataset}/downloads/{file_id}
+Download the ledger or the records zip
+GET
+/api/{dataset}/usage
+Your team's usage
+POST
+/api/{dataset}/accuse
+Name the person responsible
+GET
+/api/{dataset}/accuse
+List your standing accusations
+DELETE
+/api/{dataset}/accuse/{accusation_id}
+Withdraw a Final accusation

@@ -1,0 +1,28 @@
+"""Core configuration for ForensicPulse Audit Clue workbench."""
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=str(ROOT_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    audit_clue_base_url: str = "https://audit-clue.exe.xyz"
+    audit_clue_token: str = ""
+    audit_clue_team_name: str = ""
+    audit_clue_team_id: str = ""
+    audit_clue_expires_at: str = ""
+    data_dir: Path = ROOT_DIR / "data"
+
+    def dataset_dir(self, dataset: str) -> Path:
+        p = self.data_dir / dataset
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+settings = Settings()

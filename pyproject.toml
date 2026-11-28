@@ -1,0 +1,17 @@
+[project]
+name = "hackathon-berlin-2026"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "duckdb>=2.0.1",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "pillow>=13.0.0",
+    "pydantic-settings>=2.16.3",
+    "pymupdf>=2.2",
+    "pytesseract>=0.3.13",
+    "python-multipart>=0.0.34",
+    "uvicorn[standard]>=0.55.0",
+]

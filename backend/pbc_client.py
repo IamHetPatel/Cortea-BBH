@@ -1,0 +1,441 @@
+"""Metered Audit Clue API client with strict SQLite caching so no transaction_id is ever charged twice."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from backend.config import settings
+from backend.doc_parser import extract_document_content
+
+
+class PBCClientError(Exception):
+    def __init__(self, status_code: int, payload: Any):
+        self.status_code = status_code
+        self.payload = payload
+        super().__init__(f"HTTP {status_code}: {payload}")
+
+
+class AuditClueClient:
+    """Thread-safe, cache-first wrapper around the Audit Clue PBC and Accuse API."""
+
+    def __init__(self, dataset: str = "practice", token: str | None = None):
+        self.dataset = dataset
+        self.base_url = settings.audit_clue_base_url.rstrip("/")
+        self.token = token or settings.audit_clue_token
+        self.ds_dir = settings.dataset_dir(dataset)
+        self.docs_dir = self.ds_dir / "pbc_docs"
+        self.docs_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.ds_dir / "pbc_cache.db"
+        self._init_db()
+
+    def _conn(self) -> sqlite3.Connection:
+        c = sqlite3.connect(str(self.db_path))
+        c.row_factory = sqlite3.Row
+        return c
+
+    def _init_db(self) -> None:
+        with self._conn() as c:
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS pbc_requests (
+                    request_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT,
+                    transaction_ids_json TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    metered_units_delta INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tx_pbc_map (
+                    transaction_id TEXT PRIMARY KEY,
+                    request_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    unavailable_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS documents (
+                    document_id TEXT PRIMARY KEY,
+                    filename TEXT NOT NULL,
+                    content_type TEXT NOT NULL,
+                    bytes INTEGER,
+                    sha256 TEXT,
+                    download_path TEXT NOT NULL,
+                    local_path TEXT,
+                    parsed_json TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tx_documents (
+                    transaction_id TEXT NOT NULL,
+                    document_id TEXT NOT NULL,
+                    PRIMARY KEY (transaction_id, document_id)
+                );
+                CREATE TABLE IF NOT EXISTS accusations (
+                    accusation_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    employee_id TEXT,
+                    transaction_ids_json TEXT NOT NULL,
+                    document_ids_json TEXT NOT NULL,
+                    reasoning TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    correct INTEGER,
+                    withdrawn INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+
+    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        if not self.token:
+            raise RuntimeError("AUDIT_CLUE_TOKEN is not configured")
+        h = {"Authorization": f"Bearer {self.token}"}
+        if extra:
+            h.update(extra)
+        return h
+
+    def _request_with_retry(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Any = None,
+        headers: dict[str, str] | None = None,
+        max_retries: int = 4,
+    ) -> httpx.Response:
+        url = f"{self.base_url}{path}"
+        last_exc: Exception | None = None
+        with httpx.Client(timeout=60.0) as client:
+            for attempt in range(max_retries):
+                try:
+                    resp = client.request(method, url, json=json_body, headers=self._headers(headers))
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_exc = exc
+                    if attempt < max_retries - 1:
+                        time.sleep(min(2 * (attempt + 1), 10))
+                        continue
+                    raise
+                if resp.status_code in (429, 503) and attempt < max_retries - 1:
+                    retry_after = int(resp.headers.get("Retry-After", "2"))
+                    time.sleep(min(max(retry_after, 1), 15))
+                    continue
+                return resp
+        if last_exc:
+            raise last_exc
+        return resp  # pragma: no cover
+
+    def get_cached_tx_ids(self) -> set[str]:
+        with self._conn() as c:
+            rows = c.execute("SELECT transaction_id FROM tx_pbc_map").fetchall()
+            return {r["transaction_id"] for r in rows}
+
+    def get_usage(self) -> dict[str, Any]:
+        resp = self._request_with_retry("GET", f"/api/{self.dataset}/usage")
+        if resp.status_code != 200:
+            raise PBCClientError(resp.status_code, resp.text)
+        return resp.json()
+
+    def request_pbc(
+        self,
+        transaction_ids: list[str],
+        *,
+        download_docs: bool = True,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Request PBC documents for transaction_ids, serving already-cached IDs at ZERO metered cost!"""
+        cleaned = list(dict.fromkeys(tx.strip() for tx in transaction_ids if tx.strip()))
+        if not cleaned:
+            raise ValueError("No transaction_ids provided")
+
+        cached_ids = set() if force_refresh else self.get_cached_tx_ids()
+        to_fetch = [tx for tx in cleaned if tx not in cached_ids]
+        already_cached = [tx for tx in cleaned if tx in cached_ids]
+
+        fetched_responses: list[dict[str, Any]] = []
+        metered_cost = 0
+
+        # To avoid 422 too_broad (>50 docs), batch smartly: if batch > 3 fails with too_broad, split recursively!
+        if to_fetch:
+            self._fetch_batch_recursive(to_fetch, fetched_responses)
+            metered_cost = sum(
+                r.get("metered", {}).get("transaction_units", 0)
+                for r in fetched_responses
+                if r.get("status") == "ready"
+            )
+
+        # Gather all documents for requested transaction_ids from cache
+        docs = self.get_documents_for_transactions(cleaned)
+        if download_docs:
+            for d in docs:
+                if not d.get("local_path") or not Path(d["local_path"]).exists():
+                    self.download_document(d["document_id"])
+            docs = self.get_documents_for_transactions(cleaned)
+
+        unavailable = self.get_unavailable_for_transactions(cleaned)
+        return {
+            "dataset": self.dataset,
+            "requested_ids": cleaned,
+            "served_from_cache": already_cached,
+            "fetched_from_api": to_fetch,
+            "metered_units_spent_now": metered_cost,
+            "documents": docs,
+            "unavailable": unavailable,
+            "raw_responses": fetched_responses,
+        }
+
+    def _fetch_batch_recursive(self, batch: list[str], out: list[dict[str, Any]]) -> None:
+        if not batch:
+            return
+        idem_key = f"pbc-{self.dataset}-{hashlib.sha256(','.join(sorted(batch)).encode()).hexdigest()[:24]}-{uuid.uuid4().hex[:8]}"
+        resp = self._request_with_retry(
+            "POST",
+            f"/api/{self.dataset}/pbc",
+            json_body={"transaction_ids": batch},
+            headers={"Idempotency-Key": idem_key},
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        if resp.status_code == 200:
+            data = resp.json()
+            out.append(data)
+            req_id = data["request_id"]
+            delta = data.get("metered", {}).get("transaction_units", len(batch))
+            unavail_json = json.dumps(data.get("unavailable", []))
+            with self._conn() as c:
+                c.execute(
+                    """INSERT OR REPLACE INTO pbc_requests
+                       (request_id, idempotency_key, transaction_ids_json, response_json, metered_units_delta, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (req_id, idem_key, json.dumps(batch), json.dumps(data), delta, now),
+                )
+                for tx in batch:
+                    c.execute(
+                        """INSERT OR REPLACE INTO tx_pbc_map
+                           (transaction_id, request_id, status, unavailable_json, created_at)
+                           VALUES (?, ?, 'ready', ?, ?)""",
+                        (tx, req_id, unavail_json, now),
+                    )
+                for doc in data.get("documents", []):
+                    c.execute(
+                        """INSERT OR IGNORE INTO documents
+                           (document_id, filename, content_type, bytes, sha256, download_path, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            doc["document_id"],
+                            doc["filename"],
+                            doc["content_type"],
+                            doc.get("bytes"),
+                            doc.get("sha256"),
+                            doc["download_path"],
+                            now,
+                        ),
+                    )
+                    for tx in batch:
+                        c.execute(
+                            "INSERT OR IGNORE INTO tx_documents (transaction_id, document_id) VALUES (?, ?)",
+                            (tx, doc["document_id"]),
+                        )
+            return
+
+        payload = resp.json() if "json" in resp.headers.get("content-type", "") else {"message": resp.text}
+        if resp.status_code == 422 and isinstance(payload, dict):
+            reason = payload.get("reason")
+            if reason == "too_broad" and len(batch) > 1:
+                mid = len(batch) // 2
+                self._fetch_batch_recursive(batch[:mid], out)
+                self._fetch_batch_recursive(batch[mid:], out)
+                return
+            if reason == "no_evidence":
+                # Free rejection! Record so we don't ask again.
+                out.append({"status": "no_evidence", "transaction_ids": batch, "payload": payload})
+                with self._conn() as c:
+                    for tx in batch:
+                        c.execute(
+                            """INSERT OR REPLACE INTO tx_pbc_map
+                               (transaction_id, request_id, status, unavailable_json, created_at)
+                               VALUES (?, ?, 'no_evidence', '[]', ?)""",
+                            (tx, payload.get("request_id", "none"), now),
+                        )
+                return
+        raise PBCClientError(resp.status_code, payload)
+
+    def download_document(self, document_id: str) -> dict[str, Any]:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM documents WHERE document_id = ?", (document_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Unknown document_id: {document_id}")
+            doc = dict(row)
+
+        if doc.get("local_path") and Path(doc["local_path"]).exists() and doc.get("parsed_json"):
+            doc["parsed"] = json.loads(doc["parsed_json"])
+            return doc
+
+        resp = self._request_with_retry("GET", doc["download_path"])
+        if resp.status_code != 200:
+            raise PBCClientError(resp.status_code, resp.text)
+
+        safe_name = f"{document_id}__{Path(doc['filename']).name}"
+        local_path = self.docs_dir / safe_name
+        local_path.write_bytes(resp.content)
+        sha256 = resp.headers.get("X-Content-SHA256") or hashlib.sha256(resp.content).hexdigest()
+        parsed = extract_document_content(local_path, doc["content_type"])
+
+        with self._conn() as c:
+            c.execute(
+                """UPDATE documents
+                   SET local_path = ?, bytes = ?, sha256 = ?, parsed_json = ?
+                   WHERE document_id = ?""",
+                (str(local_path), len(resp.content), sha256, json.dumps(parsed), document_id),
+            )
+
+        doc["local_path"] = str(local_path)
+        doc["bytes"] = len(resp.content)
+        doc["sha256"] = sha256
+        doc["parsed"] = parsed
+        return doc
+
+    def get_documents_for_transactions(self, tx_ids: list[str]) -> list[dict[str, Any]]:
+        if not tx_ids:
+            return []
+        placeholders = ",".join("?" for _ in tx_ids)
+        with self._conn() as c:
+            rows = c.execute(
+                f"""SELECT d.*, group_concat(td.transaction_id) AS tx_list
+                    FROM documents d
+                    JOIN tx_documents td ON d.document_id = td.document_id
+                    WHERE td.transaction_id IN ({placeholders})
+                    GROUP BY d.document_id
+                    ORDER BY d.filename""",
+                tx_ids,
+            ).fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["transaction_ids"] = d.pop("tx_list", "").split(",") if d.get("tx_list") else []
+            d["parsed"] = json.loads(d["parsed_json"]) if d.get("parsed_json") else None
+            d.pop("parsed_json", None)
+            result.append(d)
+        return result
+
+    def get_all_cached_documents(self) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute(
+                """SELECT d.*, group_concat(td.transaction_id) AS tx_list
+                   FROM documents d
+                   LEFT JOIN tx_documents td ON d.document_id = td.document_id
+                   GROUP BY d.document_id
+                   ORDER BY d.created_at DESC, d.filename"""
+            ).fetchall()
+        result = []
+        for r in rows:
+            d = dict(r)
+            d["transaction_ids"] = d.pop("tx_list", "").split(",") if d.get("tx_list") else []
+            d["parsed"] = json.loads(d["parsed_json"]) if d.get("parsed_json") else None
+            d.pop("parsed_json", None)
+            result.append(d)
+        return result
+
+    def get_document_by_id(self, document_id: str) -> dict[str, Any] | None:
+        with self._conn() as c:
+            r = c.execute(
+                """SELECT d.*, group_concat(td.transaction_id) AS tx_list
+                   FROM documents d
+                   LEFT JOIN tx_documents td ON d.document_id = td.document_id
+                   WHERE d.document_id = ?
+                   GROUP BY d.document_id""",
+                (document_id,),
+            ).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["transaction_ids"] = d.pop("tx_list", "").split(",") if d.get("tx_list") else []
+        d["parsed"] = json.loads(d["parsed_json"]) if d.get("parsed_json") else None
+        d.pop("parsed_json", None)
+        return d
+
+    def get_unavailable_for_transactions(self, tx_ids: list[str]) -> list[dict[str, Any]]:
+        if not tx_ids:
+            return []
+        placeholders = ",".join("?" for _ in tx_ids)
+        with self._conn() as c:
+            rows = c.execute(
+                f"SELECT transaction_id, unavailable_json FROM tx_pbc_map WHERE transaction_id IN ({placeholders})",
+                tx_ids,
+            ).fetchall()
+        out = []
+        for r in rows:
+            for item in json.loads(r["unavailable_json"] or "[]"):
+                out.append({"transaction_id": r["transaction_id"], **item})
+        return out
+
+    def accuse(
+        self,
+        *,
+        name: str,
+        employee_id: str | None,
+        transaction_ids: list[str],
+        document_ids: list[str],
+        reasoning: str,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "name": name,
+            "transaction_ids": transaction_ids,
+            "document_ids": document_ids,
+            "reasoning": reasoning,
+        }
+        if employee_id:
+            body["employee_id"] = employee_id
+        resp = self._request_with_retry("POST", f"/api/{self.dataset}/accuse", json_body=body)
+        if resp.status_code != 200:
+            payload = resp.json() if "json" in resp.headers.get("content-type", "") else resp.text
+            raise PBCClientError(resp.status_code, payload)
+        data = resp.json()
+        now = datetime.now(timezone.utc).isoformat()
+        with self._conn() as c:
+            c.execute(
+                """INSERT OR REPLACE INTO accusations
+                   (accusation_id, name, employee_id, transaction_ids_json, document_ids_json, reasoning, response_json, correct, withdrawn, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+                (
+                    data.get("accusation_id", uuid.uuid4().hex),
+                    name,
+                    employee_id,
+                    json.dumps(transaction_ids),
+                    json.dumps(document_ids),
+                    reasoning,
+                    json.dumps(data),
+                    1 if data.get("correct") is True else (0 if data.get("correct") is False else None),
+                    now,
+                ),
+            )
+        return data
+
+    def list_accusations(self) -> dict[str, Any]:
+        resp = self._request_with_retry("GET", f"/api/{self.dataset}/accuse")
+        if resp.status_code != 200:
+            raise PBCClientError(resp.status_code, resp.text)
+        remote = resp.json()
+        # Enrich with local reasoning & document_ids
+        with self._conn() as c:
+            local_rows = {
+                r["accusation_id"]: dict(r)
+                for r in c.execute("SELECT * FROM accusations").fetchall()
+            }
+        for acc in remote.get("accusations", []):
+            loc = local_rows.get(acc.get("accusation_id"))
+            if loc:
+                acc["document_ids"] = json.loads(loc["document_ids_json"])
+                acc["reasoning"] = loc["reasoning"]
+        return remote
+
+    def withdraw_accusation(self, accusation_id: str) -> dict[str, Any]:
+        resp = self._request_with_retry("DELETE", f"/api/{self.dataset}/accuse/{accusation_id}")
+        if resp.status_code != 200:
+            raise PBCClientError(resp.status_code, resp.text)
+        with self._conn() as c:
+            c.execute("UPDATE accusations SET withdrawn = 1 WHERE accusation_id = ?", (accusation_id,))
+        return resp.json()

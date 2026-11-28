@@ -1,0 +1,176 @@
+import type {
+  Accusation,
+  DatasetName,
+  EntryDetail,
+  EvidenceGraph,
+  Lead,
+  LedgerEntry,
+  OverviewData,
+  PBCDocument,
+  StaffMember,
+  SystemStatus,
+} from './types';
+
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data);
+    } catch {
+      msg = await res.text();
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export const api = {
+  getStatus: () => apiFetch<SystemStatus>('/api/status'),
+
+  syncDataset: (ds: DatasetName, rebuild = false) =>
+    apiFetch<{ sync: any; elapsed_seconds: number; overview: OverviewData }>(
+      `/api/datasets/${ds}/sync?rebuild=${rebuild}`,
+      { method: 'POST' },
+    ),
+
+  getOverview: (ds: DatasetName) => apiFetch<OverviewData>(`/api/datasets/${ds}/overview`),
+
+  getLeads: (ds: DatasetName, params?: { category?: string; severity?: string; q?: string; refresh?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.category) sp.set('category', params.category);
+    if (params?.severity) sp.set('severity', params.severity);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.refresh) sp.set('refresh', 'true');
+    const qs = sp.toString();
+    return apiFetch<{ dataset: DatasetName; total: number; categories: Record<string, number>; leads: Lead[] }>(
+      `/api/datasets/${ds}/leads${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  searchLedger: (
+    ds: DatasetName,
+    params: {
+      q?: string;
+      source?: string;
+      account?: string;
+      preparer?: string;
+      approver?: string;
+      date_from?: string;
+      date_to?: string;
+      min_amount?: string;
+      max_amount?: string;
+      sort?: string;
+      limit?: number;
+      offset?: number;
+    },
+  ) => {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') sp.set(k, String(v));
+    });
+    return apiFetch<{ total: number; limit: number; offset: number; items: LedgerEntry[] }>(
+      `/api/datasets/${ds}/ledger?${sp.toString()}`,
+    );
+  },
+
+  getEntryDetail: (ds: DatasetName, entryId: string) =>
+    apiFetch<EntryDetail>(`/api/datasets/${ds}/entries/${encodeURIComponent(entryId)}`),
+
+  previewPBC: (ds: DatasetName, transaction_ids: string[]) =>
+    apiFetch<{
+      already_cached: string[];
+      new_to_bill: string[];
+      estimated_metered_units: number;
+      units_saved_by_cache: number;
+    }>(`/api/datasets/${ds}/pbc/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ transaction_ids }),
+    }),
+
+  fetchPBC: (ds: DatasetName, transaction_ids: string[]) =>
+    apiFetch<{
+      metered_units_spent_now: number;
+      served_from_cache: string[];
+      fetched_from_api: string[];
+      documents: PBCDocument[];
+      smoking_guns: any[];
+    }>(`/api/datasets/${ds}/pbc`, {
+      method: 'POST',
+      body: JSON.stringify({ transaction_ids, download_docs: true }),
+    }),
+
+  getDocuments: (ds: DatasetName, params?: { q?: string; flagged_only?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set('q', params.q);
+    if (params?.flagged_only) sp.set('flagged_only', 'true');
+    const qs = sp.toString();
+    return apiFetch<{ total: number; documents: PBCDocument[] }>(
+      `/api/datasets/${ds}/documents${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getDocumentDetail: (ds: DatasetName, docId: string) =>
+    apiFetch<PBCDocument>(`/api/datasets/${ds}/documents/${encodeURIComponent(docId)}`),
+
+  documentRawUrl: (ds: DatasetName, docId: string) =>
+    `/api/datasets/${ds}/documents/${encodeURIComponent(docId)}/raw`,
+
+  getRecords: (ds: DatasetName, q = '') =>
+    apiFetch<{ total: number; records: Record<string, string>[] }>(
+      `/api/datasets/${ds}/records${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+
+  readRecordFile: (ds: DatasetName, path: string) =>
+    apiFetch<{ path: string; size: number; kind: string; text: string }>(
+      `/api/datasets/${ds}/records/file?path=${encodeURIComponent(path)}`,
+    ),
+
+  getGraph: (ds: DatasetName, params?: { tx_ids?: string; person_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.tx_ids) sp.set('tx_ids', params.tx_ids);
+    if (params?.person_id) sp.set('person_id', params.person_id);
+    const qs = sp.toString();
+    return apiFetch<EvidenceGraph>(`/api/datasets/${ds}/graph${qs ? `?${qs}` : ''}`);
+  },
+
+  getStaff: (ds: DatasetName, q = '') =>
+    apiFetch<{ total: number; staff: StaffMember[] }>(
+      `/api/datasets/${ds}/staff${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+
+  getGlassBox: (ds: DatasetName) => apiFetch<any>(`/api/datasets/${ds}/glassbox`),
+
+  getAccusations: (ds: DatasetName) =>
+    apiFetch<{ accusations: Accusation[]; summary?: any }>(`/api/datasets/${ds}/accusations`),
+
+  draftReasoning: (ds: DatasetName, payload: { person_id: string; transaction_ids: string[]; document_ids: string[] }) =>
+    apiFetch<{ name: string; employee_id: string; total_amount: number; smoking_gun_count: number; reasoning: string }>(
+      `/api/datasets/${ds}/accusations/draft`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  submitAccusation: (
+    ds: DatasetName,
+    payload: {
+      name: string;
+      employee_id?: string | null;
+      transaction_ids: string[];
+      document_ids: string[];
+      reasoning: string;
+    },
+  ) =>
+    apiFetch<any>(`/api/datasets/${ds}/accusations`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  withdrawAccusation: (ds: DatasetName, accusationId: string) =>
+    apiFetch<any>(`/api/datasets/${ds}/accusations/${encodeURIComponent(accusationId)}`, {
+      method: 'DELETE',
+    }),
+};
