@@ -23,7 +23,7 @@ A made-up company has people cooking its books. We must name them, cite the entr
 
 **2. Find leads for free (Het).** Plain rules, no AI: invoice paid twice (same supplier and amount, ref with a suffix like `-A`), paid far faster than usual, split just under an approval limit, approver above their limit. Drop anything the books already explain, such as a "Void duplicate entry" reversal. *Out:* a list of leads, each pointing at entries and the people or suppliers involved. *Example:* Torwick flagged; practice has 36 such double-paid invoices.
 
-**3. Pick which entries to request (Het's planner, a human clicks Approve).** For each open question, the graph lists the linked entries; keep the one whose documents answer it, and that brings in suppliers or people we know nothing about yet. *Out:* a short queue with a reason per line. *Example:* request only the second payment (`GJ-2025-0008079`): it shows where that money went. 1 unit, not 4.
+**3. Pick which entries to request (Het's planner, a human clicks Approve).** For each open question, the graph lists the linked entries; keep the one whose documents answer it, and that brings in suppliers or people we know nothing about yet. *Out:* a short queue with a reason per line. *Example:* request only the copy invoice (`GJ-2025-0004550`): one invoice entry returns its whole chain, including the payment's documents. 1 unit, not 4.
 
 **4. Request and cache (Dev).** Send at most 3 entries per call. Save every answer; never ask for the same entry twice. *Out:* documents on disk (invoices, purchase orders, goods receipts, supplier records, registry extracts showing owners, correspondence).
 
