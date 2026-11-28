@@ -91,6 +91,45 @@ After any rule change, rebuild derived evidence: `python3 -m engine.evidence <da
 
 Free data: claims under a limit count only odd amounts (whole amounts are allowances). Pay anomalies sit on the employee record (`party:employee record p-…`), so the person who created or changed it is found from its documents. The planner spends one unit on each of the best five no-person leads; that is how Keston and Northwood surface.
 
+### 5c. Robustness for the Final (29 Nov, early)
+
+**Wording-independent labels.** [Fact] Before this change, rewording practice labels with synonyms ("Modified by" for "Changed by") dropped the result from 6 accusable to 0. The engine failed safe but found nobody. Rules now read a canonical label: `label_aliases` (regex) first, then `label_concepts` (key words, with "… by" kept apart from "… date"). Evidence keeps the original label for citation.
+
+| Practice documents | Before | Now |
+|---|---|---|
+| Original wording | 6 / 6 accusable, 0 innocent | 6 / 6, 0 |
+| Labels reworded (synonym set 1) | 0 / 6 | 6 / 6, 0 |
+| Second synonym set not used to build the fix (only partly blind) | 0 / 6 | 6 / 6, 0 |
+
+**More document rules, from Cortea's scheme list.** Each has a test against its innocent twin. Practice has none of these schemes, and none of the rules fires there.
+
+| Rule | Slots | Innocent twin |
+|---|---|---|
+| Goods delivered to an employee's home address | S2 | Two staff at one home (household) |
+| One bank account behind two counterparty names | S3 | One holder with two trading names |
+| Supplier account switched, then switched back | S3 | One permanent bank change |
+| Paid after the leave date | S3 | Documented final-pay run within the grace days |
+| Same person onboarded a supplier and accepted its goods / counted and approved | S3 | Different people in each role |
+| Incentive payout resting on later credited sales | S2, S3 | A rep well above target |
+| One receipt behind two claims | S1, S3 | Same amount, distinct receipt numbers |
+
+**Free-data detectors for scheme families practice lacks** (`engine/detect_more.py`, registered through `detect_free.register_more()`). Every limit comes from the data: role limits, policy amounts, cliffs, and each counterparty's own rate.
+
+| Detector | Signal | Decoy it leaves alone |
+|---|---|---|
+| `splits` | 3+ entries from one counterparty within a week, each in [0.95·L, L), sum over L | Milestone billing weeks apart; a supplier whose normal invoices sit in the band |
+| `price_drift` | Upward trend after removing the category trend, rising in both halves | One contract step; a category-wide rise |
+| `costs_as_assets` | Supplier booked to an asset when it is mostly expensed; rare expense → asset journals | Equipment suppliers; stock-count gains |
+| `asset_relief` | Write-offs outside routine relief; count losses with robust z ≥ 4; disposals below book | A scrapping with no buyer |
+| `round_trip` | Customer receipt within 30 days of a payment of about the same amount to the same name | Supplier refunds; two-way trade every month |
+| `purchase_cutoff` | Year-end month far below a supplier's usual, next month far above | An accrual naming the supplier or amount |
+| `reciprocal` | Two people approve each other far above their approval shares | A team approving many people |
+| `delegation_scope` | Over-limit approvals covered only by a delegation outside its learned family | Approvals within the approver's own limit |
+
+[Fact] On practice each gives 0 leads. Planted into a practice copy, all 8 schemes were caught and 5 decoys were not. Known gaps: two-piece splits (chance pairs at that level already occur in practice), no unit prices (drift uses amounts), cut-off only at year end.
+
+**Not used: an LLM to flag transactions in batches.** It gives suspicion, not proof. It is nondeterministic, so a flag can't be traced, and slow at about a million rows. A false flag that turns into an accusation costs points. LLMs stay at extraction and accusation text (§9).
+
 ## 6. Storage (SQLite, append-only evidence)
 
 ```
