@@ -237,8 +237,29 @@ class ApiTest(unittest.TestCase):
             status, data, _ = self.call("/api/plan?n=3")
             self.assertEqual((status, len(data["plan"]), data["plan"][0]["persons"]), (200, 3, 30))
             self.assertEqual(self.call("/api/hypotheses/1/reasoning", method="POST")[:2],
-                             (200, {"hypothesis_id": 1, "reasoning": "text for 1"}))
+                             (200, {"hypothesis_id": 1, "draft": False, "reasoning": "text for 1"}))
             self.assertEqual(self.call("/api/hypotheses/99/reasoning", method="POST")[0], 404)
+
+    def test_reasoning_refusal_is_409_and_draft_passes_the_flag(self) -> None:
+        llm = types.ModuleType(api.LLM_MODULE)
+
+        def write(con, hypothesis_id, require_accusable=True):
+            if require_accusable:
+                raise ValueError(f"hypothesis {hypothesis_id} is open, not accusable")
+            return "draft text"
+        llm.write_reasoning = write
+        with mock.patch.dict(sys.modules, {api.LLM_MODULE: llm}):
+            status, data, _ = self.call("/api/hypotheses/1/reasoning", method="POST")
+            self.assertEqual(status, 409)
+            self.assertIn("not accusable", data["error"])
+            self.assertEqual(self.call("/api/hypotheses/1/reasoning?draft=1", method="POST")[:2],
+                             (200, {"hypothesis_id": 1, "draft": True, "reasoning": "draft text"}))
+
+    def test_unknown_status_filter_is_400(self) -> None:
+        status, data, _ = self.call("/api/hypotheses?status=open,bogus")
+        self.assertEqual(status, 400)
+        self.assertIn("bogus", data["error"])
+        self.assertEqual(self.call("/api/hypotheses?status=open,accused")[0], 200)
 
     def test_methods_unknown_paths_and_cors(self) -> None:
         self.assertEqual(self.call("/api/hypotheses/1/reasoning")[0], 405)

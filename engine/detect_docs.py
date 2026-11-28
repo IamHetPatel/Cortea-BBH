@@ -38,6 +38,8 @@ from engine import acts, db, evidence as ev, load
 CONFIG: Dict[str, object] = {
     # ---- values that mean "nothing here"
     "placeholders": ["", "-", "none recorded", "none", "n/a", "not applicable", "not recorded"],
+    # any other wording of "nothing here" in a short value: dashes, nil, null, "not logged", "no entry"
+    "placeholder_pattern": r"^(?:[-–—.]+|nil|null|n\.?a\.?|none(?: \w+)?|not \w+|no \w+)$",
     # ---- rule A: rare actor
     "rare_min_docs": 5,             # fewer documents of a kind carrying the label: not enough to judge
     "rare_max_person_share": 0.4,   # the label names a person in at most this share of them ...
@@ -47,6 +49,9 @@ CONFIG: Dict[str, object] = {
     "bypass_words": ["override", "overridden", "overrode", "manual", "manually", "bypass", "bypassed",
                      "outside workflow", "forced", "unlocked"],
     "bypass_value_max_len": 40,     # a longer value is prose (mail body), not a status
+    # in a VALUE only these count: "manual" there is usually a payment method ("manual cheque"), not a bypass
+    "value_bypass_words": ["override", "overridden", "overrode", "bypass", "bypassed", "outside workflow",
+                           "forced", "unlocked"],
     "actor_label_suffixes": [" by"],              # "... by" fields name who did something
     "subject_labels": ["person id"],              # top-level field naming the person a document is about
     "row_subject_labels": ["record"],             # log-row cell naming the record that was changed
@@ -88,7 +93,12 @@ CONFIG: Dict[str, object] = {
     "party_name_labels": ["beneficiary name", "supplier", "payer", "customer", "name", "entity"],
     "party_address_labels": ["registered address", "invoicing address", "billing address"],
     "home_address_labels": ["home address"],
-    "household_address_labels": ["address"],      # inside a section of a person's own file
+    "household_address_labels": ["address"],      # inside a household section of a person's own file
+    "household_section_words": ["emergency", "household", "contact", "family", "kin", "spouse", "partner",
+                                "relative", "dependant", "dependent"],   # a "Work location" address is not home
+    "shared_address_max_staff": 2,  # an address on the files of more staff (office, PO box) proves nothing
+    "company_suffixes": ["ltd", "limited", "inc", "incorporated", "llc", "co", "company", "corp", "corporation",
+                         "plc", "gmbh", "ag", "kg", "sa", "bv", "nv", "lp", "llp", "pty", "srl", "oy", "ab"],
     "contact_name_labels": ["contact"],
     "owner_section_words": ["director", "officer", "member", "shareholder", "owner", "partner", "manager",
                             "beneficial", "signator"],
@@ -147,6 +157,8 @@ KINDS: Dict[str, Tuple[float, str]] = {
     "sod_actor": (5, "S1"),                 # sod_actor_<rule name>, same group as its sod row
     "sod_weak": (3, "none"),
     "shared_account": (7, "S2"),
+    "shared_account_household": (3, "none"),  # two staff at one home address share an account: a household
+    "address_shared_by_staff": (3, "none"),   # the address is on the files of several staff: needs corroboration
     "account_holder_is_staff": (7, "S2"),
     "address_is_staff": (7, "S2"),
     "owner_is_staff": (7, "S2"),
@@ -198,7 +210,17 @@ def norm_address(text: Optional[str]) -> str:
 
 
 def is_blank(value: Optional[str]) -> bool:
-    return norm(value) in CONFIG["placeholders"]  # type: ignore[operator]
+    text = norm(value)
+    return text in CONFIG["placeholders"] or bool(re.match(str(CONFIG["placeholder_pattern"]), text))  # type: ignore[operator]
+
+
+def norm_company(text: Optional[str]) -> str:
+    """A company name without its legal-form suffixes: 'Acme Ltd.' and 'ACME Limited' compare equal."""
+    suffixes = set(cfg_list("company_suffixes"))
+    tokens = norm_name(text).split()
+    while len(tokens) > 1 and tokens[-1] in suffixes:
+        tokens.pop()
+    return " ".join(tokens)
 
 
 def has_word(text: str, words: Iterable[str]) -> Optional[str]:
@@ -347,6 +369,9 @@ class Engine:
         self.facts: Dict[str, List[Fact]] = collections.defaultdict(list)
         self.sod_people: Dict[str, Set[str]] = collections.defaultdict(set)
         self.accounts_known: Set[str] = set()
+        self._supplier_ids: Optional[Dict[str, Set[str]]] = None             # company name (no suffix) -> supplier ids
+        self.addr_of: Dict[str, Set[str]] = collections.defaultdict(set)     # person -> home and household addresses
+        self.staff_at: Dict[str, Set[str]] = collections.defaultdict(set)    # address -> staff whose file carries it
 
     # ------------------------------------------------------------------ small lookups
     def entry(self, number: str) -> Optional[sqlite3.Row]:
@@ -472,14 +497,18 @@ class Engine:
                     cls = self.field_class(doc.kind, f.nl)
                     n, person, blank = self.stats[(doc.kind, f.nl)]
                     word = has_word(f.nl, bypass)
-                    if word:      # explicit, so it fires however often it is seen: requested entries are not
+                    actor = self.is_actor_label(f.nl)   # "... by": the field says who did something
+                    if word and actor:   # explicit, so it fires however often it is seen: requested entries are not
                         add(doc, f, "control_bypass", f"the field label says '{word}' and names this person")
-                    elif cls == "rare":   # a random sample, every held voucher may be an overridden one
+                    elif cls == "rare" and actor:   # a random sample, every held voucher may be an overridden one
                         add(doc, f, "rare_actor", f"'{f.label}' names a person in {person} of {n} {doc.kind}"
                                                   f" documents and is blank in {blank}")
+                    elif word or cls == "rare":     # "Cc", "Manual journal reviewer": a name, not an act
+                        self.skip("A: field names a person but its label does not say who acted (no actor"
+                                  " suffix such as '... by'): not counted as an act", f"{doc.kind}: {f.label}")
                 if f.person_id or len(f.value) > int(CONFIG["bypass_value_max_len"]):  # type: ignore[arg-type]
                     continue
-                word = has_word(norm(f.value), bypass)
+                word = has_word(norm(f.value), cfg_list("value_bypass_words"))
                 if not word:
                     continue
                 if f.row_index is not None:
@@ -621,6 +650,22 @@ class Engine:
             return "person", row["employee_id"]
         return ("party", row["party_name"]) if row["party_name"] else None
 
+    def address_is_specific(self, address: str) -> bool:
+        """True when an address is on the files of few enough staff to point at someone (not an office or PO box)."""
+        return len(self.staff_at.get(address, ())) <= int(CONFIG["shared_address_max_staff"])  # type: ignore[arg-type]
+
+    def holder_corroborated(self, owner: str, doc: Doc) -> Tuple[bool, str]:
+        """An exact-name match on an account record counts only when its holder address is one of the person's."""
+        addresses = [norm_address(f.value) for f in doc.top(cfg_list("holder_address_labels")) if not is_blank(f.value)]
+        if not addresses:
+            return False, "the record gives no holder address to corroborate the name"
+        mine = self.addr_of.get(owner, set())
+        if not mine:
+            return False, "no home or household address of this person is held"
+        if any(a in mine and self.address_is_specific(a) for a in addresses):
+            return True, "the holder address is on their personnel file"
+        return False, "the holder address is not on their personnel file (a namesake?)"
+
     def collisions(self) -> None:
         """An account, address or name that appears both with a counterparty and with a staff member."""
         person_acct: Dict[str, Dict[str, Tuple[Doc, Field]]] = collections.defaultdict(dict)
@@ -645,7 +690,8 @@ class Engine:
                 if subject and f.row_index is None and f.nl in cfg_list("home_address_labels"):
                     staff_addr[norm_address(f.value)].append((subject, "home address", doc, f))
                     used["staff address"] += 1
-                elif subject and f.section and f.nl in cfg_list("household_address_labels"):
+                elif subject and f.section and f.nl in cfg_list("household_address_labels") \
+                        and any(w in norm(f.section) for w in cfg_list("household_section_words")):
                     staff_addr[norm_address(f.value)].append((subject, "household or emergency-contact address", doc, f))
                 elif subject and f.nl in cfg_list("contact_name_labels"):
                     contacts[norm_name(f.value)].append((subject, doc, f))
@@ -662,6 +708,10 @@ class Engine:
                         elif context:
                             party_acct[norm_account(c.value)].append((context[1], doc, c))
         self.accounts_known = set(person_acct) | set(party_acct) | set(descriptors)
+        for address, holders in staff_addr.items():
+            for owner, *_rest in holders:
+                self.addr_of[owner].add(address)
+                self.staff_at[address].add(owner)
         row_subjects = set(cfg_list("row_subject_labels"))
         for doc in self.docs.values():                 # change-log rows that set an account on a person's record
             for cells in doc.rows().values():
@@ -694,9 +744,16 @@ class Engine:
                 continue
             addresses = [f for f in doc.any(cfg_list("party_address_labels")) if not is_blank(f.value)]
             for f in addresses:
-                for owner, what, sdoc, _sf in staff_addr.get(norm_address(f.value), []):
-                    self._s2(owner, doc, f, "address_is_staff", f"address:{norm_address(f.value)}",
-                             f"'{f.label}' equals the {what} of {self.name(owner)} ({sdoc.kind} {sdoc.id})")
+                address = norm_address(f.value)
+                specific = self.address_is_specific(address)
+                for owner, what, sdoc, _sf in staff_addr.get(address, []):
+                    if specific:
+                        self._s2(owner, doc, f, "address_is_staff", f"address:{address}",
+                                 f"'{f.label}' equals the {what} of {self.name(owner)} ({sdoc.kind} {sdoc.id})")
+                    else:
+                        self._s2(owner, doc, f, "address_shared_by_staff", f"address:{address}", slot_note=True,
+                                 note=f"'{f.label}' equals the {what} of {self.name(owner)}, but that address is on"
+                                      f" the files of {len(self.staff_at[address])} staff: needs corroboration")
             for f in doc.fields:
                 if not (f.section and f.nl in cfg_list("owner_name_labels")
                         and has_word(norm(f.section), owner_words + [w + "s" for w in owner_words])):
@@ -720,32 +777,52 @@ class Engine:
                       f"{doc.kind} {doc.id}")
             return
         holder_staff = self.names.get(norm_name(holder.value), [])
+        holder_addresses = {norm_address(f.value) for f in doc.top(cfg_list("holder_address_labels"))
+                            if not is_blank(f.value)}
+
+        def name_link(owner: str, what: str, household: bool = False) -> None:
+            """S2 on an exact holder name only when it is unique among staff and the holder address is theirs."""
+            ok, why = self.holder_corroborated(owner, doc)
+            if len(holder_staff) == 1 and ok and not household:
+                self._s2(owner, doc, holder, "account_holder_is_staff", f"account:{account}", f"{what}; {why}")
+                return
+            why = ("the account is at the paid employee's own household address" if household else
+                   f"a name shared by {len(holder_staff)} staff" if len(holder_staff) > 1 else why)
+            self._s2(owner, doc, holder, "owner_name_only", f"holder:{account}", slot_note=True,
+                     note=f"{what}, but {why}: needs corroboration")
+
         if is_party:
             for owner in holder_staff:
-                if len(holder_staff) > 1:
-                    self._s2(owner, doc, holder, "owner_name_only", f"holder:{account}", slot_note=True,
-                             note=f"account paid for a counterparty is held by '{holder.value}', a name shared by"
-                                  f" {len(holder_staff)} staff: needs corroboration")
-                else:
-                    self._s2(owner, doc, holder, "account_holder_is_staff", f"account:{account}",
-                             f"account paid for a counterparty is held by '{holder.value}', the exact name of"
-                             f" {self.name(owner)}")
+                name_link(owner, f"account paid for a counterparty is held by '{holder.value}', the exact name of"
+                                 f" {self.name(owner)}")
         for person in sorted(context_person):
             if person in holder_staff or person not in self.persons:
                 continue
+            household = bool(holder_addresses & self.addr_of.get(person, set()))
             for owner in holder_staff:
-                self._s2(owner, doc, holder, "account_holder_is_staff", f"account:{account}",
-                         f"account used to pay {self.name(person)} is held by {self.name(owner)}")
-            if not holder_staff:
+                name_link(owner, f"account used to pay {self.name(person)} is held by '{holder.value}', the exact"
+                                 f" name of {self.name(owner)}", household=household)
+            if not holder_staff and not household:
                 for entry in self.targets(doc):
                     self.facts[entry].append(Fact(entry, "account_holder_differs", f"holder:{account}", doc, holder,
                                                   f"account used to pay {self.name(person)} is held by '{holder.value}'"))
+        own_addresses: Set[str] = set()
+        for person in context_person:
+            own_addresses |= self.addr_of.get(person, set())
         for f in doc.top(cfg_list("holder_address_labels")):
-            for owner, what, sdoc, _sf in staff_addr.get(norm_address(f.value), []):
+            address = norm_address(f.value)
+            if not is_party and address in own_addresses:
+                continue                           # the paid employee's own account at their own (household) address
+            if not self.address_is_specific(address):
+                self.skip("C: holder address is on the files of several staff, not counted", f"{doc.kind} {doc.id}")
+                continue
+            for owner, what, sdoc, _sf in staff_addr.get(address, []):
                 if owner in context_person and not is_party:
-                    continue                       # an employee's own account at their own address
-                self._s2(owner, doc, f, "address_is_staff", f"address:{norm_address(f.value)}",
-                         f"'{f.label}' of an account paid for a counterparty equals the {what} of"
+                    continue
+                used = ("paid for a counterparty" if is_party else
+                        "used to pay " + ", ".join(self.name(p) for p in sorted(context_person)))
+                self._s2(owner, doc, f, "address_is_staff", f"address:{address}",
+                         f"'{f.label}' of an account {used} equals the {what} of"
                          f" {self.name(owner)} ({sdoc.kind} {sdoc.id})")
 
     def _owner(self, doc: Doc, f: Field, addresses: Sequence[Field], staff_addr: Dict[str, list],
@@ -754,7 +831,8 @@ class Engine:
         key = norm_name(f.value)
         staff = self.names.get(key, [])
         for owner in staff:
-            corroborated = [a for a in addresses if any(o == owner for o, *_ in staff_addr.get(norm_address(a.value), []))]
+            corroborated = [a for a in addresses if self.address_is_specific(norm_address(a.value))
+                            and any(o == owner for o, *_ in staff_addr.get(norm_address(a.value), []))]
             if corroborated and len(staff) == 1:
                 self._s2(owner, doc, f, "owner_is_staff", f"owner:{doc.id}:{key}",
                          f"'{f.section}' lists '{f.value}', the exact name of {self.name(owner)}, and"
@@ -770,8 +848,20 @@ class Engine:
 
     def _s2(self, owner: str, doc: Doc, f: Field, kind: str, group: str, note: str = "", *,
             slot_note: bool = False) -> None:
-        """Write a benefit-link row for `owner` on every entry the document belongs to."""
-        for entry in self.targets(doc):
+        """Write a benefit-link row for `owner` on every entry the document belongs to.
+
+        A document about a named counterparty (registry extract, account record) that is also linked to an entry
+        of another counterparty only counts on the entries of its own counterparty.
+        """
+        about = norm_company(self.party_name(doc)) if not self.subject(doc) else ""
+        targets = self.targets(doc)
+        party_of = {e: norm_company(r["party_name"]) for e in targets for r in [self.entry(e)]
+                    if r is not None and r["party_name"]}
+        mixed = bool(about) and about in party_of.values() and len(set(party_of.values())) > 1
+        for entry in targets:
+            if mixed and entry in party_of and party_of[entry] != about:
+                self.skip("C: benefit link not written on an entry of another counterparty", f"{doc.id} -> {entry}")
+                continue
             hid = self.emit(owner, entry, kind, f"{group}:{owner}", doc=doc, field=f, note=note)
             if not slot_note:
                 self.s2_on[entry][owner] = (hid, note)
@@ -967,11 +1057,17 @@ class Engine:
         people = {entry: self.people_on(entry) for entry in self.entry_docs}
         hypotheses = [tuple(r) for r in self.con.execute("SELECT id, person_id, act, party FROM hypothesis ORDER BY id")]
         attached: Set[Tuple[str, str]] = set()
+        claims_on: Dict[int, Set[str]] = collections.defaultdict(set)   # hypothesis -> entries of its S1/S2 claims
+        for r in self.con.execute("SELECT hypothesis_id, entry_number FROM evidence WHERE source = 'doc'"
+                                  " AND slot IN ('S1','S2') AND entry_number IS NOT NULL"):
+            claims_on[r[0]].add(r[1])
         for hid, person, act, party in hypotheses:
-            entries = [e for e in by_key.get((act, party), []) if person in people[e]]
+            entries = [e for e in by_key.get((act, party), []) if person in people[e] or e in claims_on[hid]]
             if not entries:
                 continue
             for entry in entries:
+                if entry not in claims_on[hid]:
+                    continue    # a contradiction belongs to whoever acted or benefits on that entry, not to bystanders
                 for fact in self.facts.get(entry, []):
                     self.emit(person, entry, fact.kind, fact.group, doc=fact.doc, field=fact.field, note=fact.note,
                               slot=fact.slot)
@@ -988,7 +1084,7 @@ class Engine:
         for entry, facts in self.facts.items():
             for fact in facts:
                 if (entry, fact.group) not in attached:
-                    self.skip("D: contradiction found but no hypothesis names a person on that entry yet",
+                    self.skip("D: contradiction found but no hypothesis has an act or benefit link on that entry yet",
                               f"{entry}: {fact.kind}")
 
     # ------------------------------------------------------------------ rule E
@@ -1015,9 +1111,13 @@ class Engine:
             self.vetoes.append((hid, kind, text))
         if vetoed:
             return
+        claims = self.con.execute("SELECT id FROM evidence WHERE hypothesis_id = ? AND source = 'doc'"
+                                  " AND slot IN ('S1','S2') ORDER BY id", (hid,)).fetchall()
+        covered = ",".join(str(r[0]) for r in claims)
         if missing:
             note = "S4 not filled. Missing: " + " | ".join(missing) + ". Checks: " + summary
-            key = hashlib.sha1(" | ".join(missing).encode()).hexdigest()[:10]
+            # keyed on the claims too, so a new claim that is still waiting writes a new (newer) pending row
+            key = hashlib.sha1((" | ".join(missing) + "#" + covered).encode()).hexdigest()[:10]
             self.new_rows += int(ev.add_evidence(self.con, hid, "innocence_pending", f"pending:{key}", slot="none",
                                                  weight_db=0.0, source="free", note=note))
             self.pending.append((hid, " | ".join(missing)))
@@ -1026,13 +1126,16 @@ class Engine:
                                 (hid, ev.INNOCENCE_KIND)).fetchone():
                 self.stale.append((hid, " | ".join(missing)))
             return
-        claims = self.con.execute("SELECT id FROM evidence WHERE hypothesis_id = ? AND source = 'doc'"
-                                  " AND slot IN ('S1','S2') ORDER BY id", (hid,)).fetchall()
         if not claims:
             self.skip("E: S4 not written yet, the hypothesis has no S1 or S2 document claim to test")
             return
-        covered = ",".join(str(r[0]) for r in claims)
-        self.new_rows += int(ev.add_innocence_checked(self.con, hid, note=f"tested against evidence {covered}. " + summary))
+        # one row per (claims tested, last pending row): evidence.replay trusts S4 only when it is newer than
+        # every S1/S2 claim and every innocence_pending row, so a check that cleared after waiting writes a new row
+        last_pending = self.con.execute("SELECT COALESCE(MAX(id), 0) FROM evidence WHERE hypothesis_id = ?"
+                                        " AND kind = 'innocence_pending'", (hid,)).fetchone()[0]
+        group = "checked:" + hashlib.sha1(f"{covered}#{last_pending}".encode()).hexdigest()[:10]
+        self.new_rows += int(ev.add_innocence_checked(self.con, hid, group,
+                                                      note=f"tested against evidence {covered}. " + summary))
         self.fired["innocence_checked"] += 1
 
     def _veto_interest(self, person: str, party: str, entries: Sequence[str]) -> Tuple[str, str, dict]:
@@ -1040,19 +1143,39 @@ class Engine:
             return "n/a", "no counterparty on this hypothesis", {}
         if not self.con.execute("SELECT 1 FROM disclosure LIMIT 1").fetchone():
             return "missing", "the disclosures register is not loaded", {}
+        target = norm_company(party)
         party_ids = {self.entry(e)["party_id"] for e in entries if self.entry(e) is not None} - {None, ""}
+        if self._supplier_ids is None:          # the register may name the supplier differently than the ledger
+            self._supplier_ids = collections.defaultdict(set)
+            for r in self.con.execute("SELECT supplier_id, name FROM supplier"):
+                self._supplier_ids[norm_company(r[1])].add(r[0])
+        party_ids |= self._supplier_ids.get(target, set())
         filed = [r[0] for r in self.con.execute(
             "SELECT filed_on, supplier_name, supplier_id FROM disclosure WHERE person_id = ?", (person,))
-            if norm_name(r[1]) == norm_name(party) or (r[2] and r[2] in party_ids)]
+            if norm_company(r[1]) == target or (r[2] and r[2] in party_ids)]
         if not filed:
             return "clear", "no declared interest in this counterparty", {}
-        first = self.con.execute("SELECT MIN(posting_date) FROM entry WHERE party_name = ?", (party,)).fetchone()[0]
-        if first and min(filed) < first:
-            return "veto", f"interest declared on {min(filed)}, before the first entry on {first}", {"source": "free"}
-        return "clear", f"interest declared on {min(filed)}, not before the first entry on {first}", {}
+        dates = [to_date(v) for v in filed]
+        known = [d for d in dates if d is not None]
+        first_raw = self.con.execute("SELECT MIN(posting_date) FROM entry WHERE party_name = ?", (party,)).fetchone()[0]
+        first = to_date(first_raw)
+        if first and known and min(known) < first:
+            return "veto", f"interest declared on {min(known)}, before the first entry on {first}", {"source": "free"}
+        if len(known) < len(dates) or first is None:
+            return "missing", (f"a declared interest in {party} has no readable filing date"
+                               if len(known) < len(dates) else f"no readable first entry date for {party}"), {}
+        return "clear", f"interest declared on {min(known)}, not before the first entry on {first}", {}
 
     def _veto_reversed(self, entries: Sequence[str]) -> Tuple[str, str, dict]:
         words = cfg_list("reversal_kind_words")
+        tolerance = float(CONFIG["amount_tolerance"])  # type: ignore[arg-type]
+
+        def reversal(memo_kind: Optional[str]) -> bool:
+            return any(w in (memo_kind or "") for w in words)
+        # an adjustment, void or refund that is itself held is the cover, not an entry that needs covering
+        entries = [e for e in entries if self.entry(e) is not None and not reversal(self.entry(e)["memo_kind"])]
+        if not entries:
+            return "n/a", "every held entry is itself an adjustment, void or refund", {}
         covered, cite = [], {}
         for entry in entries:
             row = self.entry(entry)
@@ -1069,8 +1192,9 @@ class Engine:
             for r in self.con.execute(
                     "SELECT entry_number, memo_kind, ref, amount FROM entry WHERE party_name = ? AND posting_date >= ?"
                     " AND entry_number != ?", (row["party_name"], row["posting_date"], entry)):
-                if any(w in (r[1] or "") for w in words) and (
-                        (r[2] and r[2] == row["ref"]) or abs(r[3] - row["amount"]) <= float(CONFIG["amount_tolerance"])):  # type: ignore[arg-type]
+                same_amount = abs(abs(r[3]) - abs(row["amount"])) <= tolerance
+                opposite = r[3] * row["amount"] < 0   # a reversal in a ledger that signs amounts, whatever its wording
+                if (reversal(r[1]) and ((r[2] and r[2] == row["ref"]) or same_amount)) or (opposite and same_amount):
                     covered.append(entry)
                     cite = {"entry_number": entry, "source": "free", "field_label": "reversing entry", "field_value": r[0]}
                     break
@@ -1087,29 +1211,45 @@ class Engine:
         row = self.entry(entry)
         return (row is not None and row["approver_id"] == person) or person in self._doc_roles(entry).get("approve", {})
 
+    def about_approval(self, doc: Optional[Doc], label: str, value: str) -> bool:
+        """An act whose field, or the log row it sits in, is about approving ('Changed by' on an approval row)."""
+        words = cfg_list("approval_label_words")
+        if any(w in norm(label) for w in words):
+            return True
+        cell = next((f for f in (doc.fields if doc else []) if f.label == label and f.value == value
+                     and f.row_index is not None), None)
+        if doc is None or cell is None:
+            return False
+        return any(w in norm(c.value) or w in c.nl for c in doc.rows()[(cell.section, cell.row_index)] for w in words)
+
     def _veto_delegation(self, person: str, entries: Sequence[str], s1: Sequence[sqlite3.Row]) -> Tuple[str, str, dict]:
         approved = [e for e in entries if self._approved(person, e)]
         if not approved:
             return "n/a", "the person is not the approver on these entries", {}
-        words = cfg_list("approval_label_words")
-        about_approval = bool(s1) and all(any(w in norm(r["field_label"]) for w in words) for r in s1)
+        if not self.con.execute("SELECT 1 FROM delegation LIMIT 1").fetchone():
+            return "missing", "the delegation register is not loaded", {}
+        about_approval = bool(s1) and all(self.about_approval(self.docs.get(r["document_id"] or ""),
+                                                              r["field_label"] or "", r["field_value"] or "") for r in s1)
         notes = []
         for entry in approved:
             row = self.entry(entry)
-            cover = self.con.execute("SELECT from_id, valid_from, valid_to, scope FROM delegation WHERE to_id = ?"
-                                     " AND valid_from <= ? AND valid_to >= ?",
-                                     (person, row["posting_date"], row["posting_date"])).fetchone() if row else None
+            cover = self.con.execute(   # an open-ended delegation (no start or end date) covers every date
+                "SELECT from_id, valid_from, valid_to, scope FROM delegation WHERE to_id = ?"
+                " AND (valid_from IS NULL OR valid_from = '' OR valid_from <= ?)"
+                " AND (valid_to IS NULL OR valid_to = '' OR valid_to >= ?)",
+                (person, row["posting_date"], row["posting_date"])).fetchone() if row else None
             if cover is None:
                 notes.append(f"{entry}: no delegation covers the date")
                 continue
             own = row["preparer_id"] == person or person in self._doc_roles(entry).get("prepare", {})
+            # the delegate acts on the delegator's authority, so the delegator's limit applies
             limit = self.con.execute("SELECT approval_limit FROM role_limit WHERE role = ?",
-                                     (self.persons.get(person, ("", None))[1],)).fetchone()
+                                     (self.persons.get(cover[0], ("", None))[1],)).fetchone()
             if own:
                 notes.append(f"{entry}: a delegation from {cover[0]} covers the date, but the person approved"
                              f" their own entry")
-            elif limit is not None and limit[0] is not None and row["amount"] > limit[0]:
-                notes.append(f"{entry}: delegation covers the date, but the amount is above the role's limit")
+            elif limit is not None and limit[0] is not None and row["amount"] > limit[0]:   # unknown: benefit of doubt
+                notes.append(f"{entry}: delegation covers the date, but the amount is above the delegator's limit")
             elif not about_approval:
                 notes.append(f"{entry}: delegation covers the date; the hypothesis does not rest on the approval")
             else:
@@ -1123,7 +1263,11 @@ class Engine:
         for entry in entries:
             if not self._approved(person, entry):
                 continue
-            if person in self.acts_on[entry] or person in self.sod_people[entry]:
+            # the approval itself, logged ("Changed by" on an approval row, a rarely filled approver field), is not
+            # the red flag; an override or a bypass by the approver is
+            own = [a for a in self.acts_on[entry].get(person, []) if a.kind in ("control_bypass", "logged_bypass")
+                   or not self.about_approval(a.doc, a.field.label, a.field.value)]
+            if own or person in self.sod_people[entry]:
                 notes.append(f"{entry}: the person did the non-routine act themselves")
                 continue
             flags = [a.note for p, found in self.acts_on[entry].items() if p != person for a in found]
@@ -1176,8 +1320,12 @@ class Engine:
                     ref = [c for c in cells if c.nl in cfg_list("change_request_labels") and not is_blank(c.value)]
                     if new and ref:
                         documented = ref[0]
-            own_mail = any(c.person_id == owner for d in self.entry_docs.get(entry, [])
-                           for c in d.any(cfg_list("message_from_labels")))
+            from_labels = cfg_list("message_from_labels")
+            own_mail = any(c.person_id == owner for d in self.entry_docs.get(entry, []) for c in d.any(from_labels))
+            if not own_mail and documented is not None:   # the employee's message may be held on another entry
+                marks = {m for m in (documented.value.strip(), norm_account(account.value)) if m}
+                own_mail = any(c.person_id == owner for d in self.docs.values() for c in d.any(from_labels)
+                               if any(m in f.value or m in norm_account(f.value) for f in d.fields for m in marks))
             holders = [d.top(cfg_list("holder_name_labels"))[0].value for d in self.docs.values()
                        if d.top(cfg_list("descriptor_account_labels")) and d.top(cfg_list("holder_name_labels"))
                        and norm_account(d.top(cfg_list("descriptor_account_labels"))[0].value) == norm_account(account.value)]

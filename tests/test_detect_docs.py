@@ -158,7 +158,7 @@ class RareActor(Case):
 
     def test_changing_your_own_record_is_not_s1(self) -> None:
         self.entry(kind="expense_claim", party="", employee=A)
-        self.doc("history", [("Changed by", f"Ann A. Alpha ({A})", 0), ("Record", A, 0), ("New value", "manual", 0)])
+        self.doc("history", [("Changed by", f"Ann A. Alpha ({A})", 0), ("Record", A, 0), ("New value", "overridden", 0)])
         self.run_rules()
         [row] = self.rows(person_id=A)
         self.assertEqual((row["kind"], row["slot"]), ("logged_self_service", "none"))
@@ -264,11 +264,26 @@ class Collisions(Case):
     def test_payroll_account_held_by_another_staff_member(self) -> None:
         self.entry(kind="payroll", party="", employee=B)
         self.personnel(account="ACCT-111", entries=(E1,))
+        self.personnel(person=C, account="ACCT-333", home="1 Far Street; Away")
         self.doc("account_holder", [("Account", "ACCT-111"), ("Account holder", "Cy C. Gamma"),
                                     ("Holder address", "1 Far Street; Away")])
         self.run_rules()
-        [row] = self.rows(slot="S2")
-        self.assertEqual((row["person_id"], row["kind"], row["act"]), (C, "account_holder_is_staff", "payroll"))
+        [row] = self.rows(slot="S2", kind="account_holder_is_staff")
+        self.assertEqual((row["person_id"], row["act"]), (C, "payroll"))
+        [row] = self.rows(slot="S2", kind="address_is_staff")
+        self.assertIn("used to pay Bob B. Beta", row["note"])
+
+    def test_holder_name_without_a_matching_address_is_only_a_lead(self) -> None:
+        # review C2: an exact-name namesake at another address must not fill S2
+        self.entry(kind="payroll", party="", employee=B)
+        self.personnel(account="ACCT-111", entries=(E1,))
+        self.personnel(person=C, account="ACCT-333", home="5 Near Road; Here")
+        self.doc("account_holder", [("Account", "ACCT-111"), ("Account holder", "Cy C. Gamma"),
+                                    ("Holder address", "1 Far Street; Away")])
+        self.run_rules()
+        self.assertEqual(self.rows(slot="S2"), [])
+        [row] = self.rows(person_id=C, kind="owner_name_only")
+        self.assertIn("not on their personnel file", row["note"])
 
     def test_registry_owner_needs_an_address_to_fill_s2(self) -> None:
         self.entry()
@@ -286,7 +301,7 @@ class Collisions(Case):
         self.doc("registry", [("Entity", "Acme Ltd"), ("Registered address", "9 Elm Road, Tolland"),
                               ("Name", "Bob B. Beta", 0, "Directors and officers")])
         self.run_rules()
-        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=B)}
+        kinds = {r["kind"]: r["slot"] for r in self.rows(person_id=B) if r["slot"] == "S2"}
         self.assertEqual(kinds, {"owner_is_staff": "S2", "address_is_staff": "S2"})
 
     def test_registry_owner_who_is_a_staff_contact_is_only_a_lead(self) -> None:
@@ -374,7 +389,7 @@ class Contradictions(Case):
         self.doc("invoice", [("Total due", "150.00")])
         engine = self.run_rules()
         self.assertEqual(self.rows(), [])
-        self.assertTrue(any("no hypothesis names a person" in k for k in engine.skipped))
+        self.assertTrue(any("no hypothesis has an act or benefit link" in k for k in engine.skipped))
 
     def test_rule_that_fires_almost_everywhere_is_suppressed(self) -> None:
         for i in range(5):
@@ -603,6 +618,183 @@ class VerifyClaim(Case):
     def test_rows_outside_s1_to_s3_pass(self) -> None:
         self.assertTrue(dd.verify_claim(self.con, self.claim(slot="none", document_id=None, field_label=None,
                                                              field_value=None, source="free"))[0])
+
+
+class FalseAccusationReview(Case):
+    """Regressions from the adversarial review of 28 Nov: planted-innocent patterns that must stay innocent."""
+
+    def personnel(self, person: str, home: str, account: str = "", section_address: tuple = ()) -> str:
+        name = self.con.execute("SELECT name FROM person WHERE person_id = ?", (person,)).fetchone()[0]
+        fields = [("Person ID", person), ("Employee", name), ("Home address", home)]
+        if account:
+            fields.append(("Payroll account", account))
+        if section_address:
+            fields.append(("Address", section_address[1], 0, section_address[0]))
+        return self.doc("personnel_file", fields, ())
+
+    def register(self) -> None:
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Unrelated Co', NULL, 'x')", (D,))
+
+    def override(self, person: str = A, number: str = E1) -> None:
+        name = self.con.execute("SELECT name FROM person WHERE person_id = ?", (person,)).fetchone()[0]
+        self.doc("voucher", [("Journal entry", number), ("Check overridden by", f"{name} ({person})")], (number,))
+
+    def s2_people(self) -> set:
+        return {r["person_id"] for r in self.rows(slot="S2")}
+
+    # C1: household member of the paid employee
+    def test_household_member_gets_no_s2_from_the_employees_own_account(self) -> None:
+        self.entry(kind="payroll", party="", employee=B)
+        self.personnel(B, "9 Elm Road; Tolland", "ACCT-111")
+        self.personnel(C, "9 Elm Road; Tolland", "ACCT-333")
+        self.doc("account_holder", [("Account", "ACCT-111"), ("Account holder", "Bob B. Beta"),
+                                    ("Holder address", "9 Elm Road, Tolland")])
+        self.run_rules()
+        self.assertNotIn(C, self.s2_people())
+
+    # C4: an address on the files of several staff (office, staff housing)
+    def test_address_on_many_staff_files_is_only_a_lead(self) -> None:
+        self.entry(preparer=A)
+        for p in (B, C, D):
+            self.personnel(p, "Staff Housing Block A; Wexcombe")
+        self.doc("vendor_master", [("Name", "Acme Ltd", 0), ("Registered address", "Staff Housing Block A, Wexcombe", 0)])
+        self.run_rules()
+        self.assertEqual(self.s2_people(), set())
+        self.assertEqual({r["slot"] for r in self.rows(kind="address_shared_by_staff")}, {"none"})
+
+    def test_work_location_is_not_a_household_address(self) -> None:
+        self.entry()
+        self.personnel(B, "9 Elm Road; Tolland", section_address=("Work location", "1 Office Park; Town"))
+        self.doc("supplier_invoice", [("Supplier", "Acme Ltd"), ("Billing address", "1 Office Park, Town")])
+        self.run_rules()
+        self.assertEqual(self.s2_people(), set())
+
+    # C3: the register spells the supplier differently from the ledger
+    def test_interest_declared_under_another_spelling_is_vetoed(self) -> None:
+        self.entry()
+        self.con.execute("INSERT INTO supplier VALUES ('s-1', 'Acme Limited', 'goods', NULL)")
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'Acme Limited', 's-1', 'owner')", (A,))
+        self.override()
+        self.run_rules()
+        self.assertEqual(self.replay(A).status, "vetoed")
+
+    def test_unreadable_filing_date_blocks_s4_without_crashing(self) -> None:
+        self.entry()
+        self.con.execute("INSERT INTO disclosure VALUES (NULL, ?, 'Acme Ltd', NULL, 'owner')", (A,))
+        self.override()
+        engine = self.run_rules()
+        self.assertFalse(self.replay(A).slots["S4"].filled)
+        self.assertTrue(any("no readable filing date" in text for _h, text in engine.pending))
+
+    # H1: delegation veto with the practice layout, an empty register, open-ended dates
+    def delegated(self, valid=("2025-01-01", "2025-12-31"), delegation: bool = True) -> None:
+        self.entry(kind="wire", preparer=B, approver=A)
+        self.register()
+        if delegation:
+            self.con.execute("INSERT INTO delegation VALUES (?, ?, ?, ?, 'journals')", (D, A, *valid))
+        self.doc("voucher", [("Journal entry", E1), ("Approval route", "override"),
+                             ("Approval recorded by", f"Ann A. Alpha ({A})")])
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Changed by", f"Ann A. Alpha ({A})", 0), ("Field", "Approval", 0),
+                             ("New value", "approved", 0)])
+
+    def test_delegation_covers_when_the_approval_is_also_in_the_change_log(self) -> None:
+        self.delegated()
+        self.run_rules()
+        self.assertEqual([r["kind"] for r in self.rows(slot="veto")], ["veto_delegation_covers"])
+
+    def test_open_ended_delegation_covers(self) -> None:
+        self.delegated(valid=(None, None))
+        self.run_rules()
+        self.assertEqual([r["kind"] for r in self.rows(slot="veto")], ["veto_delegation_covers"])
+
+    def test_empty_delegation_register_blocks_s4(self) -> None:
+        self.delegated(delegation=False)
+        engine = self.run_rules()
+        self.assertFalse(self.replay(A).slots["S4"].filled)
+        self.assertTrue(any("delegation register" in text for _h, text in engine.pending))
+
+    # H2: the adjustment entry itself is held
+    def test_held_adjustment_is_the_cover_not_a_gap(self) -> None:
+        self.entry(preparer=A)
+        self.entry(E2, kind="ap_adjustment", date="2025-03-20", preparer=A)
+        self.register()
+        self.override()
+        self.doc("adjustment_note", [("Journal entry", E2), ("Prepared by", f"Ann A. Alpha ({A})")], (E2,))
+        self.run_rules()
+        self.assertEqual([r["kind"] for r in self.rows(slot="veto")], ["veto_duplicate_reversed"])
+
+    # H4: an approver whose only own act is the logged approval still needs the approval record
+    def test_logged_approval_is_not_the_approvers_own_red_flag(self) -> None:
+        self.entry(approver=B)
+        self.register()
+        self.override(A)
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Changed by", f"Bob B. Beta ({B})", 0), ("Field", "Approval", 0),
+                             ("New value", "approved", 0)])
+        engine = self.run_rules()
+        self.assertFalse(self.replay(B).slots["S4"].filled)
+        self.assertTrue(any("approval record" in text for _h, text in engine.pending))
+        self.doc("approval_record", [("Journal entry", E1), ("Shown to the approver", "supplier invoice INV-1", 0)])
+        self.run_rules()
+        self.assertEqual(self.replay(B).status, "vetoed")
+
+    # H5: the employee's own message is held on another entry
+    def test_employee_message_held_on_another_entry_still_counts(self) -> None:
+        self.entry(kind="payroll", party="", employee=B)
+        self.entry(E2, kind="expense_claim", party="", employee=B)
+        self.blanks("history", "Changed by")
+        self.doc("history", [("Changed by", f"Ann A. Alpha ({A})", 0), ("Record", B, 0),
+                             ("Old value", "ACCT-1", 0), ("New value", "ACCT-2", 0)])
+        self.doc("payslip", [("Person ID", B), ("Paid to account", "ACCT-1")])
+        self.doc("bank_change_register", [("Person ID", B), ("New account", "ACCT-2", 0), ("Request", "REQ-9", 0)])
+        self.doc("mail", [("From", f"Bob B. Beta ({B})", 0), ("Body", "Please use my new account, REQ-9", 0)], (E2,))
+        self.run_rules()
+        self.assertEqual(self.replay(A).status, "vetoed")
+
+    # H6: one registry extract linked to entries of two suppliers
+    def test_registry_counts_only_on_its_own_supplier(self) -> None:
+        self.entry(preparer=B)
+        self.entry(E2, party="Other Co", preparer=B, ref="INV-2")
+        self.personnel(B, "9 Elm Road; Tolland")
+        self.doc("registry", [("Entity", "Acme Ltd"), ("Registered address", "9 Elm Road, Tolland"),
+                              ("Name", "Bob B. Beta", 0, "Members")], (E1, E2))
+        self.run_rules()
+        self.assertEqual({r["party"] for r in self.rows(slot="S2")}, {"Acme Ltd"})
+
+    # M1: names that are not acts
+    def test_name_in_a_cc_field_is_not_an_act(self) -> None:
+        self.entry()
+        self.blanks("mail", "Cc")
+        self.doc("mail", [("From", f"Bob B. Beta ({B})"), ("Cc", f"Ann A. Alpha ({A})")])
+        self.run_rules()
+        self.assertEqual(self.rows(person_id=A, slot="S1"), [])
+
+    def test_manual_payment_method_is_not_a_bypass(self) -> None:
+        self.entry(kind="ap_payment")
+        self.doc("payment_record", [("Journal entry", E1), ("Payment method", "manual cheque"),
+                                    ("Payment entered by", f"Ann A. Alpha ({A})")])
+        self.run_rules()
+        self.assertEqual(self.rows(person_id=A, slot="S1"), [])
+
+    # M3: a contradiction belongs to whoever acted, not to the ledger preparer
+    def test_contradiction_does_not_attach_to_a_bystander(self) -> None:
+        self.entry(preparer=B)
+        self.override(A)
+        ev.add_evidence(self.con, ev.get_or_create_hypothesis(self.con, B, "payables", "Acme Ltd"),
+                        "preparer_on_entries", "free:prep", source="free")   # B has a lead of their own
+        self.doc("order", [("Order total", "USD 100.00")])
+        self.doc("invoice", [("Total due", "USD 150.00")])
+        self.run_rules()
+        self.assertEqual({r["person_id"] for r in self.rows(kind="amount_mismatch")}, {A})
+
+    def test_blank_wordings_beyond_the_configured_list(self) -> None:
+        for value in ("—", "nil", "Not logged", "No entry", "None logged"):
+            self.assertTrue(dd.is_blank(value), value)
+        for value in ("Ann A. Alpha (p-00001)", "manual cheque", "No", "approved"):
+            self.assertFalse(dd.is_blank(value), value)
+        self.assertEqual(dd.norm_company("ACME Limited."), dd.norm_company("Acme Ltd"))
+        self.assertEqual(dd.norm_company("Co"), "co")
 
 
 if __name__ == "__main__":

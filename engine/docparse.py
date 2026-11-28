@@ -638,7 +638,7 @@ def is_preamble(block: list[list[str]], more_blocks: bool) -> bool:
     two_wide = all(len([c for c in row if c.strip()]) <= PREAMBLE_MAX_CELLS for row in block)
     if two_wide and (more_blocks or all(len(row) <= PREAMBLE_MAX_CELLS for row in block)):
         return True
-    # A value with an unquoted delimiter makes one line wider ("Address,5 Linden Ave,Ashby Cross"):
+    # A value with an unquoted delimiter makes one line wider ("Address,12 Example Street,Sometown"):
     # still a preamble when it opens with a label/value line and at least half the lines are two wide.
     opens_with_pair = len(block[0]) == PREAMBLE_MAX_CELLS and all(c.strip() for c in block[0])
     narrow = sum(1 for row in block if len(row) <= PREAMBLE_MAX_CELLS)

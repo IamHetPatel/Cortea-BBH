@@ -16,11 +16,14 @@ How a lead becomes rows
   evidence.ROLE_BOUND_KINDS, so the +3 dB role-bound cap applies to them.
 - Processing share is computed from the data, never from a list of roles: a person who prepared
   (or approved) more than CONFIG['processing_share'] of all person-prepared (or approved) entries
-  of a memo_kind is role-bound for that memo_kind.
+  of a memo_kind is role-bound for that memo_kind. When the work is spread over many people the bar
+  drops to 1 / (2 x effective number of handlers), so the rule still holds in a larger company.
+- Expense claims belong to the employee number in the memo, never to the clerk who keyed them.
 - PLACEHOLDER PEOPLE: a pattern with a counterparty but no discretionary person (a supplier paid
   too fast, a payee handled by everyone) is stored on a hypothesis whose person_id is
   'party:<counterparty name>'. It is not a person: it only lets the planner request an entry of
-  that counterparty. The accusation gate must refuse any person_id that starts with 'party:'.
+  that counterparty. evidence.replay never marks a person_id that is not in the person table
+  accusable, and the planner does not spend units on them.
 - act and party of every hypothesis come from engine.acts.act_and_party on one of the pattern's
   entries; the party is kept only when the pattern's entries share one counterparty.
 
@@ -97,7 +100,9 @@ KIND_WEIGHTS: Dict[str, float] = {
 
 CONFIG: Dict[str, float] = {
     "max_examples": 10,            # entry numbers kept per lead
-    "processing_share": 0.20,      # above this share of a memo_kind a person is role-bound for it
+    "processing_share": 0.20,      # above this share of a memo_kind a person is role-bound for it; with many
+                                   # handlers the bar drops to 1 / (2 x effective number of handlers), so one of
+                                   # twenty clerks who each key 5% is still role-bound in a large company
     "dominant_share": 0.80,        # a pattern "belongs" to one party / preparer above this share
     # (1) double-paid invoices
     "ref_max_extra": 4,            # longest prefix or suffix that may differ between two references
@@ -210,11 +215,21 @@ class Ctx:
         total = sum(self._appr[memo_kind].values())
         return self._appr[memo_kind][person_id] / total if total and person_id else 0.0
 
+    @staticmethod
+    def processing_bar(counts: Counter) -> float:
+        """Share above which a handler of an entry type is role-bound: the configured share, or lower when the
+        work is spread over many people (1 / (2 x n_eff), n_eff = 1 / sum of squared shares)."""
+        total = sum(counts.values())
+        if not total:
+            return float(CONFIG["processing_share"])
+        n_eff = 1.0 / sum((c / total) ** 2 for c in counts.values())
+        return min(float(CONFIG["processing_share"]), 1.0 / (2.0 * n_eff))
+
     def preparer_is_processor(self, memo_kind: str, person_id: Optional[str]) -> bool:
-        return self.preparer_share(memo_kind, person_id) > CONFIG["processing_share"]
+        return self.preparer_share(memo_kind, person_id) > self.processing_bar(self._prep[memo_kind])
 
     def approver_is_processor(self, memo_kind: str, person_id: Optional[str]) -> bool:
-        return self.approver_share(memo_kind, person_id) > CONFIG["processing_share"]
+        return self.approver_share(memo_kind, person_id) > self.processing_bar(self._appr[memo_kind])
 
     def target(self, entries: Sequence[Tuple[str, Optional[str]]]) -> Tuple[str, str]:
         """(act, party) for a pattern given its (entry_number, party_name) pairs.
@@ -394,7 +409,7 @@ def detect_double_paid(ctx: Ctx) -> List[Lead]:
                 by_preparer[c["preparer_id"]].append(c)
         for pid, rows in sorted(by_preparer.items()):
             share = ctx.preparer_share(rows[0]["memo_kind"], pid)
-            role_bound = share > CONFIG["processing_share"]
+            role_bound = ctx.preparer_is_processor(rows[0]["memo_kind"], pid)
             kind = ROLE_BOUND_DUPLICATE if role_bound else "entered_altered_duplicate"
             approvers = sorted({r["approver_id"] for r in rows if r["approver_id"]})
             leads.append(_lead(name, pid, target, kind, "free:double_paid:keyed",
@@ -451,7 +466,7 @@ def detect_unlisted_wires(ctx: Ctx) -> List[Lead]:
         top, top_n = preparers.most_common(1)[0] if preparers else (None, 0)
         if top and top_n / n >= CONFIG["dominant_share"] and len(all_preparers) > 1:
             share = max(ctx.preparer_share(k, top) for k in WIRE_KINDS)
-            role_bound = share > CONFIG["processing_share"]
+            role_bound = any(ctx.preparer_is_processor(k, top) for k in WIRE_KINDS)
             kind = ROLE_BOUND_PREPARER if role_bound else "sole_preparer_unlisted_payee"
             leads.append(_lead(name, top, target, kind, "free:unlisted_payee:sole_preparer",
                                f"alone prepared {top_n} of {n} wires ({money(total)}) to a payee in no supplier or "
@@ -556,7 +571,7 @@ def detect_approvals(ctx: Ctx) -> List[Lead]:
     for (pid, memo_kind), mine in sorted(over.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
         mine.sort(key=lambda r: -r["amount"])
         share = ctx.approver_share(memo_kind, pid)
-        role_bound = share > CONFIG["processing_share"]
+        role_bound = ctx.approver_is_processor(memo_kind, pid)
         _, limit = limit_of(pid)
         target = ctx.target([(r["entry_number"], r["party_name"]) for r in mine])
         leads.append(_lead(name, pid, target, ROLE_BOUND_APPROVER if role_bound else "approval_over_limit",
@@ -578,13 +593,13 @@ def detect_expenses(ctx: Ctx) -> List[Lead]:
     by_person: Dict[str, List[sqlite3.Row]] = defaultdict(list)
     no_person = 0
     for r in ctx.rows(EXPENSE_KINDS, "entry_number, amount, employee_id, preparer_id"):
-        claimant = r["employee_id"] or r["preparer_id"]
+        claimant = r["employee_id"]     # never the preparer: that would pin claims on the clerk who keyed them
         if claimant:
             by_person[claimant].append(r)
         else:
             no_person += 1
     if no_person:
-        ctx.warn(name, f"{no_person} claims name no claimant: not evaluated")
+        ctx.warn(name, f"{no_person} claims name no claimant (no employee number in the memo): not evaluated")
     everyone = [r for rows in by_person.values() for r in rows]
     if not everyone:
         return []
@@ -876,7 +891,7 @@ def detect_sales(ctx: Ctx) -> List[Lead]:
             if len(mine) < CONFIG["sales_min_hits"]:
                 continue
             share = ctx.preparer_share(mine[0]["memo_kind"], pid)
-            role_bound = share > CONFIG["processing_share"]
+            role_bound = ctx.preparer_is_processor(mine[0]["memo_kind"], pid)
             leads.append(_lead(name, pid, ctx.target([(r["entry_number"], r["party_name"]) for r in mine]),
                                ROLE_BOUND_PREPARER if role_bound else "manual_sales_invoice", "free:sales_manual:keyed",
                                f"keyed {len(mine)} sales with no sales rep on them; keys {share:.0%} of all "

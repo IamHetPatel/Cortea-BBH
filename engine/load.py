@@ -43,7 +43,7 @@ EMPTY_VALUES = {"", "-", "n/a", "none"}      # record cells that mean "nothing"
 # real pattern from (see derive_person_id_regex / person_id_pattern).
 PERSON_ID_RE = re.compile(r"\bp-\d+\b")
 MAX_ID_SHAPES = 20                           # more id shapes than this: match the ids literally
-NON_PERSON_ACTORS = {"system"}               # Preparer/Approver ID cells that name no person -> NULL
+NON_PERSON_ACTORS = {"system", "auto", "automatic", "batch", "interface", "scheduler", "integration", "erp"}  # no person -> NULL
 # Date order of a/b/yyyy cells: 'mdy' or 'dmy' to force it, None to detect it per file
 # (a first number above 12 proves day-first). DATE_ORDER_DEFAULT is used when nothing proves it.
 DATE_ORDER: Optional[str] = None

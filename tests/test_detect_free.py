@@ -83,6 +83,17 @@ class HelperTests(unittest.TestCase):
         self.assertAlmostEqual(cliffs[0][0], 1200, delta=15)
         self.assertEqual(d.find_cliffs([10.0] * 50), [])   # too few claims
 
+    def test_processing_bar_drops_when_work_is_spread(self):
+        from collections import Counter
+        self.assertAlmostEqual(d.Ctx.processing_bar(Counter()), d.CONFIG["processing_share"])
+        self.assertAlmostEqual(d.Ctx.processing_bar(Counter(a=50, b=50)), d.CONFIG["processing_share"])
+        twenty = Counter({f"c{i}": 10 for i in range(20)})          # twenty clerks, 5% each
+        self.assertAlmostEqual(d.Ctx.processing_bar(twenty), 1 / 40)
+        skewed = Counter(main=900, **{f"x{i}": 2 for i in range(50)})   # one processor, fifty occasional keyers
+        bar = d.Ctx.processing_bar(skewed)
+        self.assertGreater(900 / 1000, bar)
+        self.assertLess(2 / 1000, bar)
+
     def test_excess_z(self):
         self.assertGreater(d.excess_z(20, 30, 40, 1000), 10)
         self.assertLess(d.excess_z(1, 30, 40, 1000), 1)
@@ -270,6 +281,14 @@ class ExpenseTests(unittest.TestCase):
         self.assertTrue(all((l.act, l.party) == ("expenses", "") for l in mine))
         self.assertIn("free:expense_cliff:80", [l.group_key for l in mine])
         self.assertEqual({l.person_id for l in leads["expenses"]}, {"u-031"})
+
+    def test_claim_without_employee_is_not_pinned_on_the_clerk(self):
+        b = Builder()
+        for _ in range(40):
+            b.entry("expense_claim", 79.0, prep="u-001", emp=None)
+        leads, warnings = b.run("expenses")
+        self.assertFalse([l for l in leads["expenses"] if l.person_id == "u-001"])
+        self.assertTrue(any("name no claimant" in w for w in warnings))
 
     def test_no_cliff_is_reported(self):
         b = Builder()

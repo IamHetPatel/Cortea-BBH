@@ -53,6 +53,28 @@ Weights are judgment, not measurement. They only order the queue, so being rough
 - The red flag was not shown to the approver (`approval_record: Shown to the approver`).
 - Bank change with the employee's own email and a change-request reference (`BCR-`), new account held by the same person.
 
+### 5a. Gate guards added after the adversarial review (28 Nov evening)
+
+[Decision] An adversarial review built planted-innocent cases and found four ways an innocent became accusable. Each is now a coded rule with a regression test (`tests/test_detect_docs.py::FalseAccusationReview`, `tests/test_evidence.py::GateTest`).
+
+| Guard | Where | Stops |
+|---|---|---|
+| With no counterparty (payroll, expenses), S2 counts only on an entry that also carries an S1 act, or whose documents include the S2 document | `evidence._connect_benefit` | S1, S2 and S3 taken from three different employees' entries adding up to one case |
+| S4 holds only when the last innocence check is newer than every S1/S2 claim and every pending check | `evidence._fresh_innocence` | an S4 from an earlier run surviving a new claim |
+| A hypothesis whose person is not in the staff table (`party:<name>` placeholders) is never accusable | `evidence._status` | counterparty leads reaching the gate |
+| An exact holder name fills S2 only when it is unique among staff **and** the holder address is on that person's file | `detect_docs.holder_corroborated` | a namesake holding the supplier's account |
+| An address on the files of more than two staff (office, staff housing, PO box) never fills S2; household addresses come only from household/emergency sections | `shared_address_max_staff`, `household_section_words` | everyone at the office address getting S2 |
+| The paid employee's own account at their own household address is no collision for anyone living there | `_descriptor` | a spouse who also works there getting S2 |
+| A contradiction attaches only to hypotheses with their own S1 or S2 claim on that entry | `second_pass` | the ledger preparer collecting S3 for someone else's act |
+| S1 needs an actor label (`... by`); in a value, `manual` is not a bypass word | `collect_acts` | `Cc`, `Manual journal reviewer`, `manual cheque` |
+| Interest register matched by company name without legal-form suffix and via the supplier table; unreadable dates block S4 | `_veto_interest` | `Acme Limited` vs `Acme Ltd` missing the veto |
+| Delegation: an approval logged in the change history counts as the approval; open-ended dates cover; the delegator's limit applies; an empty register blocks S4 | `_veto_delegation` | the delegation veto never firing on the practice layout |
+| The held adjustment entry is the cover, not an entry needing cover; an opposite-sign equal amount counts as a reversal | `_veto_reversed` | honest voided duplicates |
+
+[Open] Still not handled: an act that is the person's normal job but fires the label rule every time (a clerk who keys every beneficiary manually), and a refund net of a fee. Neither is accusable alone, because S2 is still needed.
+
+After any rule change, rebuild derived evidence: `python3 -m engine.evidence <dataset> --reset`, then `detect_free` and `detect_docs`. Documents, the request log and human marks (`accused`, `dropped`) are kept.
+
 ## 6. Storage (SQLite, append-only evidence)
 
 ```
@@ -88,6 +110,13 @@ Counter-example: **Hartson × duplicate invoices.** She overrode the duplicate c
 2. For the top one, find the first empty slot.
 3. Pick the cheapest entry whose document kinds fill it, from the coverage map below.
 4. Refuse, in code: an entry already held; a payment when its invoice is available; a receipt when its sale is available; more than 4 units on one hypothesis without human override.
+5. [Decision, 28 Nov review] Also refuse:
+   - a hypothesis whose person is not on staff (`party:` placeholders);
+   - an own-record request when that person's own documents of those kinds are already held, and more than one own-record request per person in one plan;
+   - more than 6 units per person across all their hypotheses (`max_units_per_person`);
+   - more than 6 planned hypotheses per person (`max_hypotheses_per_person`).
+6. A request whose documents arrive but leave the expected slot empty writes `request_found_nothing` (−3 dB, slot none). Leads decay instead of keeping their rank until the cap. Run `python3 -m engine.planner <dataset> --record-misses` after manual requests.
+7. Cold start (nothing held): explore one entry per entry type, taken from the best-ranked leads' own entries, not the lowest entry number.
 
 **Coverage map (measured, one request each):** supplier invoice → 15 to 16 docs including the payment's documents, vendor master, registry, account holder; expense claim → claim, receipts, personnel file, whole-year claims list, account holder; payroll → payslip, timesheet, personnel file, bank change history; sale → order, invoice, dispatch, receipt, customer records, the rep's bonus and incentive statements; journal wire → voucher, wire instruction, payee setup, registry. Party and person documents keep the same document ID across entries.
 

@@ -163,8 +163,8 @@ class CandidateTest(unittest.TestCase):
         entry(self.con, "E-ROLL-6", "payroll", employee=P)
         hypothesis(self.con, filled=("S1",))
         before = planner.plan(self.con, 2)
-        self.assertGreater(before[0].score, before[1].score)   # the second payslip adds little
-        hold(self.con, "E-ROLL-5", PAYROLL_DOCS)
+        self.assertEqual(len(before), 1)   # one own-record row per person per plan: the second payslip waits
+        hold(self.con, "E-ROLL-5", PAYROLL_DOCS)   # no field names P, so nothing marks these as P's own records
         after = planner.plan(self.con, 1)[0]
         self.assertEqual(after.entry_number, "E-ROLL-6")
         self.assertLess(after.score, before[0].score)
@@ -360,6 +360,277 @@ class ExecuteTest(unittest.TestCase):
         self.assertNotIn("E-INV-5", [r.entry_number for r in planner.plan(self.con, 5)])
 
 
+def hold_own(con, number, person, docs, doc_ids=None):
+    """Hold `docs` ({kind: [labels]}) for an entry; a 'Person ID' label names `person` with its person id.
+
+    `doc_ids` ({kind: id}) reuses a document id, as the API does for person-level documents.
+    """
+    for kind, labels in docs.items():
+        doc = (doc_ids or {}).get(kind, f"doc-{number}-{kind}")
+        con.execute("INSERT OR IGNORE INTO document (document_id, kind, filename, parsed) VALUES (?,?,?,1)",
+                    (doc, kind, doc))
+        con.execute("INSERT INTO entry_document VALUES (?,?)", (number, doc))
+        if con.execute("SELECT COUNT(*) FROM doc_field WHERE document_id = ?", (doc,)).fetchone()[0]:
+            continue
+        con.executemany("INSERT INTO doc_field (document_id, section, label, value, person_id) VALUES (?, '', ?, ?, ?)",
+                        [(doc, label, f"Someone ({person})" if label == "Person ID" else "x",
+                          person if label == "Person ID" else None) for label in labels])
+
+
+class PlaceholderTest(unittest.TestCase):
+    """Finding 1: a hypothesis whose person is not staff can never be accused, so it is never planned."""
+
+    def setUp(self):
+        self.con = make_db()
+        self.addCleanup(self.con.close)
+        base(self.con)
+        entry(self.con, "E-INV-5", "invoice", party=PARTY, ref="R5")
+        self.lead = ev.get_or_create_hypothesis(self.con, f"party:{PARTY}", "payables", PARTY)
+        ev.add_evidence(self.con, self.lead, "strong", "free:dup", source="free", weight_db=7, entry_number="E-INV-5")
+
+    def test_placeholder_hypothesis_is_refused(self):
+        p = planner.build(self.con)
+        self.assertEqual([r for r in p.rows if r.hypothesis_id == self.lead], [])
+        self.assertEqual(p.refusals[planner.REFUSE_PLACEHOLDER], 1)
+        with mock.patch.dict(planner.CONFIG, {"plan_placeholder_persons": True}):
+            self.assertIn(self.lead, {r.hypothesis_id for r in planner.plan(self.con, 5)})
+
+    def test_placeholders_do_not_crowd_the_window(self):
+        entry(self.con, "E-INV-6", "invoice", party=PARTY, ref="R6", preparer=P)
+        h = hypothesis(self.con)   # ranks below the placeholder lead
+        with mock.patch.dict(planner.CONFIG, {"max_hypotheses": 1}):
+            rows = planner.plan(self.con, 5)
+        self.assertEqual({r.hypothesis_id for r in rows if r.slot != planner.EXPLORE}, {h})
+
+
+class OwnRecordTest(unittest.TestCase):
+    """Finding 2: person-level documents already held are not requested again."""
+
+    def setUp(self):
+        self.con = make_db()
+        self.addCleanup(self.con.close)
+        base(self.con)
+        for n in (5, 6, 7):
+            entry(self.con, f"E-ROLL-{n}", "payroll", employee=P)
+
+    def test_own_records_held_refuse_more_own_record_requests(self):
+        hold_own(self.con, "E-ROLL-5", P, {"staff_file": ["Person ID", "Home address"], "holder_card": ["Account holder"]})
+        hypothesis(self.con, filled=("S1",))   # wants S2
+        p = planner.build(self.con)
+        self.assertEqual([r.entry_number for r in p.rows if r.slot != planner.EXPLORE], [])
+        self.assertEqual(p.refusals[planner.REFUSE_OWN_HELD], 2)   # E-ROLL-6 and E-ROLL-7
+
+    def test_same_document_on_two_entries_of_the_person_makes_it_their_own(self):
+        shared = {"holder_card": "doc-holder-of-P"}
+        hold_own(self.con, "E-ROLL-5", P, {"holder_card": ["Account holder"]}, shared)
+        hold_own(self.con, "E-ROLL-7", P, {"holder_card": ["Account holder"]}, shared)
+        hypothesis(self.con, filled=("S1",))
+        kinds, own = planner.own_documents(self.con, ["person id"])
+        self.assertEqual((kinds, own), ({"holder_card"}, {P: {"holder_card"}}))
+        p = planner.build(self.con)
+        self.assertNotIn("E-ROLL-6", [r.entry_number for r in p.rows])
+        self.assertEqual(p.refusals[planner.REFUSE_OWN_HELD], 1)
+
+    def test_another_persons_records_do_not_refuse(self):
+        hold_own(self.con, "E-ROLL-5", "p-00009", {"staff_file": ["Person ID", "Home address"]})
+        hypothesis(self.con, filled=("S1",))
+        self.assertEqual(planner.plan(self.con, 1)[0].link, "own_record")
+
+    def test_one_own_record_row_per_person_per_plan(self):
+        hypothesis(self.con, filled=("S1",))                        # P x payables x PARTY wants S2
+        second = ev.get_or_create_hypothesis(self.con, P, "payroll", "")
+        ev.add_evidence(self.con, second, "weak", "free:payroll", source="free", weight_db=3)
+        ev.add_evidence(self.con, second, "medium", "doc:S1", slot="S1", weight_db=5,
+                        document_id="doc-E-INV-0-voucher", entry_number="E-INV-0")
+        p = planner.build(self.con)
+        own = [r for r in p.rows if r.link == "own_record"]
+        self.assertEqual(len(own), 1)
+        self.assertGreaterEqual(p.refusals[planner.REFUSE_OWN_ONCE], 2)
+
+    def test_plan_wide_selection_keeps_one_own_record_row_per_person(self):
+        def row(number, h, person, link, score):
+            return planner.PlanRow(number, h, person, "", "S2", ("staff_file",), score, "r", "payroll", link)
+        p = planner.Plan()
+        rows = [row("E-1", 1, P, "own_record", 1.0), row("E-2", 2, P, "own_record", 0.9),
+                row("E-3", 2, P, "party", 0.8), row("E-4", 3, "p-00009", "own_record", 0.7)]
+        kept = planner._select(p, rows, {1: 2, 2: 2, 3: 2}, {P: 6, "p-00009": 6})
+        self.assertEqual([r.entry_number for r in kept], ["E-1", "E-3", "E-4"])
+        self.assertEqual(p.refusals[planner.REFUSE_OWN_ONCE], 1)
+
+
+class PersonCapTest(unittest.TestCase):
+    """Finding 3: the unit cap also holds per person, across all their hypotheses."""
+
+    def setUp(self):
+        self.con = make_db()
+        self.addCleanup(self.con.close)
+        base(self.con)
+        for n, party in ((5, PARTY), (6, PARTY), (7, "Beta Co"), (8, "Beta Co")):
+            entry(self.con, f"E-INV-{n}", "invoice", party=party, ref=f"R{n}", preparer=P)
+        self.h1 = hypothesis(self.con)
+        self.h2 = ev.get_or_create_hypothesis(self.con, P, "payables", "Beta Co")
+        ev.add_evidence(self.con, self.h2, "medium", "free:pattern", source="free", weight_db=5)
+
+    def log(self, hypothesis_id, n, start=0):
+        for i in range(start, start + n):
+            self.con.execute("INSERT INTO request_log (entry_number, hypothesis_id) VALUES (?, ?)",
+                             (f"E-GONE-{hypothesis_id}-{i}", hypothesis_id))
+
+    def test_person_cap_counts_requests_logged_on_all_their_hypotheses(self):
+        self.log(self.h1, 3)
+        self.log(self.h2, 3)   # each hypothesis is under its own cap of 4; the person is at 6
+        p = planner.build(self.con)
+        self.assertEqual([r for r in p.rows if r.person == P], [])
+        self.assertEqual(p.refusals[planner.REFUSE_PERSON_CAP], 2)
+        with mock.patch.dict(planner.CONFIG, {"max_units_per_person": 7}):
+            self.assertEqual(len([r for r in planner.plan(self.con, 9) if r.person == P]), 1)
+
+    def test_person_cap_counts_rows_already_in_the_plan(self):
+        self.log(self.h1, 2)
+        self.log(self.h2, 3)
+        p = planner.build(self.con)
+        self.assertEqual(len([r for r in p.rows if r.person == P]), 1)   # 5 logged + 1 planned = 6
+        self.assertGreaterEqual(p.refusals[planner.REFUSE_PERSON_PLAN], 1)
+
+
+class MissTest(unittest.TestCase):
+    """Finding 4: a request whose documents arrived but left its slot empty decays the lead."""
+
+    def setUp(self):
+        self.con = make_db()
+        self.addCleanup(self.con.close)
+        base(self.con)
+        entry(self.con, "E-INV-5", "invoice", party=PARTY, ref="R5", preparer=P)
+        entry(self.con, "E-INV-6", "invoice", party=PARTY, ref="R6", preparer=P)
+
+    def log(self, number, h, slot):
+        self.con.execute("INSERT INTO request_log (entry_number, hypothesis_id, expected_slot) VALUES (?,?,?)",
+                         (number, h, slot))
+
+    def test_documents_without_the_expected_slot_write_one_negative_row(self):
+        h = hypothesis(self.con)
+        self.log("E-INV-5", h, "S1")
+        hold(self.con, "E-INV-5", INVOICE_DOCS)
+        before = ev.replay(self.con, h).score_db
+        self.assertEqual(planner.record_misses(self.con), 1)
+        self.assertEqual(planner.record_misses(self.con), 0)   # idempotent
+        row = self.con.execute("SELECT kind, slot, weight_db, group_key, source, entry_number, note FROM evidence "
+                               "WHERE kind = 'request_found_nothing'").fetchall()
+        self.assertEqual(len(row), 1)
+        self.assertEqual(tuple(row[0])[:6], ("request_found_nothing", "none", -3.0, "miss:E-INV-5", "free", "E-INV-5"))
+        self.assertIn("E-INV-5", row[0][6])
+        self.assertIn("S1", row[0][6])
+        self.assertAlmostEqual(ev.replay(self.con, h).score_db, before - 3)
+
+    def test_no_row_without_documents_or_when_the_slot_was_filled(self):
+        h = hypothesis(self.con, filled=("S1",))
+        self.log("E-INV-6", h, "S2")   # requested, nothing arrived (an error answer)
+        self.log("E-INV-5", h, "S1")
+        hold(self.con, "E-INV-5", INVOICE_DOCS)
+        self.con.execute("INSERT INTO request_log (entry_number, hypothesis_id, expected_slot) "
+                         "VALUES ('E-PAY-0', NULL, 'explore')")
+        self.assertEqual(planner.record_misses(self.con), 0)
+
+    def test_execute_records_misses_after_each_request(self):
+        h = hypothesis(self.con)
+
+        def request(dataset, number):
+            return {"_http_status": 200, "documents": [{}]}, True
+
+        def refresh(con, dataset):   # the documents arrive, but no detector fills S1
+            for number in [r[0] for r in con.execute("SELECT entry_number FROM request_log")]:
+                if not con.execute("SELECT 1 FROM entry_document WHERE entry_number = ?", (number,)).fetchone():
+                    hold(con, number, INVOICE_DOCS)
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            planner.execute(self.con, "synthetic", 1, live=True, request_fn=request, refresh_fn=refresh)
+        self.assertIn("left their expected slot empty", out.getvalue())
+        kinds = [r.kind for r in ev.replay(self.con, h).breakdown]
+        self.assertEqual(kinds.count("request_found_nothing"), 1)
+
+
+class ColdStartTest(unittest.TestCase):
+    """Finding 5: with no documents held, the first units explore the strongest leads' own entries."""
+
+    def setUp(self):
+        self.con = make_db()   # no document held at all
+        self.addCleanup(self.con.close)
+        entry(self.con, "E-WIRE-1", "wire", party=PARTY, preparer=P, approver=P)
+        entry(self.con, "E-INV-1", "invoice", party="Beta Co", ref="R1", amount=500.0)
+        entry(self.con, "E-INV-2", "invoice", party="Gamma Co", ref="R2", amount=900.0)
+        entry(self.con, "E-INV-3", "invoice", party="Beta Co", ref="R3", amount=50.0)
+        entry(self.con, "E-ROLL-1", "payroll", employee="p-00012")
+        for person, act, party, weight, cited in ((P, "wire", PARTY, 9, "E-WIRE-1"),
+                                                  ("p-00007", "payables", "Beta Co", 6, "E-INV-1"),
+                                                  ("p-00008", "payables", "Gamma Co", 3, "E-INV-2")):
+            h = ev.get_or_create_hypothesis(self.con, person, act, party)
+            ev.add_evidence(self.con, h, "lead", f"free:{act}", source="free", weight_db=weight, entry_number=cited)
+        lead = ev.get_or_create_hypothesis(self.con, "party:Delta Co", "payables", "Delta Co")
+        ev.add_evidence(self.con, lead, "lead", "free:dup", source="free", weight_db=12, entry_number="E-INV-3")
+
+    def test_leads_explore_one_entry_per_unknown_type_above_the_floor(self):
+        p = planner.build(self.con)
+        by_type = {r.entry_type: r for r in p.rows}
+        self.assertEqual(by_type["wire"].entry_number, "E-WIRE-1")
+        self.assertEqual(by_type["invoice"].entry_number, "E-INV-1")   # the higher-ranked staff lead, one per type
+        self.assertEqual(sum(r.entry_type == "invoice" for r in p.rows), 1)
+        floor = planner.CONFIG["default_min_score"]
+        self.assertTrue(by_type["wire"].score > by_type["invoice"].score >= floor)
+        self.assertEqual(by_type["wire"].slot, planner.EXPLORE)
+        self.assertIn("own lead entries", by_type["wire"].reason)
+        self.assertLess(by_type["payroll"].score, floor)   # no lead points at payroll: low, not executed
+
+    def test_execute_at_the_default_floor_starts_with_the_best_lead(self):
+        calls = []
+
+        def request(dataset, number):
+            calls.append(number)
+            return {"_http_status": 200, "documents": []}, True
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            planner.execute(self.con, "synthetic", 1, live=True, request_fn=request, refresh_fn=lambda c, d: None)
+        self.assertEqual(calls, ["E-WIRE-1"])
+
+    def test_lead_exploration_is_bounded_by_rank(self):
+        with mock.patch.dict(planner.CONFIG, {"explore_lead_max_rank": 1}):
+            rows = {r.entry_type: r for r in planner.build(self.con).rows}
+        self.assertEqual(rows["wire"].entry_number, "E-WIRE-1")
+        self.assertLess(rows["invoice"].score, planner.CONFIG["default_min_score"])
+
+
+class ScaleTest(unittest.TestCase):
+    """Finding 6: lookups are memoized and role-link candidates are capped per entry type."""
+
+    def setUp(self):
+        self.con = make_db()
+        self.addCleanup(self.con.close)
+        base(self.con)
+        for i in range(300):   # an AP clerk keys hundreds of invoices for other parties
+            entry(self.con, f"E-BULK-{i:03d}", "invoice", party=f"Bulk {i}", ref=f"B{i}", preparer=P, amount=1000.0 + i)
+        self.h = hypothesis(self.con)
+
+    def test_coverage_lookups_do_not_grow_with_candidates(self):
+        calls = []
+        share = planner.Coverage.share
+
+        def counting(cov, kind):
+            calls.append(kind)
+            return share(cov, kind)
+
+        with mock.patch.object(planner.Coverage, "share", counting):
+            planner.build(self.con)
+        self.assertLess(len(calls), 100)
+
+    def test_role_candidates_are_capped_per_type_largest_amounts_first(self):
+        with mock.patch.dict(planner.CONFIG, {"candidates_per_type": 5}):
+            w = planner._world(self.con, planner.coverage_map(self.con), planner.slot_kinds(self.con)[0])
+            rows = planner._candidates(self.con, w, ev.replay(self.con, self.h), set())
+            top = planner.plan(self.con, 5)
+        self.assertEqual(sorted(e for e in rows if e.startswith("E-BULK")),
+                         [f"E-BULK-{i}" for i in range(295, 300)])
+        self.assertEqual({r.entry_number for r in top}, {"E-BULK-298", "E-BULK-299"})   # room 2, largest amounts
+
+
 class CliTest(unittest.TestCase):
     def test_missing_database(self):
         err = io.StringIO()
@@ -385,6 +656,27 @@ class CliTest(unittest.TestCase):
                     self.assertEqual(planner.main(argv), 0)
                 self.assertIn("E-INV-5", out.getvalue())
         self.assertEqual(con.execute("SELECT COUNT(*) FROM request_log").fetchone()[0], 0)
+        con.close()
+
+    def test_record_misses_flag_writes_decay_rows_without_requesting(self):
+        con = make_db()
+        base(con)
+        entry(con, "E-INV-5", "invoice", party=PARTY, ref="R5", preparer=P)
+        h = hypothesis(con)
+        con.execute("INSERT INTO request_log (entry_number, hypothesis_id, expected_slot) VALUES ('E-INV-5', ?, 'S1')", (h,))
+        hold(con, "E-INV-5", INVOICE_DOCS)
+        con.commit()
+        keep = mock.Mock(wraps=con)
+        keep.close = lambda: None
+        with mock.patch.object(planner.db, "connect", return_value=keep), \
+                mock.patch.object(planner.db, "db_path") as path, \
+                mock.patch.object(planner, "_live_request", side_effect=AssertionError("network")):
+            path.return_value.exists.return_value = True
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(planner.main(["x", "--record-misses", "--top", "1"]), 0)
+        self.assertIn("record_misses: 1 new request_found_nothing rows", out.getvalue())
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM evidence WHERE kind = 'request_found_nothing'").fetchone()[0], 1)
         con.close()
 
 

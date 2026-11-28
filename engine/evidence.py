@@ -74,6 +74,7 @@ WEIGHTS: Dict[str, float] = {
 ROLE_BOUND_KINDS = frozenset({"preparer_on_entries", "approver_on_entries", "keyed_duplicate_invoice"})
 
 INNOCENCE_KIND = "innocence_checked"   # the only kind that fills S4
+PENDING_KIND = "innocence_pending"     # a veto check is waiting for a document: an older S4 no longer holds
 CITATION_KIND = "citation"             # default kind of an explicit S5 row
 SLOTS: Sequence[str] = ("S1", "S2", "S3", "S4", "S5")
 VALID_SLOTS = frozenset(SLOTS) | {"veto", "none"}
@@ -361,14 +362,53 @@ def _fill_slots(rows: Sequence[tuple], reason: Dict[int, str], held: Held) -> Di
     return slots
 
 
-def _status(slots: Dict[str, SlotState], vetoes: Sequence[int]) -> str:
-    """vetoed if any veto, accusable only with all five slots filled, else open."""
+def _status(slots: Dict[str, SlotState], vetoes: Sequence[int], is_person: bool = True) -> str:
+    """vetoed if any veto, accusable only with all five slots filled and a real person, else open."""
     if vetoes:
         return "vetoed"
-    return "accusable" if all(slots[s].filled for s in SLOTS) else "open"
+    return "accusable" if is_person and all(slots[s].filled for s in SLOTS) else "open"
 
 
-def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float, held: Held) -> Replay:
+def _ignore(slots: Dict[str, SlotState], slot: str, keep: Sequence[int], reason: Dict[int, str], why: str) -> None:
+    """Keep only `keep` of a slot's evidence ids; the others get `why` as an ignored-claim reason."""
+    for eid in slots[slot].evidence_ids:
+        if eid not in keep:
+            text = f"slot {slot} {SLOT_IGNORED}: {why}"
+            reason[eid] = f"{reason[eid]}; {text}" if eid in reason else text
+    slots[slot] = SlotState(bool(keep), list(keep))
+
+
+def _connect_benefit(hyp: tuple, rows: Sequence[tuple], slots: Dict[str, SlotState], reason: Dict[int, str],
+                     held: Held) -> None:
+    """With no counterparty, S2 counts only on an entry that also carries an S1 act (or a document of it).
+
+    A hypothesis with a counterparty is tied together by that party. Without one (payroll, expenses), facts from
+    three different employees' entries would otherwise add up to one accusable case.
+    """
+    if hyp[3] or not slots["S2"].filled:
+        return
+    by_id = {r[0]: r for r in rows}
+    acts = {by_id[i][6] for i in slots["S1"].evidence_ids if by_id[i][6]}
+    keep = [i for i in slots["S2"].evidence_ids
+            if by_id[i][6] in acts or any((entry, by_id[i][7]) in held[1] for entry in acts)]
+    if len(keep) < len(slots["S2"].evidence_ids):
+        _ignore(slots, "S2", keep, reason, "no counterparty on this hypothesis and no S1 act on an entry this"
+                                           " benefit link belongs to")
+
+
+def _fresh_innocence(rows: Sequence[tuple], slots: Dict[str, SlotState], reason: Dict[int, str]) -> None:
+    """S4 holds only when the last innocence check is newer than every S1/S2 claim and every pending check."""
+    if not slots["S4"].filled:
+        return
+    last = max(slots["S4"].evidence_ids)
+    newer = [r[0] for r in rows if r[0] > last
+             and (r[2] == PENDING_KIND or (r[3] in ("S1", "S2") and r[10] == "doc"))]
+    if newer:
+        _ignore(slots, "S4", [], reason, f"evidence {newer[0]} is newer than the last innocence check; run the"
+                                         f" document rules again")
+
+
+def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float, held: Held, is_person: bool = True) -> Replay:
     """Pure replay of one hypothesis from its evidence rows (ordered by id)."""
     counted = {r[0]: float(r[4]) for r in rows}
     reason: Dict[int, str] = {}
@@ -379,6 +419,8 @@ def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float, held: Held) ->
     _apply_group_and_repeat_cap(rows, counted, reason)
     _apply_role_bound_cap(rows, counted, reason)
     slots = _fill_slots(rows, reason, held)
+    _connect_benefit(hyp, rows, slots, reason, held)
+    _fresh_innocence(rows, slots, reason)
     vetoes = [r[0] for r in rows if r[3] == "veto"]
     if vetoes:   # an applicable veto means innocence was tested and the test failed
         slots["S4"] = SlotState(False, [])
@@ -386,7 +428,7 @@ def _replay_rows(hyp: tuple, rows: Sequence[tuple], prior: float, held: Held) ->
     breakdown = [BreakdownRow(r[0], r[2], counted[r[0]], reason.get(r[0]), float(r[4]), r[3]) for r in rows]
     return Replay(hypothesis_id=hyp[0], person_id=hyp[1], act=hyp[2], party=hyp[3], prior_db=prior,
                   score_db=score, probability=to_probability(score), slots=slots, vetoes=vetoes,
-                  status=_status(slots, vetoes),
+                  status=_status(slots, vetoes, is_person),
                   next_empty_slot=next((s for s in SLOTS if not slots[s].filled), None),
                   breakdown=breakdown, stored_status=hyp[4])
 
@@ -399,7 +441,8 @@ def replay(con: sqlite3.Connection, hypothesis_id: int, culprits: Optional[int] 
         raise KeyError(f"no hypothesis {hypothesis_id}")
     rows = [tuple(r) for r in con.execute(
         f"SELECT {_EVIDENCE_COLS} FROM evidence WHERE hypothesis_id = ? ORDER BY id", (hypothesis_id,))]
-    return _replay_rows(tuple(hyp), rows, prior_db(con, culprits), _held(con))
+    is_person = con.execute("SELECT 1 FROM person WHERE person_id = ?", (hyp[1],)).fetchone() is not None
+    return _replay_rows(tuple(hyp), rows, prior_db(con, culprits), _held(con), is_person)
 
 
 def rank(con: sqlite3.Connection, culprits: Optional[int] = None) -> List[Replay]:
@@ -412,7 +455,8 @@ def rank(con: sqlite3.Connection, culprits: Optional[int] = None) -> List[Replay
     for r in con.execute(f"SELECT {_EVIDENCE_COLS} FROM evidence ORDER BY id"):
         by_hyp.setdefault(r[1], []).append(tuple(r))
     held = _held(con)
-    results = [_replay_rows(h, by_hyp.get(h[0], []), prior, held) for h in hyps]
+    persons = {r[0] for r in con.execute("SELECT person_id FROM person")}
+    results = [_replay_rows(h, by_hyp.get(h[0], []), prior, held, h[1] in persons) for h in hyps]
     results.sort(key=lambda x: (-x.score_db, x.hypothesis_id))
     return results
 
@@ -487,6 +531,26 @@ def format_explain(con: sqlite3.Connection, result: Replay) -> str:
     return "\n".join(out)
 
 
+def reset_derived(con: sqlite3.Connection) -> Tuple[int, int, int]:
+    """Delete what the detectors rebuild: every evidence and role-record row, and every hypothesis that a human
+    has not marked (accused, dropped) and no request names. Documents, the request log and the ledger stay.
+
+    Evidence is append-only during a run, so after a rule change the old rows stay until this is run; then run
+    detect_free and detect_docs again. Returns (evidence rows, role records, hypotheses) deleted.
+    """
+    final = ",".join("?" * len(FINAL_STATUSES))
+    n_evidence = con.execute("DELETE FROM evidence").rowcount
+    n_roles = con.execute("DELETE FROM role_record").rowcount
+    n_hyps = con.execute(f"DELETE FROM hypothesis WHERE status NOT IN ({final}) AND id NOT IN"
+                         " (SELECT hypothesis_id FROM request_log WHERE hypothesis_id IS NOT NULL)",
+                         sorted(FINAL_STATUSES)).rowcount
+    for table in ("evidence", "hypothesis"):    # restart ids at 1 when nothing is left, so a rebuild keeps them
+        if not con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+            con.execute("DELETE FROM sqlite_sequence WHERE name = ?", (table,))
+    con.commit()
+    return n_evidence, n_roles, n_hyps
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI: ranked table, or the full breakdown of one hypothesis with --explain."""
     parser = argparse.ArgumentParser(prog="python3 -m engine.evidence", description=__doc__)
@@ -494,12 +558,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--explain", type=int, metavar="ID", help="print the full breakdown of one hypothesis")
     parser.add_argument("--culprits", type=int, help="override the expected culprit count used for the prior")
     parser.add_argument("--limit", type=int, default=0, help="show only the top N hypotheses")
+    parser.add_argument("--reset", action="store_true",
+                        help="delete derived evidence, role records and unmarked hypotheses (after a rule change);"
+                             " then run detect_free and detect_docs again")
     args = parser.parse_args(argv)
     if not db.db_path(args.dataset).exists():
         print(f"no database at {db.db_path(args.dataset)}: run the loader first", file=sys.stderr)
         return 1
     con = db.connect(args.dataset)
     try:
+        if args.reset:
+            n_evidence, n_roles, n_hyps = reset_derived(con)
+            print(f"deleted {n_evidence} evidence rows, {n_roles} role records, {n_hyps} hypotheses; now run"
+                  f" python3 -m engine.detect_free {args.dataset} and python3 -m engine.detect_docs {args.dataset}")
+            return 0
         if args.explain is not None:
             print(format_explain(con, replay(con, args.explain, args.culprits)))
             return 0

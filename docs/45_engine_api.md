@@ -31,7 +31,7 @@ flowchart LR
 |---|---|
 | `GET /api/health` | `{ok, dataset}` |
 | `GET /api/summary` | Counts: entries, persons, documents held, units spent, hypotheses by status |
-| `GET /api/hypotheses?status=&limit=` | Hypotheses ranked by score, highest first. `status` is one or more of `open`, `accusable`, `vetoed`, `accused`, `dropped`, comma separated. `limit` defaults to 50 |
+| `GET /api/hypotheses?status=&limit=` | Hypotheses ranked by score, highest first. `status` is one or more of `open`, `accusable`, `vetoed`, `accused`, `dropped`, comma separated; any other value is a 400. `limit` defaults to 50 |
 | `GET /api/hypotheses/{id}` | One hypothesis in full: every evidence row and what it counted, which rows fill each slot, vetoes, role records |
 | `GET /api/persons/{id}` | Directory row, manager, role and approval limit, their hypotheses, entry counts by type (prepared, approved, about them) |
 | `GET /api/entries/{entry_number}` | The entry, its lines, the documents held for it, its linked invoice or payments, evidence rows that cite it |
@@ -39,17 +39,18 @@ flowchart LR
 | `GET /api/documents/{id}/raw` | The file itself, with its content type |
 | `GET /api/plan?n=` | The planner's next `n` proposed requests (501 until `engine.planner` exists) |
 | `GET /api/graph?hypothesis={id}` | Nodes and edges of one case |
-| `POST /api/hypotheses/{id}/reasoning` | Accusation reasoning text for one hypothesis (501 until `engine.llm` exists). No body needed |
+| `POST /api/hypotheses/{id}/reasoning?draft=` | Accusation reasoning text for one accusable hypothesis, built from its evidence rows (no network). 409 when the hypothesis is not accusable; add `draft=1` to get a text marked `DRAFT, NOT ACCUSABLE` instead. No body needed |
 
 ## Things to know
 
-- **Errors** always look like `{"error": "message"}`. Status 400 is a bad parameter, 404 not found, 405 wrong method, 409 the database is not ready to score, 501 a module is not built yet, 500 a bug.
+- **Errors** always look like `{"error": "message"}`. Status 400 is a bad parameter, 404 not found, 405 wrong method, 409 the database is not ready to score or the hypothesis is not accusable (reasoning), 501 a module is not built yet, 500 a bug.
 - **Score and slots are computed on every call**, never stored. `score_db` orders the list; `probability` is the same number as a 0 to 1 value. Neither decides an accusation.
 - **`slots`** are the five proof slots S1 to S5. A hypothesis is `accusable` only when all five are true and there is no veto. `next_empty_slot` is what the next request should fill.
 - **`status`** is what to show. It equals `stored_status` when a human has marked the case `accused` or `dropped`, otherwise `computed_status`.
 - **Evidence rows:** `weight_db` is the row's own weight, `counted_db` is what it added after the caps, and `cap_reason` says why they differ (or why a slot claim was ignored). `slot` is the slot the row claims; `fills_slot` is the slot it actually fills, or null.
 - **`units_spent`** counts rows in `request_log`. Requests made before that log existed are not in it; `entries_with_documents` shows how many entries we hold documents for.
 - **Raw documents are untrusted.** The server sends them with `Content-Security-Policy: sandbox`. Show HTML in `<iframe sandbox>`.
+- **Hypothesis ids are not stable.** They change when derived evidence is rebuilt (`python3 -m engine.evidence <dataset> --reset`). Look ids up through `/hypotheses`; never hard-code them. The examples below use id 1 for Mercombe × Lormont Planning; after the 28 Nov rebuild that hypothesis is id 34.
 - **Graph:** node `type` is `person`, `party`, `entry` or `document`. Node `id` is `type:ref`; `ref` is the id to use in the other endpoints. The suspect has `suspect: true`; other people carry their role-record `verdict`.
 
 ## Example responses
@@ -512,11 +513,23 @@ Status 200
 
 ### `POST /api/hypotheses/1/reasoning`
 
-Status 501
+Status 409 (hypothesis 1 is not accusable)
 
 ```json
 {
-  "error": "engine.llm is not available on this server (No module named 'engine.llm'); this endpoint works once engine.llm.write_reasoning exists"
+  "error": "hypothesis 1 is open, not accusable: no accusation text (next empty slot: S2); add ?draft=1 for a draft that is not an accusation"
+}
+```
+
+### `POST /api/hypotheses/1/reasoning?draft=1`
+
+Status 200 (text shortened)
+
+```json
+{
+  "hypothesis_id": 1,
+  "draft": true,
+  "reasoning": "DRAFT, NOT ACCUSABLE (status open; unfilled: S2). Kofi D. Mercombe (p-00197) is held responsible for irregular wire activity involving Lormont Planning.\nWho acted: rare actor - entry GJ-2025-0001475, document doc-7a7d62dbd6cf93e778d0 - ..."
 }
 ```
 

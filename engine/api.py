@@ -36,6 +36,7 @@ CORS_HOSTS = ("localhost", "127.0.0.1", "::1")   # browser origins allowed to re
 DOCS_SUBDIR = ("pbc", "docs")              # raw files are served only from data/<dataset>/pbc/docs
 DEFAULT_LIMIT = 50                         # /hypotheses and /plan when the query gives none
 MAX_LIMIT = 1000
+STATUSES = frozenset({"open", "accusable", "vetoed"}) | ev.FINAL_STATUSES   # values /hypotheses?status= accepts
 MAX_BODY = 1_000_000                       # bytes read from a POST body
 PLAN_MODULE, PLAN_FUNCTION = "engine.planner", "plan"
 LLM_MODULE, LLM_FUNCTION = "engine.llm", "write_reasoning"
@@ -241,6 +242,9 @@ def summary(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -
 
 def hypotheses(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> Dict[str, Any]:
     wanted = {w.strip() for text in query.get("status", []) for w in text.split(",") if w.strip()}
+    unknown = sorted(wanted - STATUSES)
+    if unknown:
+        raise ApiError(400, f"unknown status {', '.join(unknown)}; use one or more of {', '.join(sorted(STATUSES))}")
     limit = _int_param(query, "limit", DEFAULT_LIMIT)
     people = _people(con)
     ranked = [_hypothesis_summary(r, people, i) for i, r in enumerate(_rank(con), start=1)]
@@ -453,7 +457,13 @@ def reasoning(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]],
     if con.execute("SELECT 1 FROM hypothesis WHERE id = ?", (hypothesis_id,)).fetchone() is None:
         raise ApiError(404, f"no hypothesis {hypothesis_id}")
     fn = _optional(LLM_MODULE, LLM_FUNCTION)
-    return {"hypothesis_id": hypothesis_id, "reasoning": jsonable(fn(con, hypothesis_id))}
+    draft = (query.get("draft") or [""])[0].strip().lower() in ("1", "true", "yes")
+    try:
+        # Only pass the flag when asked, so a writer without the keyword still works for the default case.
+        text = fn(con, hypothesis_id, require_accusable=False) if draft else fn(con, hypothesis_id)
+    except ValueError as exc:     # the writer refuses a hypothesis that is not accusable
+        raise ApiError(409, f"{exc}; add ?draft=1 for a draft that is not an accusation") from None
+    return {"hypothesis_id": hypothesis_id, "draft": draft, "reasoning": jsonable(text)}
 
 
 # (method, path pattern after /api, handler, needs a writable connection)

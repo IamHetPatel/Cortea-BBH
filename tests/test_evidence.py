@@ -384,6 +384,59 @@ class GateTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ev.main(["no_such_dataset_for_tests"]), 1)
 
+    def test_reset_keeps_marked_and_requested_hypotheses(self) -> None:
+        marked = ev.get_or_create_hypothesis(self.con, "p-00002", "act", "")
+        asked = ev.get_or_create_hypothesis(self.con, "p-00003", "act", "")
+        self.con.execute("UPDATE hypothesis SET status = 'dropped' WHERE id = ?", (marked,))
+        self.con.execute("INSERT INTO request_log (entry_number, hypothesis_id) VALUES ('E-9', ?)", (asked,))
+        ev.set_role_record(self.con, self.h, "p-00009", "ledger preparer", "did_their_job")
+        self.assertEqual(ev.reset_derived(self.con), (3, 1, 1))
+        left = {r[0] for r in self.con.execute("SELECT id FROM hypothesis")}
+        self.assertEqual(left, {marked, asked})
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM document").fetchone()[0], 1)
+
+    def fill_rest(self, hid: int, entry: str = "E-1", doc: str = "doc-1") -> None:
+        ev.add_innocence_checked(self.con, hid)
+        ev.add_citation(self.con, hid, entry, doc)
+
+    def test_placeholder_person_is_never_accusable(self) -> None:
+        h = ev.get_or_create_hypothesis(self.con, "party:Acme", "act", "Acme")
+        for slot, kind in (("S1", "dup_check_override"), ("S2", "account_holder_match"), ("S3", "stores_log_empty")):
+            ev.add_evidence(self.con, h, kind, slot, slot=slot, entry_number="E-1", document_id="doc-1")
+        self.fill_rest(h)
+        result = ev.replay(self.con, h)
+        self.assertTrue(all(s.filled for s in result.slots.values()))
+        self.assertEqual(result.status, "open")
+        self.assertEqual([r.status for r in ev.rank(self.con) if r.hypothesis_id == h], ["open"])
+
+    def test_no_counterparty_needs_benefit_on_the_act_entry(self) -> None:
+        # review C1: S1 on one employee's entry, S2 on another's, S3 on a third must not add up
+        h = ev.get_or_create_hypothesis(self.con, "p-00002", "payroll", "")
+        for entry, doc in (("E-A", "doc-a"), ("E-B", "doc-b"), ("E-D", "doc-d")):
+            hold(self.con, doc, entry)
+        ev.add_evidence(self.con, h, "rare_actor", "s1", slot="S1", entry_number="E-A", document_id="doc-a")
+        ev.add_evidence(self.con, h, "address_match", "s2", slot="S2", entry_number="E-B", document_id="doc-b")
+        ev.add_evidence(self.con, h, "stores_log_empty", "s3", slot="S3", entry_number="E-D", document_id="doc-d")
+        self.fill_rest(h, "E-A", "doc-a")
+        result = ev.replay(self.con, h)
+        self.assertFalse(result.slots["S2"].filled)
+        self.assertEqual(result.status, "open")
+        self.assertTrue(any(b.reason and "no S1 act on an entry" in b.reason for b in result.breakdown))
+        hold(self.con, "doc-b", "E-A")      # the benefit document also belongs to the act's entry: connected
+        self.assertTrue(ev.replay(self.con, h).slots["S2"].filled)
+
+    def test_s4_older_than_a_claim_or_a_pending_check_does_not_hold(self) -> None:
+        # review H3: a stale S4 from an earlier run must not survive a new claim or a waiting check
+        self.fill_rest(self.h)
+        self.assertEqual(ev.replay(self.con, self.h).status, "accusable")
+        ev.add_evidence(self.con, self.h, "innocence_pending", "pending:x", slot="none", weight_db=0, source="free")
+        result = ev.replay(self.con, self.h)
+        self.assertEqual((result.slots["S4"].filled, result.status), (False, "open"))
+        ev.add_innocence_checked(self.con, self.h, "checked:again")
+        self.assertEqual(ev.replay(self.con, self.h).status, "accusable")
+        ev.add_evidence(self.con, self.h, "rare_actor", "s1-new", slot="S1", entry_number="E-1", document_id="doc-1")
+        self.assertFalse(ev.replay(self.con, self.h).slots["S4"].filled)
+
 
 if __name__ == "__main__":
     unittest.main()
