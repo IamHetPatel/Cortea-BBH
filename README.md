@@ -1,48 +1,97 @@
-# Cortea-BBH: fraud investigation tool for auditors
+# Audit Clue — Forensic General-Ledger Investigation Workbench
 
-Big Berlin Hack, 28–29 Nov 2026, Cortea track. Find the people behind the fraud, prove it with cited documents, and use as few metered document requests as possible.
+Built for the **Cortea Track at Big Berlin Hack (28–29 Nov 2026)**. Audit Clue pairs a deterministic Python 3.11+ forensic detection & proof-slot engine (`engine/`) with an editorial React + TypeScript investigation workbench (`web/`), designed to trace every finding from person → signal → ledger entry → source document in ≤ 3 clicks while minimizing metered PBC document requests.
 
-Start at [docs/00_INDEX.md](docs/00_INDEX.md) for system design and [design.md](design.md) for the locked Hallmark Console design system.
+## Architecture
 
-## Frontend: setup and run
+```mermaid
+flowchart LR
+  subgraph Data["Local Data (gitignored)"]
+    GL["ledger.csv & records/"]
+    DB["data/<dataset>/engine.sqlite"]
+    PBC["data/<dataset>/pbc/ (cached docs)"]
+  end
 
-The investigation workspace lives in `web/` (React 18 + strict TypeScript + Vite + Tailwind v4 + `react-virtuoso` + TanStack Query + Zustand).
+  subgraph Engine["Python 3.11+ Engine (engine/)"]
+    Pipe["load → docparse → llm --extract → detect_free → detect_docs → evidence → planner"]
+    API["engine/api.py (localhost:8800/api)"]
+    Live["engine/live_actions.py (--live guard, cache-first, max 3 IDs, 60/min, 4 in-flight)"]
+    Client["engine/cortea_client.py (Bearer CORTEA_TOKEN)"]
+  end
 
-### 1. Install dependencies
+  subgraph Web["React + Vite Frontend (web/)"]
+    UI["Case Home · Evidence Ledger · Accusations"]
+    Map["web/src/api/mappers.ts (zod validation)"]
+  end
+
+  GL --> Pipe --> DB
+  PBC --> Pipe
+  DB --> API
+  API --> Map --> UI
+  UI -->|"Explicit confirm only"| API -->|"--live only"| Live --> Client -->|"audit-clue.exe.xyz"| Ext["Cortea Audit Clue API"]
+  Client --> PBC
+```
+
+## Quick Start
+
+### 1. Prerequisites
+- **Python 3.11+** (stdlib only for the engine & API — zero pip packages required)
+- **Node.js 18+** and `npm`
+
+### 2. Environment Setup
+Copy `.env.example` to `.env` (never commit `.env`):
+```bash
+cp .env.example .env
+```
+Variables in `.env.example`:
+- `CORTEA_TOKEN` — Team bearer token for `https://audit-clue.exe.xyz` (held only by the Python engine, never exposed to the browser)
+- `CORTEA_API_BASE` — Default `https://audit-clue.exe.xyz`
+- `GEMINI_API_KEY` — Used by `engine/llm.py` for scanned PDF/image transcription and optional reasoning rewrites
+- `CLICKHOUSE_HOST`, `CLICKHOUSE_PASSWORD`, `VONAGE_APPLICATION_ID`, `VONAGE_PRIVATE_KEY_PATH`, `SIGNOFF_PHONE` — Optional partner configuration (see Partner Technologies below)
+
+### 3. Install & Build Frontend
 ```bash
 npm --prefix web install
-```
-
-### 2. Download free practice data and build local JSON summaries
-The general ledger (`data/practice_ledger.csv.gz`) and company records zip (`data/practice_records.zip`) are free and require no token (`data/` is gitignored):
-```bash
-mkdir -p data
-curl -fSL https://audit-clue.exe.xyz/api/practice/downloads/ledger -o data/practice_ledger.csv.gz
-curl -fSL https://audit-clue.exe.xyz/api/practice/downloads/records -o data/practice_records.zip
-unzip -qo data/practice_records.zip -d data/practice_records
-npm --prefix web run ledger:summary
-```
-This parses preambles before CSV header rows and writes:
-- `web/public/data/practice-ledger-summary.json` (45,165 entries, 107,930 lines, 13-month posting volume, descriptive facts)
-- `web/public/data/practice-people.json` (350 staff joined to ledger Preparer/Approver IDs; unmatched `SYSTEM` shown as `ID only`)
-- `web/public/data/practice-ledger-entries.json` (gitignored, used by the virtualised Ledger Explorer in practice mode)
-
-### 3. Run the development server
-```bash
-npm --prefix web run dev
-```
-Open `http://localhost:5173/`. The workspace defaults to **Paper (light)** mode and **Fixture** API mode (zero live network calls).
-
-### 4. Modes and fixtures
-- **Fixture (default)**: Loads real practice ledger and joined staff data; never calls the Cortea API; metered units stay at `0`. Synthetic fixture rows (`FIXTURE-0001`, `DOC-FIXTURE-001`) live in `fixtures/` and load **only** when clicking **Load sample fixture** (always tagged `Sample fixture`).
-- **Practice-live**: Opt-in mode for the Python engine (`engine/`) talking to Cortea’s practice dataset (instant feedback, does not count toward Final). Displays a persistent live banner.
-- **Final-live**: Requires typing `FINAL-LIVE` in a confirmation dialog. Every PBC request spends scored units and accusations stand until withdrawn.
-
-### 5. Connecting the live Python engine
-Set `VITE_ENGINE_BASE_URL` (defaults to `/engine`) in `.env` (gitignored) and run the Python backend implementing the contract in [docs/ui_contract.md](docs/ui_contract.md).
-
-### 6. Build and verification
-```bash
 npm --prefix web run build
 ```
-Light-mode screenshots at `390px`, `1440px`, and `1920×1080` (Stage 125%) are stored in `docs/screenshots/`. Known limitations are tracked in [docs/known_issues.md](docs/known_issues.md).
+
+### 4. Prepare Dataset & Run Offline Engine Pipeline
+Place the downloaded ledger and records under `data/practice/ledger.csv` and `data/practice/records/` (or `data/final/` for the Final), then run the idempotent offline pipeline:
+```bash
+python3 -m engine.load practice
+python3 -m engine.docparse practice        # parses cached HTML/CSV PBC docs
+python3 -m engine.detect_free practice     # free-data detectors (no LLM, no network)
+python3 -m engine.detect_docs practice     # document proof-slot rules & vetoes
+python3 -m engine.evidence practice        # print ranked hypotheses
+```
+
+### 5. Run Engine API + Web UI Together
+```bash
+make dev
+```
+- **Web UI**: `http://127.0.0.1:5173/` (proxies `/api/*` to the local engine)
+- **Engine API (read-only default)**: `http://127.0.0.1:8800/api/health`
+
+### 6. Modes, Fixtures & Live Runs
+- **Fixture mode (default in UI)**: Zero network calls, zero units spent. Shows real descriptive ledger facts by default, with an explicit **Load sample fixture** toggle (`FIXTURE-####` IDs) and a 7-beat **2-minute Demo mode** (`Session menu ⋯ → Demo mode`).
+- **Practice live / Final live**: Switch in the Session menu (`Final live` requires typing `FINAL-LIVE`). To enable metered `POST /api/pbc` and `POST /api/accuse` calls on the local server, start the engine API explicitly with `--live`:
+  ```bash
+  python3 -m engine.api practice --port 8800 --live
+  ```
+- **No automatic spend**: Neither PBC requests nor accusations are ever sent automatically; every metered action requires explicit user confirmation (and an 800ms press-and-hold confirmation for live accusations).
+
+## APIs, Frameworks & Tools Used
+- **Backend (`engine/`)**: Python 3.12 stdlib (`sqlite3`, `http.server`, `urllib.request`, `unittest`), deterministic Bayesian log-odds + 5-proof-slot (`S1`–`S5`) evidence replay, 340 unit tests (`make test`).
+- **Frontend (`web/`)**: React 18, TypeScript 5.7, Vite 6, Tailwind CSS v4, TanStack Query v5, Zustand v5, Zod v4 (strict runtime API validation), React Virtuoso (virtualised ~1M-ready tables), Lucide Icons, self-hosted Newsreader / Host Grotesk / Atkinson Hyperlegible Mono fonts.
+- **Quality & Verification**: Hallmark `sloplint --render` (0 FAIL, 0 REFLEX, 0 WARN), Puppeteer/Chrome responsive & E2E verification.
+
+## Partner Technologies
+| Partner | Status | Role |
+|---|---|---|
+| **Google DeepMind (Gemini)** | **Wired in code** (`engine/llm.py`) | Double-read OCR extraction (`gemini-4-hydrogen`) for scanned PDFs/images with digit cross-checks + cached reasoning rewrite (`gemini-4-neon`). Never inside the detector/scoring loop. |
+| **Aikido Security** | **External repo scan** | GitHub SAST, SCA, and secret scanning (`docs/80_partner_tech.md`). |
+| **ClickHouse** | **Documented / optional** | Documented in `docs/80_partner_tech.md` & `.env.example`; current engine runs on stdlib SQLite for zero-dependency portability. |
+| **Vonage Verify v2** | **Documented / optional** | Planned 2FA SMS sign-off for accusations (`docs/80_partner_tech.md`); not yet imported in `engine/`. |
+
+## License
+MIT — see [LICENSE](LICENSE).
