@@ -85,7 +85,6 @@ KIND_WEIGHTS: Dict[str, float] = {
     "approval_over_limit": MEDIUM,             # approved above the role limit, no delegation covers it
     "expense_under_cliff": WEAK,               # claims pile up just under a population cliff
     "expense_under_cliff_extreme": MEDIUM,     # same, at twice the z threshold
-    "expense_whole_amounts": WEAK,             # unusual share of whole-number claims
     "payroll_peer_outlier": WEAK,              # typical pay far above the title peer group
     "payroll_resumes": MEDIUM,                 # pay continues after a gap or after a final / tiny pay
     "payroll_flat_late_start": WEAK,           # starts after the first period at one flat amount
@@ -121,7 +120,6 @@ CONFIG: Dict[str, float] = {
     "cliff_max": 3,                # strongest cliffs kept
     "expense_min_hits": 5,         # a claimant needs this many claims in the pattern
     "expense_z": 4.0,              # and this many standard deviations above everyone else's rate
-    "whole_amount_max_population_share": 0.5,   # above this, whole amounts are normal: rule skipped
     # (5) payroll
     "peer_min_size": 5,            # other people with the title needed for a peer comparison
     "peer_ratio": 1.4,             # typical pay / peer median needed
@@ -257,6 +255,13 @@ class Ctx:
 def placeholder(party: str) -> str:
     """person_id used for a counterparty lead with no discretionary person."""
     return PLACEHOLDER_PREFIX + party
+
+
+def record_placeholder(person_id: str) -> str:
+    """person_id for a lead about an employee record (pay far above peers, flat pay from a late start, pay after
+    a final pay). The employee may be fake (a ghost) or only the payee: whoever created or changed the record is
+    found from its documents, so the lead is planned like a counterparty lead and is never accusable itself."""
+    return PLACEHOLDER_PREFIX + "employee record " + person_id
 
 
 def examples(entries: Iterable[str]) -> Tuple[str, ...]:
@@ -585,8 +590,10 @@ def detect_approvals(ctx: Ctx) -> List[Lead]:
 
 # ----------------------------------------------------------------------- (4) expense claims
 def detect_expenses(ctx: Ctx) -> List[Lead]:
-    """Claimants whose claims cluster just under a cliff found in the population's own
-    distribution, and claimants with an unusual share of whole-number claims."""
+    """Claimants whose odd-amount claims cluster just under a cliff found in the population's own
+    distribution. Whole amounts are left out: fixed allowances (per diem, mileage bands) are whole
+    numbers and sit under limits by design, so they point at honest claimants; structuring shows as
+    odd amounts placed just below the limit."""
     name = "expenses"
     if not ctx.have(name, EXPENSE_KINDS, "expense claims"):
         return []
@@ -606,44 +613,30 @@ def detect_expenses(ctx: Ctx) -> List[Lead]:
     target = ctx.target([(everyone[0]["entry_number"], None)])
     leads: List[Lead] = []
 
+    def whole(r: sqlite3.Row) -> bool:
+        return abs(r["amount"] - round(r["amount"])) < CONFIG["amount_tolerance"]
+
     cliffs = find_cliffs([r["amount"] for r in everyone])
     if not cliffs:
         ctx.warn(name, f"no cliff found in the distribution of {len(everyone)} claim amounts: clustering not evaluated")
     w = CONFIG["cliff_window"]
     for t, below, above in cliffs:
         lo = t * (1 - w)
+        below_odd = sum(1 for r in everyone if lo <= r["amount"] < t and not whole(r))
         for pid, rows in sorted(by_person.items()):
-            hits = [r for r in rows if lo <= r["amount"] < t]
-            z = excess_z(len(hits), len(rows), below, len(everyone))
+            hits = [r for r in rows if lo <= r["amount"] < t and not whole(r)]
+            z = excess_z(len(hits), len(rows), below_odd, len(everyone))
             if len(hits) < CONFIG["expense_min_hits"] or z < CONFIG["expense_z"]:
                 continue
             hits.sort(key=lambda r: -r["amount"])
             kind = "expense_under_cliff_extreme" if z >= 2 * CONFIG["expense_z"] else "expense_under_cliff"
             leads.append(_lead(name, pid, target, kind, f"free:expense_cliff:{t:g}",
-                               f"{len(hits)} of {len(rows)} claims fall between {money(lo)} and {money(t)}, just "
-                               f"under a cliff in everyone's claims at {t:g} ({below} claims just below, {above} just "
-                               f"above); everyone else's rate is {(below - len(hits)) / max(1, len(everyone) - len(rows)):.1%}"
+                               f"{len(hits)} of {len(rows)} claims are odd amounts between {money(lo)} and {money(t)},"
+                               f" just under a cliff in everyone's claims at {t:g} ({below} claims just below, {above}"
+                               f" just above); everyone else's rate is "
+                               f"{(below_odd - len(hits)) / max(1, len(everyone) - len(rows)):.1%}"
                                f" (z = {z:.1f})", [r["entry_number"] for r in hits], z))
 
-    def whole(r: sqlite3.Row) -> bool:
-        return abs(r["amount"] - round(r["amount"])) < CONFIG["amount_tolerance"]
-
-    total_whole = sum(1 for r in everyone if whole(r))
-    if total_whole / len(everyone) > CONFIG["whole_amount_max_population_share"]:
-        ctx.warn(name, f"{total_whole / len(everyone):.0%} of claims are whole amounts: normal here, rule not evaluated")
-    else:
-        for pid, rows in sorted(by_person.items()):
-            hits = [r for r in rows if whole(r)]
-            z = excess_z(len(hits), len(rows), total_whole, len(everyone))
-            if len(hits) < CONFIG["expense_min_hits"] or z < CONFIG["expense_z"]:
-                continue
-            repeats = Counter(round(r["amount"]) for r in hits).most_common(3)
-            hits.sort(key=lambda r: -r["amount"])
-            leads.append(_lead(name, pid, target, "expense_whole_amounts", "free:expense_whole",
-                               f"{len(hits)} of {len(rows)} claims are whole amounts (everyone else: "
-                               f"{(total_whole - len(hits)) / max(1, len(everyone) - len(rows)):.1%}, z = {z:.1f}); "
-                               f"most repeated: {', '.join(f'{a} x{c}' for a, c in repeats)}",
-                               [r["entry_number"] for r in hits], z))
     return leads
 
 
@@ -712,7 +705,7 @@ def detect_payroll(ctx: Ctx) -> List[Lead]:
             spread = max(1.4826 * mad, 0.05 * med, 1e-9)
             z = (typical[pid] - med) / spread
             if med > 0 and typical[pid] >= CONFIG["peer_ratio"] * med and z >= CONFIG["peer_z"]:
-                leads.append(_lead(name, pid, target, "payroll_peer_outlier", "free:payroll_peer",
+                leads.append(_lead(name, record_placeholder(pid), target, "payroll_peer_outlier", "free:payroll_peer",
                                    f"typical pay {money(typical[pid])} is {typical[pid] / med:.1f}x the median "
                                    f"{money(med)} of the {len(peers)} other people with the same title (robust z = {z:.1f})",
                                    [r["entry_number"] for _, r in sorted(by_person[pid], key=lambda s: -s[1]["amount"])], z))
@@ -741,7 +734,7 @@ def detect_payroll(ctx: Ctx) -> List[Lead]:
                 cited += [x["entry_number"] for x in normal_later] + [r["entry_number"]]
                 break
         if reasons:
-            leads.append(_lead(name, pid, target, "payroll_resumes", "free:payroll_resumes",
+            leads.append(_lead(name, record_placeholder(pid), target, "payroll_resumes", "free:payroll_resumes",
                                "; ".join(dict.fromkeys(reasons)), cited, len(cited)))
 
     # --- starts after the first period at one flat amount
@@ -759,7 +752,7 @@ def detect_payroll(ctx: Ctx) -> List[Lead]:
             shared = starts[start] - 1
             kind = "payroll_flat_late_start_shared" if shared else "payroll_flat_late_start"
             series = by_person[pid]
-            leads.append(_lead(name, pid, target, kind, "free:payroll_flat_start",
+            leads.append(_lead(name, record_placeholder(pid), target, kind, "free:payroll_flat_start",
                                f"pay starts in period {period_name[start]} (not the first period) and is the same "
                                f"amount {money(series[0][1]['amount'])} in all {len(series)} payments; {shared} other "
                                f"people start that period the same way; only {len(flat)} of {len(enough)} paid people "

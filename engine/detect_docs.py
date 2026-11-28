@@ -75,6 +75,7 @@ CONFIG: Dict[str, object] = {
         {"name": "requested_and_accepted", "all": ["request", "accept"], "unless_other": "log",
          "s1_roles": ["accept"], "needs_log": True},
         {"name": "setup_payee_and_approved", "all": ["setup_payee", "approve"], "s1_roles": ["setup_payee"]},
+        {"name": "prepared_and_recorded_approval", "all": ["prepare", "record_approval"]},
         {"name": "subject_and_approved", "all": ["subject", "approve"], "s1_roles": ["approve"],
          "scope": "document"},
     ],
@@ -126,6 +127,9 @@ CONFIG: Dict[str, object] = {
     "date_formats": ["%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%Y/%m/%d"],
     # ---- rule E: vetoes
     "reversal_kind_words": ["adjust", "refund", "void", "revers", "credit_note"],   # in entry.memo_kind
+    # claim lines that need no receipt by policy (per diem, allowances): left out of the claim-vs-receipts check
+    "allowance_words": ["allowance", "per diem", "per-diem", "no receipt", "mileage"],
+    "claim_shortfall_share": 0.01,  # claimed minus receipted must exceed this share of the claim (and the tolerance)
     "later_adjustment_labels": ["later adjustment", "later adjustments"],
     "approval_label_words": ["approv"],           # an S1 field about approving
     "shown_labels": ["shown to the approver"],
@@ -167,6 +171,14 @@ KINDS: Dict[str, Tuple[float, str]] = {
     "benefit_link": (3, "none"),            # on the actor: the other side belongs to another person
     "actor_link": (3, "none"),              # on the beneficiary: someone else did the act
     "paid_account_not_master": (7, "S3"),
+    "account_shared_between_staff": (5, "S3"),   # one payroll account, two employees at different addresses
+    "account_holder_not_counterparty": (5, "S3"),  # account paid for a counterparty is held by someone else
+    "diverted_to_other_holder": (7, "S2"),     # the person switched a counterparty's account to someone else's
+    "impersonated_approval": (7, "S1"),        # recorded an approval under another person's identity
+    "impersonated_by_other": (-7, "none"),     # on the person whose identity was used: exculpating
+    "claimed_above_receipts": (7, "S1"),       # the claimant's claim exceeds its receipts (allowances left out)
+    "reimbursed_to_claimant": (5, "S2"),       # ... and the claimant was paid for it
+    "claim_exceeds_receipts": (5, "S3"),
     "account_holder_differs": (5, "S3"),
     "amount_mismatch": (5, "S3"),
     "ledger_amount_mismatch": (5, "S3"),
@@ -370,6 +382,8 @@ class Engine:
         self.sod_people: Dict[str, Set[str]] = collections.defaultdict(set)
         self.accounts_known: Set[str] = set()
         self._supplier_ids: Optional[Dict[str, Set[str]]] = None             # company name (no suffix) -> supplier ids
+        self.impersonations: List[Tuple[Doc, str, List[str]]] = []          # (log document, actor, people named)
+        self.raw_account: Dict[str, str] = {}                                  # normalised account -> as written
         self.addr_of: Dict[str, Set[str]] = collections.defaultdict(set)     # person -> home and household addresses
         self.staff_at: Dict[str, Set[str]] = collections.defaultdict(set)    # address -> staff whose file carries it
 
@@ -523,12 +537,43 @@ class Engine:
                 for c in actors:
                     add(doc, c, "control_bypass", f"'{f.label}: {f.value}' and '{c.label}' names this person")
             self._accepted_without_log(doc, add)
+            self._impersonated(doc, rows, add)
         for (kind, label), (n, person, blank) in sorted(self.stats.items()):
             if person and blank and n < int(CONFIG["rare_min_docs"]) and not has_word(label, bypass) \
                     and self.field_class(kind, label) == "unjudged":  # type: ignore[arg-type]
                 self.skip("A: not enough documents to judge whether a field is usually blank",
                           f"{kind}: {label} ({person} of {n} name a person)")
         return list(found.values())
+
+    def _impersonated(self, doc: Doc, rows: Dict[Tuple[str, int], List[Field]], add) -> None:
+        """A log row where the actor recorded an approval that names somebody else ('approved as <other id>')."""
+        words = cfg_list("approval_label_words")
+        row_subjects = set(cfg_list("row_subject_labels"))
+        for cells in rows.values():
+            if not any(w in norm(c.value) or w in c.nl for c in cells for w in words):
+                continue
+            actors = [c for c in cells if c.person_id and self.is_actor_label(c.nl)]
+            named = {c.person_id for c in cells if c.person_id and not self.is_actor_label(c.nl)
+                     and c.nl not in row_subjects}
+            for a in actors:
+                others = sorted(named - {a.person_id})
+                if others:
+                    add(doc, a, "impersonated_approval",
+                        f"'{a.label}' names this person, but the approval in the same row is recorded as"
+                        f" {', '.join(self.name(o) for o in others)}")
+                    self.impersonations.append((doc, a.person_id, others))
+
+    def clear_impersonated(self) -> None:
+        """The person whose identity was used for an approval gets an exculpating row on that entry's hypothesis."""
+        for doc, actor, others in self.impersonations:
+            for entry in self.targets(doc):
+                act, party = self.act_party(entry)
+                for other in others:
+                    if self.con.execute("SELECT 1 FROM hypothesis WHERE person_id = ? AND act = ? AND party = ?",
+                                        (other, act, party)).fetchone():
+                        self.emit(other, entry, "impersonated_by_other", f"impersonated:{entry}:{actor}", doc=doc,
+                                  note=f"the approval on {entry} was recorded by {self.name(actor)} under this"
+                                       f" person's identity", source="free")
 
     def _accepted_without_log(self, doc: Doc, add) -> None:
         """Goods accepted by a named person while every log field on the document is blank."""
@@ -666,6 +711,15 @@ class Engine:
             return True, "the holder address is on their personnel file"
         return False, "the holder address is not on their personnel file (a namesake?)"
 
+    def whose(self, owner: str, doc: Doc, f: Field) -> str:
+        """How an account is known to be a person's: their own file, or its first payment paid them."""
+        if f.nl in cfg_list("first_payment_labels"):
+            row = self.entry(f.value.strip())
+            what = (row["memo_kind"] or "entry").replace("_", " ") if row is not None else "entry"
+            return f"{self.name(owner)}'s own account: its first payment {f.value.strip()} was their {what}" \
+                   f" ({doc.kind} {doc.id})"
+        return f"'{f.label}' of {self.name(owner)} ({doc.kind} {doc.id})"
+
     def collisions(self) -> None:
         """An account, address or name that appears both with a counterparty and with a staff member."""
         person_acct: Dict[str, Dict[str, Tuple[Doc, Field]]] = collections.defaultdict(dict)
@@ -698,6 +752,12 @@ class Engine:
             if doc.top(d_labels) and doc.top(cfg_list("holder_name_labels")):
                 descriptors[norm_account(doc.top(d_labels)[0].value)].append(doc)
                 used["account descriptor"] += 1
+            accounts_here = [f for f in doc.top(d_labels) if not is_blank(f.value)]
+            for fp in doc.top(cfg_list("first_payment_labels")) if accounts_here else []:
+                context = self.entry_context(fp.value.strip())   # the free ledger: who that first payment paid
+                if context and context[0] == "person":
+                    person_acct[norm_account(accounts_here[0].value)].setdefault(context[1], (doc, fp))
+                    used["person account"] += 1
             for cells in doc.rows().values():          # statement rows: movement of an entry to an account
                 numbers = [c.value.strip() for c in cells if c.nl in e_labels and self.is_entry_number(c.value)]
                 for c in cells:
@@ -708,6 +768,10 @@ class Engine:
                         elif context:
                             party_acct[norm_account(c.value)].append((context[1], doc, c))
         self.accounts_known = set(person_acct) | set(party_acct) | set(descriptors)
+        for doc in self.docs.values():
+            for f in doc.fields:
+                if not is_blank(f.value) and norm_account(f.value) in self.accounts_known:
+                    self.raw_account.setdefault(norm_account(f.value), f.value.strip())
         for address, holders in staff_addr.items():
             for owner, *_rest in holders:
                 self.addr_of[owner].add(address)
@@ -727,17 +791,27 @@ class Engine:
             for owner, (pdoc, pf) in sorted(person_acct[account].items()):
                 for party, doc, f in party_acct[account]:
                     self._s2(owner, doc, f, "shared_account", f"account:{account}",
-                             f"account {f.value} is paid for '{party}' and is also '{pf.label}' of {self.name(owner)}"
-                             f" ({pdoc.kind} {pdoc.id})")
+                             f"account {f.value} is paid for '{party}' and is {self.whose(owner, pdoc, pf)}")
         for account, owners in sorted(person_acct.items()):
             if len(owners) > 1:
                 for owner, (doc, f) in sorted(owners.items()):
                     for other in sorted(set(owners) - {owner}):
-                        self._s2(other, doc, f, "shared_account", f"account:{account}",
-                                 f"account {f.value} of {self.name(owner)} is also used by {self.name(other)}")
+                        household = bool(self.addr_of.get(owner, set()) & self.addr_of.get(other, set()))
+                        what = (f"account {self.raw_account.get(account, account)} is {self.whose(owner, doc, f)},"
+                                f" and is also used by"
+                                f" {self.name(other)}")
+                        if household:     # two staff at one home address: a joint household account
+                            self._s2(other, doc, f, "shared_account_household", f"account:{account}", slot_note=True,
+                                     note=what + "; both files carry the same home address: a household account")
+                            continue
+                        self._s2(other, doc, f, "shared_account", f"account:{account}", what)
+                        for entry in self.targets(doc):
+                            self.facts[entry].append(Fact(entry, "account_shared_between_staff", f"shared:{account}",
+                                                          doc, f, what + " (one account, two employees)"))
         for account, docs in sorted(descriptors.items()):
             for doc in docs:
                 self._descriptor(account, doc, person_acct.get(account, {}), party_acct.get(account, []), staff_addr)
+        self.diverted(descriptors)
         owner_words = cfg_list("owner_section_words")
         for doc in self.docs.values():
             if self.subject(doc):
@@ -760,6 +834,56 @@ class Engine:
                     continue
                 self._owner(doc, f, addresses, staff_addr, contacts)
 
+    def diverted(self, descriptors: Dict[str, List[Doc]]) -> None:
+        """A person switched a counterparty's bank account to one held by somebody else (S2: control of the money).
+
+        A change-log row by an actor sets an account on a record that is not a person's own (a supplier, a payee);
+        the account's holder record names neither that counterparty nor any company the change concerns. A genuine
+        bank change (holder = the counterparty) never fires. The holder mismatch itself is an S3 fact.
+        """
+        suppliers = {r[0]: r[1] for r in self.con.execute("SELECT supplier_id, name FROM supplier")}
+        row_subjects = set(cfg_list("row_subject_labels"))
+        holder_labels = cfg_list("holder_name_labels")
+        for doc in self.docs.values():
+            for cells in doc.rows().values():
+                actor = next((c for c in cells if c.person_id and self.is_actor_label(c.nl)), None)
+                if actor is None or any(c.nl in row_subjects and c.person_id for c in cells):
+                    continue                    # no actor, or a change to a person's own record (bank-change rules)
+                accounts = [c for c in cells if not is_blank(c.value) and norm_account(c.value) in descriptors]
+                if not accounts:
+                    continue
+                new = accounts[-1]
+                account = norm_account(new.value)
+                holders = [f.value for d in descriptors[account] for f in d.top(holder_labels)
+                           if not is_blank(f.value) and any(ch.isupper() for ch in f.value)]
+                if not holders:
+                    self.skip("C: account switched on a counterparty, but its holder is not named", account)
+                    continue
+                named = {suppliers[c.value.strip()] for c in cells if c.value.strip() in suppliers}
+                named |= {suppliers[w] for f in doc.fields if f.row_index is None   # ids named on the document
+                          for w in re.split(r"[,;\s]+", f.value) if w in suppliers}
+                targets = self.targets(doc)
+                parties = named or {r["party_name"] for e in targets for r in [self.entry(e)] if r is not None
+                                    and r["party_name"]}
+                if not parties:
+                    continue
+                if any(norm_company(h) in {norm_company(p) for p in parties} for h in holders) \
+                        or any(norm_name(h) in self.names for h in holders):
+                    continue                    # a genuine change, or a staff holder (account_holder_is_staff)
+                what = (f"{self.name(actor.person_id)} set account {new.value} on {', '.join(sorted(parties))}, and"
+                        f" that account is held by '{holders[0]}', not by {', '.join(sorted(parties))}")
+                for entry in targets:
+                    row = self.entry(entry)
+                    if row is not None and row["party_name"] and norm_company(row["party_name"]) not in \
+                            {norm_company(p) for p in parties}:
+                        continue
+                    hid = self.emit(actor.person_id, entry, "diverted_to_other_holder",
+                                    f"diverted:{account}:{actor.person_id}", doc=doc, field=new, note=what)
+                    self.s2_on[entry][actor.person_id] = (hid, what)
+                    self.facts[entry].append(Fact(entry, "account_holder_not_counterparty", f"holder:{account}",
+                                                  descriptors[account][0], descriptors[account][0].top(holder_labels)[0],
+                                                  what))
+
     def _descriptor(self, account: str, doc: Doc, owners: Dict[str, Tuple[Doc, Field]],
                     parties: List[Tuple[str, Doc, Field]], staff_addr: Dict[str, list]) -> None:
         """An account record (holder name and address) checked against what the account is used for."""
@@ -776,9 +900,19 @@ class Engine:
             self.skip("C: account record with no known use (no payment, master or payroll sighting)",
                       f"{doc.kind} {doc.id}")
             return
-        holder_staff = self.names.get(norm_name(holder.value), [])
+        # a holder value with no capital letter is template text ("name as keyed on the payment"), not a name
+        named = not is_blank(holder.value) and any(ch.isupper() for ch in holder.value)
+        holder_staff = self.names.get(norm_name(holder.value), []) if named else []
         holder_addresses = {norm_address(f.value) for f in doc.top(cfg_list("holder_address_labels"))
                             if not is_blank(f.value)}
+        party_names = {norm_company(p) for p, _d, _f in parties if p}
+        if is_party and named and not holder_staff and party_names and norm_company(holder.value) not in party_names:
+            paid_for = sorted({p for p, _d, _f in parties if p})
+            for entry in self.targets(doc):
+                self.facts[entry].append(Fact(entry, "account_holder_not_counterparty", f"holder:{account}", doc, holder,
+                                              f"account {self.raw_account.get(account, account)} is paid for"
+                                              f" {', '.join(paid_for)} but held by"
+                                              f" '{holder.value}'"))
 
         def name_link(owner: str, what: str, household: bool = False) -> None:
             """S2 on an exact holder name only when it is unique among staff and the holder address is theirs."""
@@ -802,7 +936,7 @@ class Engine:
             for owner in holder_staff:
                 name_link(owner, f"account used to pay {self.name(person)} is held by '{holder.value}', the exact"
                                  f" name of {self.name(owner)}", household=household)
-            if not holder_staff and not household:
+            if named and not holder_staff and not household:
                 for entry in self.targets(doc):
                     self.facts[entry].append(Fact(entry, "account_holder_differs", f"holder:{account}", doc, holder,
                                                   f"account used to pay {self.name(person)} is held by '{holder.value}'"))
@@ -933,6 +1067,7 @@ class Engine:
                         staged["receipt_total_mismatch"].append(Fact(
                             entry, "receipt_total_mismatch", f"receipt:{d.id}", d, f,
                             f"receipt total {f.value} equals no claimed line ({', '.join(f'{v:.2f}' for v in lines)})"))
+            self._claim_vs_receipts(entry, row, docs, unparsed)
             posted = to_date(row["posting_date"]) if row is not None else None
             for d in docs:
                 for f in d.any(cfg_list("ship_date_labels")):
@@ -976,6 +1111,59 @@ class Engine:
             if not evaluated[kind]:
                 self.skip(f"D: {kind} never evaluated (no entry holds the configured labels)")
         self._paid_not_master()
+
+    def _claim_vs_receipts(self, entry: str, row: Optional[sqlite3.Row], docs: Sequence[Doc],
+                           unparsed: Sequence[Doc]) -> None:
+        """An expense claim whose receipted lines add up to more than its receipts: the claimant acted (S1), was
+        paid (S2), and the records disagree (S3), all on this one entry.
+
+        Lines that need no receipt by policy (allowance words) are left out. Nothing is written when any document
+        awaits extraction or any receipt has no readable total: an unread receipt is not a missing one.
+        """
+        claimant = row["employee_id"] if row is not None else None
+        claims = [d for d in docs if d.any(cfg_list("claim_line_labels")) and self.subject(d)]
+        if not claimant or not claims:
+            return
+        claim = claims[0]
+        if self.subject(claim) != claimant:
+            self.skip("D: claim form is about another person than the entry's employee", entry)
+            return
+        receipts = [d for d in docs if d is not claim and not d.any(cfg_list("claim_line_labels"))
+                    and d.top(cfg_list("receipt_total_labels"))]
+        if unparsed or not receipts:
+            self.skip("D: claim vs receipts not judged (a document awaits extraction, or no receipt held)", entry)
+            return
+        totals = [to_money(d.top(cfg_list("receipt_total_labels"))[0].value) for d in receipts]
+        if any(v is None for v in totals):
+            self.skip("D: claim vs receipts not judged, a receipt has no readable total", entry)
+            return
+        allowance = cfg_list("allowance_words")
+        receipted, free = 0.0, 0.0
+        lines = list(claim.rows().values()) or [claim.fields]
+        for cells in lines:
+            amount = next((to_money(c.value) for c in cells if c.nl in cfg_list("claim_line_labels")), None)
+            if amount is None:
+                continue
+            if any(has_word(norm(c.value), allowance) for c in cells):
+                free += amount
+            else:
+                receipted += amount
+        shortfall = receipted - sum(totals)  # type: ignore[arg-type]
+        tolerance = max(float(CONFIG["amount_tolerance"]), float(CONFIG["claim_shortfall_share"]) * receipted)  # type: ignore[arg-type]
+        if shortfall <= tolerance:
+            return
+        subject = next(f for f in claim.top(cfg_list("subject_labels")) if f.person_id)
+        what = (f"claim lines needing a receipt total {receipted:,.2f} but the {len(receipts)} receipt(s) held total"
+                f" {sum(totals):,.2f} (short {shortfall:,.2f})" + (f"; {free:,.2f} of allowance lines left out"  # type: ignore[arg-type]
+                                                                  if free else ""))
+        self.emit(claimant, entry, "claimed_above_receipts", f"claim:{entry}", doc=claim, field=subject,
+                  note=f"{self.name(claimant)} claimed more than the receipts show: " + what)
+        paid = [f for f in claim.top(cfg_list("person_account_labels")) if not is_blank(f.value)]
+        self.emit(claimant, entry, "reimbursed_to_claimant", f"claim:{entry}", doc=claim, field=(paid or [subject])[0],
+                  note=f"the claim was paid to {self.name(claimant)}" + (f" ({paid[0].label} {paid[0].value})" if paid
+                                                                       else ""))
+        self.facts[entry].append(Fact(entry, "claim_exceeds_receipts", f"claim:{entry}", receipts[0],
+                                      receipts[0].top(cfg_list("receipt_total_labels"))[0], what))
 
     def _peers(self, staged: Dict[str, List[Fact]], evaluated: collections.Counter) -> None:
         """A document kind or filled field that peers of the same entry type hold and this entry lacks."""
@@ -1432,6 +1620,7 @@ class Engine:
             self.skip(f"all rules: {unparsed} of {len(self.docs)} documents have no parsed fields (PDF or image)")
         found = self.collect_acts()
         self.write_acts(found)
+        self.clear_impersonated()
         self.self_dealing()
         self.collisions()
         self.link_actors()

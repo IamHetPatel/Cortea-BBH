@@ -53,7 +53,9 @@ CONFIG: Dict[str, object] = {
     "own_record_rows_per_person": 1,  # own-record rows per person in one plan: they return the same personal file
     "max_hypotheses": 50,            # only the top N open hypotheses are planned (the rest are counted, printed)
     "max_hypotheses_per_person": 6,  # of which at most this many per person, so one person cannot fill the window
-    "plan_placeholder_persons": False,  # True: also plan for hypotheses whose person is not in the person table
+    "max_placeholder_hypotheses": 5,  # leads with no person yet (counterparty, employee record): the best few are
+                                      # planned to find out who acted; the rest are refused
+    "placeholder_units": 1,          # units per such lead: one request shows who requested, keyed or changed it
     "min_share": 0.5,                # an entry type "returns" a kind when at least this share of its requests did
     "explore_score": 0.05,           # one exploratory request per never-requested entry type: low but non-zero
     "explore_linked_score": 0.10,    # same, when the exploratory entry is also linked to an open hypothesis
@@ -112,6 +114,8 @@ LINK_FIT: Dict[str, Dict[str, float]] = {
 REASONS: Dict[str, str] = {
     "S1": "If its paperwork names {person} doing a non-routine act (an override, a manual entry, approving "
           "their own entry) this fills S1; if it names someone else or the routine route, the lead weakens.",
+    "S1_discover": "No responsible person is known yet for this lead ({party}): its paperwork names who requested, "
+                   "accepted, keyed, approved or changed it, which turns the lead into that person's hypothesis.",
     "S2": "If the account holder, owner or address behind {party} is {person} or their household this fills S2; "
           "if it is {party} itself, the hypothesis drops.",
     "S2_own": "It returns {person}'s own records (address, contacts, accounts) to compare with {party}: a match "
@@ -131,7 +135,8 @@ NO_PARTY = "the other side of the entries"   # used in a reason when the hypothe
 EXPLORE = "explore"                          # slot name of an exploratory row
 STOPPED = frozenset({"accusable", "vetoed", "accused", "dropped"})   # stop rule: no more requests
 # Refusal reasons a test or a caller may look up.
-REFUSE_PLACEHOLDER = "hypothesis person is not in the person table (a party lead that can never be accused)"
+REFUSE_PLACEHOLDER = ("lead with no person yet, beyond the best max_placeholder_hypotheses or at its unit"
+                      " (it can never be accused itself)")
 REFUSE_OWN_HELD = "the person's own records of the kinds it returns are already held"
 REFUSE_OWN_ONCE = "one own-record request per person per plan"
 REFUSE_HYP_CAP = "unit cap reached for the hypothesis"
@@ -515,8 +520,11 @@ def _resolve(con: sqlite3.Connection, w: _World, plan: Plan, row: tuple, deep: b
     return (tuple(new), row[0]) if new is not None else None
 
 
-def _reason(slot: str, link: str, person: str, party: str, entry_type: str, instead_of: str = "") -> str:
-    if slot == "S2" and link == "own_record":
+def _reason(slot: str, link: str, person: str, party: str, entry_type: str, instead_of: str = "",
+            discover: bool = False) -> str:
+    if discover and slot == "S1":
+        template = REASONS["S1_discover"]
+    elif slot == "S2" and link == "own_record":
         template = REASONS["S2_own"]
     elif slot == EXPLORE and link == "evidence":
         template = REASONS["explore_lead"]
@@ -613,7 +621,8 @@ def _plan_hypothesis(con: sqlite3.Connection, w: _World, plan: Plan, hyp: eviden
             continue
         out[entry] = PlanRow(entry, hyp.hypothesis_id, hyp.person_id, hyp.party, slot, kinds,
                              round(rank_factor * expected * _novelty(w, row, planned) * fit, 3),
-                             _reason(slot, link, who, hyp.party, etype, instead), etype, link)
+                             _reason(slot, link, who, hyp.party or hyp.person_id, etype, instead,
+                                     discover=hyp.person_id not in plan.names), etype, link)
         own_taken = own_taken or link == "own_record"
         planned += [x.casefold() if i == 3 else x for i, x in ((3, row[3]), (5, row[5])) if x]
     return list(out.values())
@@ -689,11 +698,18 @@ def _open_hypotheses(con: sqlite3.Connection, plan: Plan, cap: int) -> _Window:
         plan.notes.append("stop rule: no more requests for " + ", ".join(f"{n} {s}" for s, n in sorted(stopped.items()))
                           + " hypotheses")
     open_hyps = [r for r in ranked if r.status == "open" and r.stored_status not in evidence.FINAL_STATUSES]
-    if not CONFIG["plan_placeholder_persons"]:
-        unknown = [r for r in open_hyps if r.person_id not in plan.names]
-        if unknown:
-            plan.refuse(REFUSE_PLACEHOLDER, f"hypothesis {unknown[0].hypothesis_id} ({unknown[0].person_id})", len(unknown))
-            open_hyps = [r for r in open_hyps if r.person_id in plan.names]
+    # Leads with no person yet (a counterparty or an employee record) can never be accused themselves, but one
+    # request on the best few shows who acted: that is how a scheme hidden behind a clerk's keying is found.
+    spent_hyp0, _ = _units_spent(con)
+    ph_units = int(CONFIG["placeholder_units"])  # type: ignore[arg-type]
+    unknown = [r for r in open_hyps if r.person_id not in plan.names]
+    usable = [r for r in unknown if spent_hyp0.get(r.hypothesis_id, 0) < ph_units]
+    keep_ph = {r.hypothesis_id for r in usable[:int(CONFIG["max_placeholder_hypotheses"])]}  # type: ignore[arg-type]
+    if len(unknown) > len(keep_ph):
+        first = next(r for r in unknown if r.hypothesis_id not in keep_ph)
+        plan.refuse(REFUSE_PLACEHOLDER, f"hypothesis {first.hypothesis_id} ({first.person_id})",
+                    len(unknown) - len(keep_ph))
+    open_hyps = [r for r in open_hyps if r.person_id in plan.names or r.hypothesis_id in keep_ph]
 
     person_cap = int(CONFIG["max_units_per_person"])  # type: ignore[arg-type]
     per_plan = int(CONFIG["plan_rows_per_hypothesis"])  # type: ignore[arg-type]
@@ -715,7 +731,8 @@ def _open_hypotheses(con: sqlite3.Connection, plan: Plan, cap: int) -> _Window:
         else:
             seen[hyp.person_id] += 1
             kept.append(hyp)
-            window.room[hyp.hypothesis_id] = min(per_plan, cap - used, person_cap - used_person)
+            room = min(per_plan, cap - used, person_cap - used_person)
+            window.room[hyp.hypothesis_id] = room if hyp.person_id in plan.names else min(room, ph_units - used)
             window.person_left[hyp.person_id] = person_cap - used_person
     if crowded:
         plan.notes.append(f"{crowded} open hypotheses of persons who already have {per_person} better-ranked ones "
