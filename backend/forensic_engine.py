@@ -121,6 +121,7 @@ class ForensicEngine:
             self._detect_expense_capitalization,
             self._detect_inventory_shrinkage_and_stock_counts,
             self._detect_doa_and_delegation_violations,
+            self._detect_exclusive_preparer_manual_wires,
             self._detect_unusual_manual_journals_and_wires,
             self._detect_price_drift_suppliers,
             self._detect_mdl_account_pair_surprise,
@@ -148,37 +149,96 @@ class ForensicEngine:
                         }
                     )
 
+            # Fuse multi-detector leads targeting the same canonical entity (log-odds corroboration boost
+            # + eliminates duplicate lead cards that would waste extra PBC requests on the same entity!)
+            leads = self._fuse_entity_leads(leads)
+
             # Value-of-Information (VoI) Diagnosticity Entry Picker:
-            # Ensure recommended_pbc_ids[0] is the most informative entry (linked payment, override, or tweaked suffix!)
+            # Ensure recommended_pbc_ids[0] is the single most informative 1-unit entry (never burn 2 units upfront!)
             self._apply_voi_diagnosticity_picker(leads)
 
         leads.sort(key=lambda x: (-x["score"], -x["materiality"]))
         return leads
 
+    def _fuse_entity_leads(self, leads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Merge multiple detector hits on the exact same entity into one corroborated lead (log-odds boost)."""
+        by_key: dict[str, list[dict[str, Any]]] = {}
+        order: list[str] = []
+        for l in leads:
+            ent = l.get("involved_entities") or {}
+            cat = l.get("category", "")
+            # Group same supplier/payee across AP detectors, or same person across payroll/expense detectors,
+            # while keeping genuinely unrelated domains (e.g. an employee's expense claims vs their DOA approvals) distinct.
+            if ent.get("supplier"):
+                key = f"supplier:{str(ent['supplier']).strip().lower()}"
+            elif ent.get("payee"):
+                key = f"payee:{str(ent['payee']).strip().lower()}"
+            elif ent.get("person_id") and cat in ("ghost_payroll", "payroll_anomaly"):
+                key = f"payroll_person:{str(ent['person_id']).strip().lower()}"
+            elif ent.get("person_id") and cat == "expense_anomaly":
+                key = f"expense_person:{str(ent['person_id']).strip().lower()}"
+            elif ent.get("person_id") and cat in ("doa_violation", "spoofed_wire"):
+                key = f"doa_person:{str(ent['person_id']).strip().lower()}:{cat}"
+            else:
+                key = f"unique:{l['lead_id']}"
+            if key not in by_key:
+                by_key[key] = []
+                order.append(key)
+            by_key[key].append(l)
+
+        fused: list[dict[str, Any]] = []
+        for key in order:
+            group = by_key[key]
+            if len(group) == 1:
+                fused.append(group[0])
+                continue
+            # Sort strongest detector first
+            group.sort(key=lambda x: (-x["score"], -x["materiality"]))
+            primary = dict(group[0])
+            distinct_leads = len({g["lead_id"] for g in group})
+            corroborated_cats = list(dict.fromkeys(g["category"] for g in group))
+            # Modest log-odds corroboration boost (+2 per additional independent detector, capped at 99)
+            boost = min(4, 2 * (distinct_leads - 1))
+            primary["score"] = min(99, primary["score"] + boost)
+            primary["severity"] = "critical" if primary["score"] >= 90 else primary["severity"]
+            primary["materiality"] = max(float(g.get("materiality") or 0) for g in group)
+            primary["corroborating_detectors"] = corroborated_cats
+            # Preserve best recommended entry from strongest detector + merge all_transaction_ids
+            merged_all = list(dict.fromkeys(tx for g in group for tx in (g.get("all_transaction_ids") or [])))[:40]
+            merged_rec = list(dict.fromkeys(tx for g in group for tx in (g.get("recommended_pbc_ids") or [])))
+            primary["recommended_pbc_ids"] = merged_rec[:1]
+            primary["all_transaction_ids"] = merged_all
+            extra_titles = [g["title"] for g in group[1:3]]
+            primary["description"] = (
+                f"{primary['description']} Corroborated by {distinct_leads} independent signals: "
+                + "; ".join(extra_titles)
+                + "."
+            )
+            fused.append(primary)
+        return fused
+
     def _apply_voi_diagnosticity_picker(self, leads: list[dict[str, Any]]) -> None:
-        """Greedy Value-of-Information picker: prefer the entry whose 1-unit PBC bundle settles the most hypotheses."""
+        """Greedy Value-of-Information picker: pick the SINGLE most diagnostic 1-unit entry per lead."""
         all_candidates = list(
             {
                 eid
                 for l in leads
-                for eid in (l.get("recommended_pbc_ids") or [])[:3] + (l.get("all_transaction_ids") or [])[:6]
+                for eid in (l.get("recommended_pbc_ids") or [])[:3] + (l.get("all_transaction_ids") or [])[:8]
                 if eid
             }
         )
         if not all_candidates:
             return
-        # Batch-load entry metadata once from DuckDB
         placeholders = ",".join("?" for _ in all_candidates)
         meta_rows = self.con.execute(
             f"""
-            SELECT entry_id, posting_date, source, doc_num, memo, total_debit, preparer_id, approver_id
+            SELECT entry_id, posting_date, source, doc_num, memo, total_debit, preparer_id, approver_id, line_count
             FROM entries WHERE entry_id IN ({placeholders})
             """,
             all_candidates,
         ).fetchall()
         meta = {r[0]: r for r in meta_rows}
 
-        # Check which doc_nums have a linked Cash Disbursement payment entry
         doc_nums = list({r[3] for r in meta_rows if r[3]})
         paid_docs: set[str] = set()
         if doc_nums:
@@ -190,33 +250,56 @@ class ForensicEngine:
             ).fetchall()
             paid_docs = {r[0] for r in paid_rows if r[0]}
 
+        sec_lim = self._policy_thresholds["expense_second_approval"]
+        sec_low = round(sec_lim * 0.90, 2)
+        rec_lim = self._policy_thresholds["expense_receipt_limit"]
+        rec_low = round(rec_lim * 0.83, 2)
+
         for lead in leads:
-            cands = list(dict.fromkeys((lead.get("recommended_pbc_ids") or []) + (lead.get("all_transaction_ids") or [])[:6]))
-            if len(cands) <= 1:
+            cands = list(dict.fromkeys((lead.get("recommended_pbc_ids") or []) + (lead.get("all_transaction_ids") or [])[:8]))
+            if not cands:
+                continue
+            cat = lead.get("category", "")
+            if len(cands) == 1:
+                lead["recommended_pbc_ids"] = cands[:1]
                 continue
 
             def voi_score(eid: str) -> tuple[float, float]:
                 r = meta.get(eid)
                 if not r:
                     return (0.0, 0.0)
-                _, dt, src, doc_num, memo, amt, pid, aid = r
+                _, dt, src, doc_num, memo, amt, pid, aid, line_cnt = r
+                amt_f = float(amt or 0.0)
                 s = 0.0
-                if eid in (lead.get("recommended_pbc_ids") or []):
-                    s += 1.5  # respect detector-specific primary pick unless another is clearly more diagnostic
+                if eid in (lead.get("recommended_pbc_ids") or [])[:1]:
+                    s += 3.0  # respect detector's primary pick unless another candidate is clearly more diagnostic
+                # Threshold-structuring leads: strongly prefer an entry INSIDE the structuring band (NOT an above-limit entry!)
+                if cat == "expense_anomaly":
+                    is_non_round = abs(amt_f - round(amt_f)) >= 0.005
+                    if is_non_round and sec_low <= amt_f < sec_lim:
+                        s += 6.0
+                        if line_cnt == 2:
+                            s += 2.0  # single-line claim = clearest 1-to-1 receipt comparison!
+                    elif is_non_round and rec_low <= amt_f < rec_lim:
+                        s += 4.0
+                    # Do NOT break ties by largest amount on expense structuring (would pick >$500 flights!)
+                    return (s, -abs(sec_lim - amt_f))
+
                 if doc_num and doc_num in paid_docs:
                     s += 3.0  # linked invoice + disbursement resolves payment trail in 1 pull!
                 if pid and pid == aid:
                     s += 3.0  # self-approval override
                 if doc_num and any(doc_num.endswith(suf) for suf in ("R", "-1", "-A", "/2")):
                     s += 2.5  # tweaked-suffix duplicate invoice
-                if src == "Accounts Payable" and aid and amt < self._policy_thresholds["goods_auto_match_limit"]:
-                    s += 2.0  # manual approval on <$25k invoice (3-way match failure!)
+                if src == "Accounts Payable" and aid and amt_f < self._policy_thresholds["goods_auto_match_limit"]:
+                    s += 2.0  # manual approval on <auto-match invoice (3-way match failure!)
                 if src == "General" and (memo or "").startswith("Wire payment -"):
                     s += 2.0  # direct wire carries wire_instruction + payee_setup + bank_statement
-                return (s, float(amt or 0.0))
+                return (s, amt_f)
 
             ranked = sorted(cands, key=voi_score, reverse=True)
-            lead["recommended_pbc_ids"] = ranked[: max(1, len(lead.get("recommended_pbc_ids") or [1]))]
+            # Enforce the 1-Unit Probe Rule: always recommend the single highest-VoI entry first!
+            lead["recommended_pbc_ids"] = ranked[:1]
 
     # ------------------------------------------------------------------
     # 0a. Goods 3-Way Match Failures (<$25k Goods AP Requiring Manual Approval + Fast Payment!)
@@ -254,28 +337,45 @@ class ForensicEngine:
                 WHERE source = 'Cash Disbursements' AND memo LIKE 'AP pymt - % inv %'
                 GROUP BY 1, 2
             )
+            all_lags AS (
+                SELECT
+                    TRIM(REGEXP_EXTRACT(e.memo, '^(.*?)\\s+inv\\s+', 1)) AS supp,
+                    MEDIAN(DATEDIFF('day', e.posting_date, p.pay_dt)) AS supplier_med_lag
+                FROM entries e
+                JOIN pay p
+                  ON TRIM(REGEXP_EXTRACT(e.memo, '^(.*?)\\s+inv\\s+', 1)) = p.supp
+                 AND e.doc_num = p.inv_num
+                WHERE e.source = 'Accounts Payable' AND e.memo LIKE '% inv %'
+                  AND DATEDIFF('day', e.posting_date, p.pay_dt) >= 0
+                GROUP BY 1
+            )
             SELECT
                 a.supp,
                 COUNT(*) AS fail_cnt,
                 ROUND(SUM(a.amt), 2) AS total_amt,
                 ROUND(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 1) AS avg_lag,
                 MIN(DATEDIFF('day', a.posting_date, p.pay_dt)) AS min_lag,
+                ROUND(COALESCE(MAX(al.supplier_med_lag), 30), 1) AS med_terms,
                 LIST(DISTINCT a.approver) AS apprs,
                 LIST(a.entry_id ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC) AS ap_eids,
                 LIST(p.pay_eid ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC) AS pay_eids
             FROM ap a
             JOIN suppliers s ON LOWER(a.supp) = LOWER(s.name)
             LEFT JOIN pay p ON a.supp = p.supp AND a.doc_num = p.inv_num
+            LEFT JOIN all_lags al ON a.supp = al.supp
             WHERE LOWER(COALESCE(s.category, '')) = 'goods'
             GROUP BY a.supp
-            HAVING COUNT(*) >= 2 AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 10
+            HAVING COUNT(*) >= 2
+               AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 10
+               AND COALESCE(MAX(al.supplier_med_lag), 30) >= 14
+               AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 0.50 * COALESCE(MAX(al.supplier_med_lag), 30)
             ORDER BY avg_lag ASC NULLS LAST, fail_cnt DESC
             LIMIT 12
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, tot, avg_lag, min_lag, apprs, ap_eids, pay_eids in rows:
+        for supp, cnt, tot, avg_lag, min_lag, med_terms, apprs, ap_eids, pay_eids in rows:
             disc = self._disclosures_by_supplier.get(supp.lower())
             score = 96 if (avg_lag is not None and avg_lag <= 4) else (91 if (avg_lag is not None and avg_lag <= 7) else 84)
             if disc:
@@ -285,7 +385,7 @@ class ForensicEngine:
                 {
                     "lead_id": _lead_id("three_way_match_fail", supp),
                     "category": "fictitious_receipt",
-                    "title": f"Goods 3-way match bypass + rush pay: {supp} ({cnt}x manually approved, avg {avg_lag}d pay)",
+                    "title": f"Goods 3-way match bypass + rush pay: {supp} ({cnt}x manually approved, avg {avg_lag}d vs {med_terms}d terms)",
                     "severity": "critical" if score >= 90 else "high",
                     "score": score,
                     "materiality": float(tot or 0),
@@ -383,9 +483,15 @@ class ForensicEngine:
         return leads
 
     # ------------------------------------------------------------------
-    # 1. Rush / Early Supplier Payments (classic undisclosed vendor / kickback signal!)
+    # 1. Rush / Override Supplier Payments (Within-Supplier Lag Outliers vs Supplier's Own Terms!)
     # ------------------------------------------------------------------
     def _detect_rush_supplier_payments(self) -> list[dict[str, Any]]:
+        """Detect rush-payment overrides relative to each supplier's OWN median payment terms.
+
+        Why this generalizes to 1M-row Finals: Legitimate Net-7 or Net-15 suppliers always pay in ~6-15 days
+        and are NOT anomalies. True rush overrides occur when a normally Net-30/45/60 supplier (median >= 20d)
+        has specific invoices rushed in <= 7 days, especially alongside manual approval (3-way match bypass).
+        """
         rows = self.con.execute(
             """
             WITH ap AS (
@@ -403,11 +509,8 @@ class ForensicEngine:
                 SELECT
                     entry_id AS pay_entry,
                     posting_date AS pay_date,
-                    doc_num AS pay_ref,
                     TRIM(REGEXP_EXTRACT(memo, '^AP pymt -\\s*(.*?)\\s+inv\\s+', 1)) AS supplier_name,
-                    TRIM(REGEXP_EXTRACT(memo, '\\sinv\\s+(\\S+)', 1)) AS inv_num,
-                    total_debit AS pay_amount,
-                    preparer AS pay_prep, approver AS pay_appr
+                    TRIM(REGEXP_EXTRACT(memo, '\\sinv\\s+(\\S+)', 1)) AS inv_num
                 FROM entries
                 WHERE source = 'Cash Disbursements' AND memo LIKE 'AP pymt - % inv %'
             ),
@@ -416,59 +519,59 @@ class ForensicEngine:
                     ap.supplier_name,
                     ap.inv_num,
                     ap.ap_entry,
-                    pay.pay_entry,
-                    ap.inv_date,
-                    pay.pay_date,
-                    DATEDIFF('day', ap.inv_date, pay.pay_date) AS days_to_pay,
-                    ap.amount
+                    MIN(pay.pay_entry) AS pay_entry,
+                    DATEDIFF('day', ap.inv_date, MIN(pay.pay_date)) AS days_to_pay,
+                    ap.amount,
+                    ap.approver
                 FROM ap
                 JOIN pay ON ap.supplier_name = pay.supplier_name AND ap.inv_num = pay.inv_num
+                GROUP BY ap.supplier_name, ap.inv_num, ap.ap_entry, ap.inv_date, ap.amount, ap.approver
+                HAVING DATEDIFF('day', ap.inv_date, MIN(pay.pay_date)) >= 0
             )
             SELECT
                 supplier_name,
                 COUNT(*) AS paid_count,
-                SUM(CASE WHEN days_to_pay BETWEEN 0 AND 10 THEN 1 ELSE 0 END) AS fast_count,
-                ROUND(AVG(days_to_pay), 1) AS avg_days,
+                ROUND(MEDIAN(days_to_pay), 1) AS med_days,
                 MIN(days_to_pay) AS min_days,
-                ROUND(SUM(amount), 2) AS total_amount,
-                LIST(ap_entry ORDER BY days_to_pay ASC, amount DESC) AS ap_entries,
-                LIST(pay_entry ORDER BY days_to_pay ASC, amount DESC) AS pay_entries
+                SUM(CASE WHEN days_to_pay <= 7 THEN 1 ELSE 0 END) AS fast_count,
+                SUM(CASE WHEN days_to_pay <= 7 AND approver != '' THEN 1 ELSE 0 END) AS fast_appr_count,
+                ROUND(SUM(CASE WHEN days_to_pay <= 7 THEN amount ELSE 0 END), 2) AS fast_amount,
+                LIST(ap_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC) AS ap_entries,
+                LIST(pay_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC) AS pay_entries
             FROM joined
             GROUP BY supplier_name
-            HAVING (AVG(days_to_pay) < 14 AND COUNT(*) >= 2)
-                OR (SUM(CASE WHEN days_to_pay BETWEEN 0 AND 7 THEN 1 ELSE 0 END) >= 3)
-            ORDER BY avg_days ASC, total_amount DESC
-            LIMIT 25
+            HAVING MEDIAN(days_to_pay) >= 20
+               AND SUM(CASE WHEN days_to_pay <= 7 AND approver != '' THEN 1 ELSE 0 END) >= 2
+            ORDER BY fast_appr_count DESC, fast_count DESC, fast_amount DESC
+            LIMIT 12
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, fast_cnt, avg_d, min_d, tot, ap_list, pay_list in rows:
+        for supp, cnt, med_d, min_d, fast_cnt, fast_appr, fast_amt, ap_list, pay_list in rows:
             disc = self._disclosures_by_supplier.get(supp.lower())
-            # Score higher if NOT disclosed and very fast payment
-            base_score = 92 if avg_d <= 8 else (84 if avg_d <= 12 else 74)
+            base_score = 92 if fast_appr >= 3 else 86
             if disc:
-                base_score -= 18  # Could be innocent declared relationship, still worth flagging clearly!
-            rec_ids = [ap_list[0]] + ([pay_list[0]] if pay_list else [])
-            all_ids = (ap_list[:15] + pay_list[:15])[:30]
+                base_score -= 16
             leads.append(
                 {
                     "lead_id": _lead_id("rush_payment", supp),
                     "category": "rush_payment",
-                    "title": f"Rush AP payments to {supp} (avg {avg_d}d vs 30d terms)",
-                    "severity": "critical" if base_score >= 88 else "high",
+                    "title": f"Rush payment overrides on {supp} ({fast_appr}x rushed <=7d + manual approval vs {med_d}d normal terms)",
+                    "severity": "critical" if base_score >= 90 else "high",
                     "score": base_score,
-                    "materiality": float(tot or 0),
+                    "materiality": float(fast_amt or 0),
                     "description": (
-                        f"Supplier '{supp}' had {cnt} matched invoices paid in an average of {avg_d} days "
-                        f"(min {min_d}d; {fast_cnt} paid within 10 days) totaling ${tot:,.2f}. "
-                        f"Fast payment of a supplier is a classic indicator of an employee-owned vendor, kickback, or payment override. "
+                        f"Supplier '{supp}' normally pays on {med_d}-day median terms ({cnt} invoices), "
+                        f"but {fast_cnt} invoice(s) (${fast_amt:,.2f}, min {min_d}d) were rushed within 7 days — "
+                        f"{fast_appr} of which also required manual approval. "
+                        f"Within-supplier rush overrides (as opposed to Net-7 suppliers) indicate payment prioritization or fictitious-receipt pressure. "
                         + (f"NOTE: Related-party disclosure exists on file ({disc[0]['employee_raw']})." if disc else "No outside interest disclosed in disclosures/all.csv.")
                     ),
                     "involved_entities": {"supplier": supp, "disclosure": disc},
                     "declared_disclosure": disc,
-                    "recommended_pbc_ids": rec_ids[:1],  # Request AP invoice entry first (1 unit!) to get PO + Invoice + Goods Receipt + Registry + Correspondence!
-                    "all_transaction_ids": all_ids,
+                    "recommended_pbc_ids": [ap_list[0]],
+                    "all_transaction_ids": (ap_list[:15] + pay_list[:15])[:30],
                     "free_records_refs": ["company/supplier-list.csv", "disclosures/all.csv", "policy/POL-PROC.html", "policy/POL-PAY.html"],
                 }
             )
@@ -560,12 +663,13 @@ class ForensicEngine:
                   AND memo NOT LIKE 'Void duplicate%' AND memo NOT LIKE 'Correction of%'
                   AND total_debit >= 200
             ),
-            voids AS (
-                SELECT memo FROM entries
+            voided_docs AS (
+                SELECT DISTINCT TRIM(REGEXP_EXTRACT(memo, '\\sinv\\s+(\\S+)', 1)) AS inv_num
+                FROM entries
                 WHERE source = 'Accounts Payable' AND (memo LIKE 'Void duplicate%' OR memo LIKE 'Correction of%')
             ),
             pay AS (
-                SELECT
+                SELECT DISTINCT
                     TRIM(REGEXP_EXTRACT(memo, '^AP pymt -\\s*(.*?)\\s+inv\\s+', 1)) AS supplier_name,
                     TRIM(REGEXP_EXTRACT(memo, '\\sinv\\s+(\\S+)', 1)) AS inv_num
                 FROM entries
@@ -582,14 +686,17 @@ class ForensicEngine:
                     CASE WHEN b.doc_num LIKE '%R' OR b.doc_num LIKE '%-1' OR b.doc_num LIKE '%-A'
                            OR b.doc_num LIKE '%/2' OR b.doc_num LIKE 'R-%' OR b.doc_num LIKE 'A-%'
                            OR b.doc_num LIKE 'CR-%' THEN 1 ELSE 0 END AS is_tweaked,
-                    (SELECT COUNT(*) FROM pay WHERE pay.supplier_name = b.supplier_name AND pay.inv_num = b.doc_num) AS paid2
+                    CASE WHEN p.inv_num IS NOT NULL THEN 1 ELSE 0 END AS paid2
                 FROM ap a
                 JOIN ap b
                   ON a.supplier_name = b.supplier_name
                  AND a.amount = b.amount
                  AND a.entry_id < b.entry_id
                  AND ABS(DATEDIFF('day', a.posting_date, b.posting_date)) <= 21
-                WHERE NOT EXISTS (SELECT 1 FROM voids v WHERE v.memo LIKE '%' || b.doc_num || '%' OR v.memo LIKE '%' || a.doc_num || '%')
+                LEFT JOIN pay p ON p.supplier_name = b.supplier_name AND p.inv_num = b.doc_num
+                LEFT JOIN voided_docs va ON va.inv_num = a.doc_num
+                LEFT JOIN voided_docs vb ON vb.inv_num = b.doc_num
+                WHERE va.inv_num IS NULL AND vb.inv_num IS NULL
             )
             SELECT
                 supplier_name,
@@ -1037,14 +1144,14 @@ class ForensicEngine:
         return leads
 
     # ------------------------------------------------------------------
-    # 7. Expense Claim Anomalies (just under $60 receipt / $500 2nd-approval limits, outliers, self-approval, duplicates)
+    # 7. Expense Claim Anomalies (Policy-Cliff Bunching just below $500/$60 limits, within-role outliers)
     # ------------------------------------------------------------------
     def _detect_expense_claim_anomalies(self) -> list[dict[str, Any]]:
         leads = []
-        # 7a. Per-employee outlier spend, high frequency just under $60 or $500, or duplicate amounts
         sec_lim = self._policy_thresholds["expense_second_approval"]
         rec_lim = self._policy_thresholds["expense_receipt_limit"]
         sec_low = round(sec_lim * 0.90, 2)
+        sec_hi = round(sec_lim * 1.20, 2)
         rec_low = round(rec_lim * 0.83, 2)
         rows = self.con.execute(
             f"""
@@ -1054,10 +1161,11 @@ class ForensicEngine:
                     posting_date,
                     doc_num,
                     REGEXP_EXTRACT(memo, 'employee\\s+(\\d+)', 1) AS emp_no,
-                    total_debit AS amount,
+                    ROUND(total_debit, 2) AS amount,
+                    line_count,
                     preparer, preparer_id, approver, approver_id
                 FROM entries
-                WHERE source = 'Expense Claims'
+                WHERE source = 'Expense Claims' AND memo NOT LIKE 'Repayment%'
             ),
             emp_agg AS (
                 SELECT
@@ -1068,85 +1176,114 @@ class ForensicEngine:
                     ROUND(SUM(amount), 2) AS total_amt,
                     ROUND(AVG(amount), 2) AS avg_amt,
                     ROUND(MAX(amount), 2) AS max_amt,
-                    SUM(CASE WHEN amount >= {rec_low} AND amount < {rec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_60_cnt,
-                    SUM(CASE WHEN amount >= {sec_low} AND amount < {sec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 0 END) AS under_500_cnt,
+                    SUM(CASE WHEN amount >= {rec_low} AND amount < {rec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 1 ELSE 0 END) AS under_60_cnt,
+                    SUM(CASE WHEN amount >= {sec_low} AND amount < {sec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 1 ELSE 0 END) AS under_500_cnt,
+                    SUM(CASE WHEN amount >= {sec_lim} AND amount < {sec_hi} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 1 ELSE 0 END) AS above_500_cnt,
                     SUM(CASE WHEN preparer_id != '' AND preparer_id = approver_id THEN 1 ELSE 0 END) AS self_appr_cnt,
-                    COUNT(CASE WHEN amount != FLOOR(amount) THEN 1 END) - COUNT(DISTINCT CASE WHEN amount != FLOOR(amount) THEN ROUND(amount, 2) END) AS dup_amt_cnt,
+                    COUNT(CASE WHEN ABS(amount - ROUND(amount)) >= 0.005 THEN 1 END) - COUNT(DISTINCT CASE WHEN ABS(amount - ROUND(amount)) >= 0.005 THEN amount END) AS dup_amt_cnt,
                     LIST(entry_id ORDER BY amount DESC) AS top_eids,
-                    LIST(entry_id ORDER BY CASE WHEN amount >= {sec_low} AND amount < {sec_lim} AND amount != FLOOR(amount) THEN 0 WHEN amount >= {rec_low} AND amount < {rec_lim} AND amount != FLOOR(amount) THEN 1 ELSE 2 END, amount DESC) AS thresh_eids
+                    LIST(
+                        entry_id
+                        ORDER BY
+                            CASE
+                                WHEN amount >= {sec_low} AND amount < {sec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 AND line_count = 2 THEN 0
+                                WHEN amount >= {sec_low} AND amount < {sec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 1
+                                WHEN amount >= {rec_low} AND amount < {rec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 2
+                                ELSE 3
+                            END,
+                            amount DESC
+                    ) AS thresh_eids
                 FROM ec
                 GROUP BY emp_no
             ),
-            pop AS (
-                SELECT AVG(total_amt) AS mean_tot, STDDEV_POP(total_amt) AS sd_tot,
-                       AVG(claim_cnt) AS mean_cnt, STDDEV_POP(claim_cnt) AS sd_cnt
-                FROM emp_agg
+            role_pop AS (
+                SELECT
+                    COALESCE(s.title, 'Staff') AS title,
+                    AVG(e.total_amt) AS role_mean,
+                    STDDEV_POP(e.total_amt) AS role_sd,
+                    COUNT(*) AS role_n
+                FROM emp_agg e
+                LEFT JOIN staff s ON e.emp_no = s.employee_no
+                GROUP BY 1
+            ),
+            auth AS (
+                SELECT LOWER(title) AS title_l, MAX(approval_limit) AS auth_lim
+                FROM authority_matrix GROUP BY 1
             )
             SELECT
                 e.*,
-                ROUND((e.total_amt - p.mean_tot) / NULLIF(p.sd_tot, 0), 2) AS z_amt,
-                ROUND((e.claim_cnt - p.mean_cnt) / NULLIF(p.sd_cnt, 0), 2) AS z_cnt,
-                s.name, s.title, s.department
+                ROUND((e.total_amt - rp.role_mean) / NULLIF(rp.role_sd, 0), 2) AS z_role_amt,
+                s.name, s.title, s.department,
+                COALESCE(a.auth_lim, 0.0) AS auth_lim
             FROM emp_agg e
-            CROSS JOIN pop p
             LEFT JOIN staff s ON e.emp_no = s.employee_no
-            WHERE ((e.total_amt - p.mean_tot) / NULLIF(p.sd_tot, 0)) >= 2.5
-               OR e.under_500_cnt >= 4
-               OR e.under_60_cnt >= 12
-               OR e.self_appr_cnt >= 1
+            LEFT JOIN role_pop rp ON COALESCE(s.title, 'Staff') = rp.title
+            LEFT JOIN auth a ON LOWER(COALESCE(s.title, '')) = a.title_l
+            WHERE e.under_500_cnt >= 6
+               OR e.under_60_cnt >= 10
+               OR (e.self_appr_cnt >= 1 AND COALESCE(a.auth_lim, 0.0) < 1e11)
                OR e.dup_amt_cnt >= 5
-            ORDER BY z_amt DESC
-            LIMIT 15
+               OR (rp.role_n >= 4 AND (e.total_amt - rp.role_mean) / NULLIF(rp.role_sd, 0) >= 2.8)
+            ORDER BY e.under_500_cnt DESC, e.total_amt DESC
+            LIMIT 12
             """
         ).fetchall()
 
         for (
-            emp_no, prep_name, prep_id, cnt, tot, avg_a, max_a, u60, u500, self_a, dup_a,
-            top_eids, thresh_eids, z_amt, z_cnt, s_name, s_title, s_dept
+            emp_no, prep_name, prep_id, cnt, tot, avg_a, max_a, u60, u500, a500, self_a, dup_a,
+            top_eids, thresh_eids, z_role, s_name, s_title, s_dept, auth_lim
         ) in rows:
             name = s_name or prep_name or f"Employee #{emp_no}"
+            cliff_ratio = round(u500 / max(a500, 0.5), 1)
             reasons = []
-            score = 76
-            if z_amt and z_amt >= 3.0:
-                reasons.append(f"total spend ${tot:,.2f} is {z_amt}σ above peer mean ({cnt} claims, avg ${avg_a:,.2f})")
-                score = max(score, min(94, int(75 + z_amt * 4)))
-            if u500 >= 12:
-                reasons.append(f"{u500} non-round claims clustered in $450–$499.99 (strong $500 second-approval structuring cliff)")
+            score = 74
+            # Policy-cliff bunching density discontinuity (non-round claims piling just below $500 vs just above!)
+            if u500 >= 14 and cliff_ratio >= 4.0:
+                reasons.append(
+                    f"{u500} non-round claims clustered in ${sec_low:.0f}–${sec_lim - 0.01:.2f} vs only {a500} in ${sec_lim:.0f}–${sec_hi:.0f} ({cliff_ratio}x policy cliff)"
+                )
                 score = max(score, 95)
-            elif u500 >= 4:
-                reasons.append(f"{u500} claims clustered in $450–$499.99 (just under $500 second-approval limit)")
-                score = max(score, 87)
-            if u60 >= 12:
-                reasons.append(f"{u60} claims clustered in $50–$59.99 (just under $60 receipt limit)")
-                score = max(score, 88)
-            if self_a >= 1:
-                reasons.append(f"{self_a} self-approved expense claim(s)")
+            elif u500 >= 8 and cliff_ratio >= 4.0:
+                reasons.append(
+                    f"{u500} non-round claims clustered just under ${sec_lim:.0f} ({cliff_ratio}x cliff vs {a500} above)"
+                )
+                score = max(score, 89)
+            elif u500 >= 6:
+                reasons.append(f"{u500} non-round claims in ${sec_low:.0f}–${sec_lim - 0.01:.2f} (cliff {cliff_ratio}x)")
+                score = max(score, 82)
+            if u60 >= 10:
+                reasons.append(f"{u60} non-round claims clustered just under ${rec_lim:.0f} receipt threshold")
+                score = max(score, 90)
+            if self_a >= 1 and auth_lim < 1e11:
+                reasons.append(f"{self_a} self-approved expense claim(s) without executive authority")
                 score = max(score, 93)
+            if z_role and z_role >= 2.8:
+                reasons.append(f"spend ${tot:,.2f} is +{z_role}σ above '{s_title}' peers ({cnt} claims)")
+                score = max(score, min(88, int(74 + z_role * 4)))
             if dup_a >= 5:
-                reasons.append(f"{dup_a} repeated exact claim amounts")
+                reasons.append(f"{dup_a} repeated exact non-round claim amounts")
                 score = max(score, 84)
             if not reasons:
-                reasons.append(f"elevated expense claims ({cnt} claims, ${tot:,.2f}, z={z_amt})")
+                reasons.append(f"elevated expense claims ({cnt} claims, ${tot:,.2f})")
 
-            rec = [thresh_eids[0]] if (u500 >= 4 or u60 >= 12) else [top_eids[0]]
-            if len(top_eids) > 1 and top_eids[0] != rec[0]:
-                rec.append(top_eids[0])
+            # 1-Unit Probe Rule: pick the SINGLE clearest structured non-round claim first!
+            rec = [thresh_eids[0]] if (u500 >= 4 or u60 >= 10) else [top_eids[0]]
             leads.append(
                 {
                     "lead_id": _lead_id("expense_anomaly", emp_no),
                     "category": "expense_anomaly",
-                    "title": f"Expense claim outlier: {name} ({s_title or 'Staff'}) — ${tot:,.2f} ({cnt} claims)",
-                    "severity": "critical" if score >= 88 else "high",
+                    "title": f"Expense claim structuring: {name} ({s_title or 'Staff'}) — {u500}x in ${sec_low:.0f}–${sec_lim - 0.01:.2f} ({cliff_ratio}x cliff)",
+                    "severity": "critical" if score >= 90 else "high",
                     "score": score,
                     "materiality": float(tot or 0),
                     "description": (
                         f"{name} ({prep_id}, #{emp_no}, {s_title}, {s_dept}): " + "; ".join(reasons) + ". "
-                        f"Check receipts vs claimed amounts, duplicate receipts, or threshold splitting under POL-EXP ($60 receipt / $500 2nd approval)."
+                        f"Check receipts vs claimed amounts under POL-EXP (${rec_lim:.0f} receipt / ${sec_lim:.0f} 2nd approval)."
                     ),
                     "involved_entities": {"person_id": prep_id, "employee_no": emp_no, "name": name, "title": s_title, "department": s_dept},
                     "declared_disclosure": self._disclosures_by_person.get(prep_id),
-                    "recommended_pbc_ids": rec[:2],
-                    "all_transaction_ids": top_eids[:30],
+                    "recommended_pbc_ids": rec,
+                    "all_transaction_ids": thresh_eids[:30],
                     "free_records_refs": ["policy/POL-EXP.html", "company/staff-directory.csv"],
                 }
             )
@@ -1470,7 +1607,13 @@ class ForensicEngine:
         # 12a. Self-approval: preparer_id == approver_id (non-empty), split by OUTSIDE vs INSIDE active delegation!
         self_rows = self.con.execute(
             """
-            WITH sa AS (
+            WITH execs AS (
+                SELECT s.person_id
+                FROM staff s
+                JOIN authority_matrix am ON LOWER(s.title) = LOWER(am.title)
+                WHERE am.approval_limit >= 1e11
+            ),
+            sa AS (
                 SELECT
                     e.entry_id, e.posting_date, e.preparer, e.preparer_id, e.total_debit, e.memo,
                     EXISTS (
@@ -1480,6 +1623,7 @@ class ForensicEngine:
                     ) AS covered_by_delegation
                 FROM entries e
                 WHERE e.preparer_id != '' AND e.preparer_id = e.approver_id
+                  AND NOT (e.source = 'Expense Claims' AND e.preparer_id IN (SELECT person_id FROM execs))
             )
             SELECT
                 preparer, preparer_id, covered_by_delegation,
@@ -1604,6 +1748,196 @@ class ForensicEngine:
                     "recommended_pbc_ids": eids[:2],
                     "all_transaction_ids": eids[:30],
                     "free_records_refs": ["policy/POL-DOA.html", "authority_matrix/all.csv", "delegations/all.csv"],
+                }
+            )
+        return leads
+
+    # ------------------------------------------------------------------
+    # 12c. Exclusive-Preparer Unlisted Single-Account Manual Wires (Catches Spoofed-Approval Wire Fraud!)
+    # ------------------------------------------------------------------
+    def _detect_exclusive_preparer_manual_wires(self) -> list[dict[str, Any]]:
+        """Detect manual General wires exclusively prepared by a zero-limit or peer-sharing preparer for an unlisted payee.
+
+        Why this generalizes: Normal non-supplier recurring manual wires prepared by GL accountants are shared
+        across peer preparers and span multiple expense accounts. When a preparer with approval_limit == 0
+        (or who normally shares wire preparation across peers) routes 100% of recurring wires for an unlisted,
+        undisclosed payee into a single expense account outside delegation windows, it exposes BOTH self-approved
+        AND spoofed-approval ('approved as <manager>') wire diversion schemes at zero PBC cost.
+        """
+        rows = self.con.execute(
+            """
+            WITH wire_base AS (
+                SELECT
+                    e.entry_id,
+                    e.posting_date,
+                    e.memo,
+                    e.accounts_summary,
+                    e.total_debit AS amount,
+                    e.preparer,
+                    e.preparer_id,
+                    e.approver,
+                    e.approver_id,
+                    TRIM(
+                        REGEXP_EXTRACT(
+                            REGEXP_REPLACE(e.memo, '^Wire payment\\s*[—-]\\s*', ''),
+                            '^(.*?)\\s+(?:settlement of account|settlement instalment|monthly retainer|service fee|rent|membership dues|per agreement|relocation allowance|premium|tax|dividend|bonus|fee|payment)\\b',
+                            1
+                        )
+                    ) AS parsed_payee,
+                    EXISTS (
+                        SELECT 1 FROM delegations d
+                        WHERE d.to_id = e.preparer_id
+                          AND e.posting_date BETWEEN TRY_CAST(d.valid_from AS DATE) AND TRY_CAST(d.valid_to AS DATE)
+                    ) AS prep_has_delegation
+                FROM entries e
+                WHERE e.source = 'General'
+                  AND e.memo LIKE 'Wire payment - %'
+                  AND e.memo NOT ILIKE '%Federal Tax%'
+                  AND e.memo NOT ILIKE '%State Department of Revenue%'
+                  AND e.memo NOT ILIKE '%State Tax%'
+                  AND e.memo NOT ILIKE '%Insurance Corp premium%'
+                  AND e.memo NOT ILIKE '%relocation allowance%'
+                  AND e.memo NOT ILIKE '%dividend%'
+                  AND e.preparer_id != ''
+            ),
+            cleaned AS (
+                SELECT
+                    w.*,
+                    COALESCE(NULLIF(w.parsed_payee, ''), REGEXP_REPLACE(w.memo, '^Wire payment\\s*[—-]\\s*', '')) AS payee_key
+                FROM wire_base w
+            ),
+            unlisted AS (
+                SELECT c.*
+                FROM cleaned c
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM suppliers s WHERE LOWER(s.name) = LOWER(c.payee_key)
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM disclosures d
+                    WHERE LOWER(COALESCE(d.supplier_name, '')) = LOWER(c.payee_key)
+                       OR LOWER(COALESCE(d.nature, '')) LIKE '%' || LOWER(c.payee_key) || '%'
+                )
+            ),
+            payee_agg AS (
+                SELECT
+                    payee_key,
+                    COUNT(*) AS n_wires,
+                    COUNT(DISTINCT preparer_id) AS n_preps,
+                    COUNT(DISTINCT accounts_summary) AS n_accts,
+                    MIN(preparer) AS sole_preparer,
+                    MIN(preparer_id) AS sole_preparer_id,
+                    LIST(DISTINCT approver) AS approvers,
+                    MIN(accounts_summary) AS sole_account,
+                    ROUND(SUM(amount), 2) AS total_amt,
+                    ROUND(MAX(amount), 2) AS max_amt,
+                    MIN(posting_date)::VARCHAR AS first_dt,
+                    MAX(posting_date)::VARCHAR AS last_dt,
+                    SUM(CASE WHEN NOT prep_has_delegation THEN 1 ELSE 0 END) AS outside_deleg_cnt,
+                    LIST(entry_id ORDER BY posting_date ASC, entry_id ASC) AS eids
+                FROM unlisted
+                GROUP BY payee_key
+                HAVING COUNT(*) >= 3
+            ),
+            prep_profile AS (
+                SELECT
+                    u.preparer_id,
+                    COALESCE(MAX(am.approval_limit), 0.0) AS auth_limit,
+                    COUNT(DISTINCT CASE WHEN pa.n_preps >= 2 THEN pa.payee_key END) AS shared_payee_cnt,
+                    COUNT(DISTINCT CASE WHEN pa.n_preps = 1 AND pa.n_accts = 1 THEN pa.payee_key END) AS excl_single_acct_cnt
+                FROM unlisted u
+                JOIN payee_agg pa ON u.payee_key = pa.payee_key
+                LEFT JOIN staff st ON u.preparer_id = st.person_id
+                LEFT JOIN authority_matrix am ON LOWER(st.title) = LOWER(am.title)
+                GROUP BY u.preparer_id
+            )
+            SELECT
+                pa.payee_key,
+                pa.n_wires,
+                pa.sole_preparer,
+                pa.sole_preparer_id,
+                pa.approvers,
+                pa.sole_account,
+                pa.total_amt,
+                pa.max_amt,
+                pa.first_dt,
+                pa.last_dt,
+                pa.outside_deleg_cnt,
+                pa.eids,
+                pp.auth_limit,
+                pp.shared_payee_cnt,
+                pp.excl_single_acct_cnt
+            FROM payee_agg pa
+            JOIN prep_profile pp ON pa.sole_preparer_id = pp.preparer_id
+            WHERE pa.n_preps = 1
+              AND pa.n_accts = 1
+              AND pa.outside_deleg_cnt >= 2
+              AND (pp.auth_limit = 0.0 OR (pp.shared_payee_cnt >= 2 AND pp.excl_single_acct_cnt <= 2))
+            ORDER BY pa.total_amt DESC
+            LIMIT 12
+            """
+        ).fetchall()
+
+        leads = []
+        for (
+            payee,
+            n_wires,
+            prep,
+            pid,
+            apprs,
+            sole_acct,
+            tot,
+            max_a,
+            fdt,
+            ldt,
+            out_cnt,
+            eids,
+            auth_lim,
+            shared_cnt,
+            excl_cnt,
+        ) in rows:
+            apprs_clean = [a for a in (apprs or []) if a]
+            is_self = len(apprs_clean) == 1 and apprs_clean[0] == prep
+            if is_self:
+                # Already surfaced at score 96 by _detect_doa_and_delegation_violations (avoid duplicate lead card)
+                continue
+            score = 95
+            leads.append(
+                {
+                    "lead_id": _lead_id("exclusive_manual_wire", f"{pid}:{payee}"),
+                    "category": "spoofed_wire",
+                    "title": (
+                        f"Exclusive unlisted manual wires by {prep} to {payee} "
+                        f"({n_wires}x, ${tot:,.2f}, single account)"
+                    ),
+                    "severity": "critical",
+                    "score": score,
+                    "materiality": float(tot or 0),
+                    "description": (
+                        f"{prep} ({pid}, approval limit ${auth_lim:,.0f}) exclusively prepared 100% ({n_wires}/{n_wires}) "
+                        f"of direct General wire payments totaling ${tot:,.2f} (max ${max_a:,.2f}, {fdt}–{ldt}) to unlisted, "
+                        f"undisclosed payee '{payee}', all locked to one account ({sole_acct}), with {out_cnt} posted outside "
+                        f"delegation windows. By contrast, {prep} shares {shared_cnt} other recurring non-supplier wire payees "
+                        f"with peers across multiple accounts. Stated approver(s): {', '.join(apprs_clean) or 'none'}. "
+                        f"High-priority spoofed-approval ('approved as <manager>') or workflow-override wire diversion signal — "
+                        f"pull {eids[0]} (first wire) to inspect journal_voucher approval route, entry_change_history, and payee_setup vs registry_extract."
+                    ),
+                    "involved_entities": {
+                        "person_id": pid,
+                        "name": prep,
+                        "payee": payee,
+                        "approvers": apprs_clean,
+                        "outside_delegation": True,
+                    },
+                    "declared_disclosure": self._disclosures_by_person.get(pid),
+                    "recommended_pbc_ids": [eids[0]],
+                    "all_transaction_ids": eids[:30],
+                    "free_records_refs": [
+                        "company/supplier-list.csv",
+                        "disclosures/all.csv",
+                        "policy/POL-DOA.html",
+                        "delegations/all.csv",
+                        "authority_matrix/all.csv",
+                    ],
                 }
             )
         return leads

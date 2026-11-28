@@ -17,6 +17,7 @@ from backend.dataset_loader import DatasetStore
 from backend.evidence_analyzer import EvidenceAnalyzer
 from backend.forensic_engine import ForensicEngine
 from backend.pbc_client import AuditClueClient, PBCClientError
+from backend.voi_ranker import apply_adaptive_voi_ranking
 
 app = FastAPI(
     title="ForensicPulse — Audit Clue Investigation Workbench",
@@ -276,11 +277,48 @@ def list_leads(
             }
         )
 
+    # Adaptive Active-Feature-Acquisition (Empirical-Bayes VoI) enrichment over already-cached bundles (0 API calls!)
+    verdict_by_tx: dict[str, dict[str, Any]] = {}
+    all_cached = client.get_all_cached_documents()
+    home_idx = analyzer._extract_personnel_home_addresses(all_cached)
+    for tx_id in cached_tx:
+        det = store.get_entry_detail(tx_id)
+        if not det:
+            continue
+        tx_docs = client.get_documents_for_transactions([tx_id])
+        tx_sgs = list(sg_by_tx.get(tx_id, []))
+        tx_sgs.extend(analyzer._check_expense_receipt_delta(tx_id, tx_docs))
+        tx_sgs.extend(analyzer._check_payee_address_mismatch(tx_id, tx_docs, home_idx))
+        tx_traps = analyzer.evaluate_transaction_traps(tx_id, tx_docs)
+        tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
+        verdict_by_tx[tx_id] = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+
+    confirmed_tx_ids: set[str] = set()
+    confirmed_person_ids: set[str] = set()
+    try:
+        accs = (client.list_accusations() or {}).get("accusations", [])
+        for a in accs:
+            if a.get("correct") is True or (ds == "final" and not a.get("withdrawn")):
+                for tx in a.get("transaction_ids") or []:
+                    confirmed_tx_ids.add(tx)
+                if a.get("employee_id"):
+                    confirmed_person_ids.add(str(a["employee_id"]).strip().lower())
+    except Exception:
+        pass
+
+    voi_meta = apply_adaptive_voi_ranking(
+        enriched,
+        verdict_by_tx=verdict_by_tx,
+        confirmed_tx_ids=confirmed_tx_ids,
+        confirmed_person_ids=confirmed_person_ids,
+    )
+
     return {
         "dataset": ds,
         "total": len(enriched),
         "categories": categories,
         "leads": enriched,
+        **voi_meta,
     }
 
 
@@ -373,6 +411,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
 
     traps = analyzer.evaluate_transaction_traps(entry_id, docs)
     person_attributions = analyzer.compute_person_attribution(detail, docs, smoking_guns)
+    evidence_verdict = analyzer.evaluate_evidence_verdict(detail, docs, smoking_guns, traps, person_attributions)
 
     for rel in detail["related_entries"]:
         rel["pbc_cached"] = rel["entry_id"] in cached_tx
@@ -386,6 +425,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         "smoking_guns": smoking_guns,
         "trap_warnings": traps,
         "person_attributions": person_attributions,
+        "evidence_verdict": evidence_verdict,
     }
 
 

@@ -20,6 +20,7 @@ interface Props {
   initialDocIds: string[];
   assessments: Record<string, PersonAssessment>;
   initialMode: 'dossier' | 'draft';
+  onModeChange?: (mode: 'dossier' | 'draft') => void;
   onInspectEntry: (entryId: string) => void;
   onAccusationsChanged: () => void;
   onResetCaseDraft: () => void;
@@ -35,6 +36,7 @@ export const Step4Dossier: React.FC<Props> = ({
   initialDocIds,
   assessments,
   initialMode,
+  onModeChange,
   onInspectEntry,
   onAccusationsChanged,
   onResetCaseDraft,
@@ -220,7 +222,10 @@ export const Step4Dossier: React.FC<Props> = ({
 
         <div className="flex rounded-lg border border-stone-200 bg-white p-1 text-sm">
           <button
-            onClick={() => setMode('dossier')}
+            onClick={() => {
+              setMode('dossier');
+              onModeChange?.('dossier');
+            }}
             className={`rounded-md px-3.5 py-1.5 font-medium transition ${
               mode === 'dossier' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
             }`}
@@ -228,7 +233,10 @@ export const Step4Dossier: React.FC<Props> = ({
             Filed Dossiers ({standingCases.length})
           </button>
           <button
-            onClick={() => setMode('draft')}
+            onClick={() => {
+              setMode('draft');
+              onModeChange?.('draft');
+            }}
             className={`rounded-md px-3.5 py-1.5 font-medium transition ${
               mode === 'draft' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
             }`}

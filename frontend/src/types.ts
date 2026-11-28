@@ -172,6 +172,22 @@ export interface PersonAttribution {
   opportunity: string[];
 }
 
+export interface EvidenceCheck {
+  code: string;
+  status: 'pass' | 'fail' | 'caution';
+  label: string;
+  detail: string;
+  document_id?: string | null;
+  filename?: string | null;
+}
+
+export interface EvidenceVerdict {
+  status: 'fraud_indicated' | 'likely_not_fraud' | 'needs_review' | 'no_documents';
+  headline: string;
+  summary: string;
+  checks: EvidenceCheck[];
+}
+
 export interface EntryDetail {
   entry: LedgerEntry;
   lines: {
@@ -210,6 +226,7 @@ export interface EntryDetail {
   smoking_guns: SmokingGun[];
   trap_warnings: { type: string; code: string; label: string; detail: string }[];
   person_attributions?: PersonAttribution[];
+  evidence_verdict?: EvidenceVerdict;
 }
 
 export interface GraphNode {

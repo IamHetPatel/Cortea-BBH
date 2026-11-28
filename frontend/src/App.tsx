@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, CloudDownload, Database } from 'lucide-react';
 import { api } from './api';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
@@ -7,9 +7,18 @@ import { Step2RequestPBC } from './components/Step2RequestPBC';
 import { Step3InspectEvidence, type PersonAssessment } from './components/Step3InspectEvidence';
 import { Step4Dossier } from './components/Step4Dossier';
 import { UtilityDrawers } from './components/UtilityDrawers';
+import {
+  DEFAULT_INSPECT_ENTRY,
+  buildUrl,
+  getDocumentTitle,
+  isPlainLeftClick,
+  parseRoute,
+  type DossierMode,
+  type DrawerMode,
+  type RouteState,
+  type StepNum,
+} from './router';
 import type { DatasetName, Lead, OverviewData, StaffMember, SystemStatus } from './types';
-
-type StepNum = 1 | 2 | 3 | 4;
 
 const STEPS: { num: StepNum; label: string; hint: string }[] = [
   { num: 1, label: 'Leads', hint: '0 units' },
@@ -19,10 +28,63 @@ const STEPS: { num: StepNum; label: string; hint: string }[] = [
 ];
 
 export const App: React.FC = () => {
-  const [dataset, setDataset] = useState<DatasetName>('practice');
-  const [step, setStep] = useState<StepNum>(1);
-  const [drawer, setDrawer] = useState<'ledger' | 'records' | null>(null);
-  const [statsOpen, setStatsOpen] = useState(false);
+  const [route, setRoute] = useState<RouteState>(() =>
+    parseRoute(window.location.pathname, window.location.search),
+  );
+  // Keep last inspected entry so clicking Step 3 in the top nav returns to it naturally
+  const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
+    () => parseRoute(window.location.pathname, window.location.search).inspectEntryId || DEFAULT_INSPECT_ENTRY,
+  );
+
+  const navigate = useCallback((nextOrUpdater: RouteState | ((prev: RouteState) => RouteState), opts?: { replace?: boolean }) => {
+    setRoute((prev) => {
+      const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+      if (next.inspectEntryId) {
+        setLastInspectEntryId(next.inspectEntryId);
+      }
+      const targetUrl = buildUrl(next);
+      const currentUrl = window.location.pathname + window.location.search;
+      if (targetUrl !== currentUrl) {
+        if (opts?.replace) {
+          window.history.replaceState(null, '', targetUrl);
+        } else {
+          window.history.pushState(null, '', targetUrl);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  // Normalize root "/" (or malformed paths) to canonical URL on first load & listen for Back/Forward
+  useEffect(() => {
+    const initial = parseRoute(window.location.pathname, window.location.search);
+    const canonical = buildUrl(initial);
+    if (window.location.pathname + window.location.search !== canonical) {
+      window.history.replaceState(null, '', canonical);
+    }
+
+    const onPopState = () => {
+      const parsed = parseRoute(window.location.pathname, window.location.search);
+      if (parsed.inspectEntryId) {
+        setLastInspectEntryId(parsed.inspectEntryId);
+      }
+      setRoute(parsed);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    document.title = getDocumentTitle(route);
+  }, [route]);
+
+  const dataset = route.dataset;
+  const step = route.step;
+  const drawer = route.drawer;
+  const statsOpen = route.statsOpen;
+  const directEntryId = route.directEntryId;
+  const inspectEntryId = route.inspectEntryId || lastInspectEntryId || DEFAULT_INSPECT_ENTRY;
+  const dossierMode = route.dossierMode;
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
@@ -33,14 +95,16 @@ export const App: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Active Investigation Case State (carried smoothly across steps 1 -> 2 -> 3 -> 4)
-  const [activeLead, setActiveLead] = useState<Lead | null>(null);
-  const [directEntryId, setDirectEntryId] = useState<string | null>(null);
-  const [inspectEntryId, setInspectEntryId] = useState<string>('GJ-2025-0010262');
+  // Active Investigation Case State (carried across steps 1 -> 2 -> 3 -> 4)
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
   const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
-  const [dossierInitialMode, setDossierInitialMode] = useState<'dossier' | 'draft'>('dossier');
+
+  // Hydrate activeLead directly from the URL's ?lead=<id> so Back/Forward & refresh always stay in sync
+  const activeLead = useMemo<Lead | null>(() => {
+    if (!route.leadId) return null;
+    return leads.find((l) => l.lead_id === route.leadId) ?? null;
+  }, [leads, route.leadId]);
 
   // Persisted cleared-innocent leads per dataset
   const storageKey = `forensicpulse_cleared_${dataset}`;
@@ -116,25 +180,86 @@ export const App: React.FC = () => {
     setAssessments({});
   };
 
+  // Route builders for clean SPA <a> links + programmatic navigation
+  const makeStepRoute = (targetStep: StepNum, extra?: Partial<RouteState>): RouteState => ({
+    dataset,
+    step: targetStep,
+    leadId: targetStep === 2 || targetStep === 3 ? route.leadId : null,
+    directEntryId: targetStep === 2 ? route.directEntryId : null,
+    inspectEntryId: targetStep === 3 ? inspectEntryId : null,
+    docId: targetStep === 3 ? route.docId : null,
+    dossierMode: targetStep === 4 ? (extra?.dossierMode ?? 'dossier') : 'dossier',
+    drawer: null,
+    statsOpen: false,
+    ...extra,
+  });
+
+  const makeDatasetRoute = (ds: DatasetName): RouteState => ({
+    dataset: ds,
+    step: 1,
+    leadId: null,
+    directEntryId: null,
+    inspectEntryId: null,
+    docId: null,
+    dossierMode: 'dossier',
+    drawer: null,
+    statsOpen: false,
+  });
+
+  const handleSpaLink = (next: RouteState) => (e: React.MouseEvent) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    navigate(next);
+  };
+
   const handleSelectLead = (lead: Lead) => {
-    setActiveLead(lead);
-    setDirectEntryId(null);
     resetCaseDraft();
-    setStep(2);
+    navigate(
+      makeStepRoute(2, {
+        leadId: lead.lead_id,
+        directEntryId: null,
+      }),
+    );
+  };
+
+  const handleInspectCachedLead = (lead: Lead) => {
+    const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+    resetCaseDraft();
+    if (primary) {
+      setCitedTxIds([primary]);
+      navigate(
+        makeStepRoute(3, {
+          leadId: lead.lead_id,
+          directEntryId: null,
+          inspectEntryId: primary,
+          docId: null,
+        }),
+      );
+    } else {
+      navigate(
+        makeStepRoute(2, {
+          leadId: lead.lead_id,
+          directEntryId: null,
+        }),
+      );
+    }
   };
 
   const handleInvestigateDirectEntry = (entryId: string) => {
-    setActiveLead(null);
-    setDirectEntryId(entryId);
-    setInspectEntryId(entryId);
     resetCaseDraft();
-    setStep(2);
+    navigate(
+      makeStepRoute(2, {
+        leadId: null,
+        directEntryId: entryId,
+        inspectEntryId: entryId,
+        drawer: null,
+      }),
+    );
   };
 
   const handleClearLead = (leadId: string, note: string) => {
     persistCleared({ ...clearedLeads, [leadId]: note });
-    setActiveLead(null);
-    setStep(1);
+    navigate(makeStepRoute(1, { leadId: null, directEntryId: null }));
   };
 
   const handleRestoreCleared = (leadId: string) => {
@@ -143,9 +268,23 @@ export const App: React.FC = () => {
     persistCleared(next);
   };
 
+  const setDrawer = (nextDrawer: DrawerMode) => {
+    navigate((prev) => ({ ...prev, drawer: nextDrawer, statsOpen: false }));
+  };
+
+  const setStatsOpen = (open: boolean) => {
+    navigate((prev) => ({ ...prev, statsOpen: open, drawer: open ? null : prev.drawer }));
+  };
+
+  const handleDossierModeChange = (nextMode: DossierMode) => {
+    navigate((prev) => ({ ...prev, step: 4, dossierMode: nextMode }));
+  };
+
   const dsStatus = status?.datasets[dataset];
   const meteredUnits = dsStatus?.usage?.metered_units ?? overview?.usage?.metered_units ?? 0;
   const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
+
+  const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
 
   return (
     <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
@@ -154,30 +293,31 @@ export const App: React.FC = () => {
         <div className="mx-auto flex h-16 max-w-[1380px] items-center justify-between gap-4 px-5">
           {/* Brand + Engagement */}
           <div className="flex items-center gap-3">
-            <button
-              onClick={() => setStep(1)}
+            <a
+              href={buildUrl(homeRoute)}
+              onClick={handleSpaLink(homeRoute)}
               className="text-base font-semibold tracking-tight text-stone-900"
             >
               ForensicPulse
-            </button>
+            </a>
             <span className="hidden text-stone-300 sm:inline">/</span>
             <span className="hidden text-sm text-stone-500 sm:inline">
               {overview ? overview.company_name : 'Audit Clue Workspace'}
             </span>
           </div>
 
-          {/* Clean 4-Step Progress Stepper */}
+          {/* Clean 4-Step Progress Stepper (real <a> links with History API routing) */}
           <nav className="hidden items-center gap-1 md:flex" aria-label="Investigation steps">
             {STEPS.map((s) => {
               const active = step === s.num;
               const completed = step > s.num;
+              const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
               return (
-                <button
+                <a
                   key={s.num}
-                  onClick={() => {
-                    if (s.num === 4) setDossierInitialMode('dossier');
-                    setStep(s.num);
-                  }}
+                  href={buildUrl(target)}
+                  onClick={handleSpaLink(target)}
+                  aria-current={active ? 'page' : undefined}
                   className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition ${
                     active
                       ? 'bg-stone-900 font-medium text-white'
@@ -194,7 +334,7 @@ export const App: React.FC = () => {
                     {s.num}
                   </span>
                   <span>{s.label}</span>
-                </button>
+                </a>
               );
             })}
           </nav>
@@ -202,21 +342,21 @@ export const App: React.FC = () => {
           {/* Right: Dataset + Quiet Metered Counter + Utility Drawers */}
           <div className="flex items-center gap-2.5">
             <div className="flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-sm">
-              {(['practice', 'final'] as DatasetName[]).map((ds) => (
-                <button
-                  key={ds}
-                  onClick={() => {
-                    setDataset(ds);
-                    setStep(1);
-                    setActiveLead(null);
-                  }}
-                  className={`rounded-md px-2.5 py-0.5 font-medium capitalize transition ${
-                    dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
-                  }`}
-                >
-                  {ds}
-                </button>
-              ))}
+              {(['practice', 'final'] as DatasetName[]).map((ds) => {
+                const dsRoute = makeDatasetRoute(ds);
+                return (
+                  <a
+                    key={ds}
+                    href={buildUrl(dsRoute)}
+                    onClick={handleSpaLink(dsRoute)}
+                    className={`rounded-md px-2.5 py-0.5 font-medium capitalize transition ${
+                      dataset === ds ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
+                    }`}
+                  >
+                    {ds}
+                  </a>
+                );
+              })}
             </div>
 
             <div
@@ -229,17 +369,25 @@ export const App: React.FC = () => {
             </div>
 
             <button
-              onClick={() => setDrawer('ledger')}
-              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-sm font-medium text-stone-700 transition hover:border-stone-400"
+              onClick={() => setDrawer(drawer === 'ledger' ? null : 'ledger')}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-sm font-medium transition ${
+                drawer === 'ledger'
+                  ? 'border-stone-900 bg-stone-900 text-white'
+                  : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+              }`}
             >
-              <Database className="h-3.5 w-3.5 text-stone-500" />
+              <Database className={`h-3.5 w-3.5 ${drawer === 'ledger' ? 'text-stone-200' : 'text-stone-500'}`} />
               <span className="hidden lg:inline">Ledger</span>
             </button>
             <button
-              onClick={() => setDrawer('records')}
-              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-sm font-medium text-stone-700 transition hover:border-stone-400"
+              onClick={() => setDrawer(drawer === 'records' ? null : 'records')}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-sm font-medium transition ${
+                drawer === 'records'
+                  ? 'border-stone-900 bg-stone-900 text-white'
+                  : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+              }`}
             >
-              <BookOpen className="h-3.5 w-3.5 text-stone-500" />
+              <BookOpen className={`h-3.5 w-3.5 ${drawer === 'records' ? 'text-stone-200' : 'text-stone-500'}`} />
               <span className="hidden lg:inline">Records</span>
             </button>
           </div>
@@ -247,17 +395,22 @@ export const App: React.FC = () => {
 
         {/* Mobile Stepper */}
         <div className="flex justify-center gap-1 border-t border-stone-100 px-3 py-1.5 md:hidden">
-          {STEPS.map((s) => (
-            <button
-              key={s.num}
-              onClick={() => setStep(s.num)}
-              className={`rounded-full px-2.5 py-1 text-sm font-medium ${
-                step === s.num ? 'bg-stone-900 text-white' : 'text-stone-500'
-              }`}
-            >
-              {s.num}. {s.label}
-            </button>
-          ))}
+          {STEPS.map((s) => {
+            const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
+            return (
+              <a
+                key={s.num}
+                href={buildUrl(target)}
+                onClick={handleSpaLink(target)}
+                aria-current={step === s.num ? 'page' : undefined}
+                className={`rounded-full px-2.5 py-1 text-sm font-medium ${
+                  step === s.num ? 'bg-stone-900 text-white' : 'text-stone-500'
+                }`}
+              >
+                {s.num}. {s.label}
+              </a>
+            );
+          })}
         </div>
       </header>
 
@@ -296,19 +449,7 @@ export const App: React.FC = () => {
                 clearedLeads={clearedLeads}
                 loading={loading}
                 onSelectLead={handleSelectLead}
-                onInspectCachedLead={(lead) => {
-                  const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
-                  setActiveLead(lead);
-                  setDirectEntryId(null);
-                  resetCaseDraft();
-                  if (primary) {
-                    setInspectEntryId(primary);
-                    setCitedTxIds([primary]);
-                    setStep(3);
-                  } else {
-                    setStep(2);
-                  }
-                }}
+                onInspectCachedLead={handleInspectCachedLead}
                 onClearLead={handleClearLead}
                 onRestoreCleared={handleRestoreCleared}
                 onRefresh={() => loadDataset(dataset, true)}
@@ -321,12 +462,16 @@ export const App: React.FC = () => {
                 dataset={dataset}
                 lead={activeLead}
                 directEntryId={directEntryId}
-                onBack={() => setStep(1)}
+                onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
                 onClearLead={handleClearLead}
                 onProceedToInspect={(primaryId, selectedIds) => {
-                  setInspectEntryId(primaryId);
                   setCitedTxIds((prev) => Array.from(new Set([...prev, ...selectedIds])));
-                  setStep(3);
+                  navigate(
+                    makeStepRoute(3, {
+                      inspectEntryId: primaryId,
+                      docId: null,
+                    }),
+                  );
                 }}
                 onPBCFetched={() => loadDataset(dataset, false)}
                 onOpenRecords={() => setDrawer('records')}
@@ -337,6 +482,7 @@ export const App: React.FC = () => {
               <Step3InspectEvidence
                 dataset={dataset}
                 entryId={inspectEntryId}
+                selectedDocId={route.docId}
                 activeLead={activeLead}
                 staffList={staffList}
                 pinnedDocIds={pinnedDocIds}
@@ -353,12 +499,28 @@ export const App: React.FC = () => {
                 onUpdateAssessment={(pid, patch) =>
                   setAssessments((prev) => ({ ...prev, [pid]: patch }))
                 }
-                onSwitchEntry={(id) => setInspectEntryId(id)}
-                onBackToStep2={() => setStep(2)}
+                onSelectDoc={(docId) =>
+                  navigate((prev) => ({ ...prev, step: 3, inspectEntryId, docId }))
+                }
+                onSwitchEntry={(id) =>
+                  navigate(
+                    makeStepRoute(3, {
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  )
+                }
+                onBackToStep2={() =>
+                  navigate(
+                    makeStepRoute(2, {
+                      leadId: route.leadId,
+                      directEntryId: route.leadId ? null : inspectEntryId,
+                    }),
+                  )
+                }
                 onClearLead={handleClearLead}
                 onProceedToVerdict={() => {
-                  setDossierInitialMode('draft');
-                  setStep(4);
+                  navigate(makeStepRoute(4, { dossierMode: 'draft' }));
                 }}
               />
             )}
@@ -370,10 +532,16 @@ export const App: React.FC = () => {
                 initialTxIds={citedTxIds}
                 initialDocIds={pinnedDocIds}
                 assessments={assessments}
-                initialMode={dossierInitialMode}
+                initialMode={dossierMode}
+                onModeChange={handleDossierModeChange}
                 onInspectEntry={(id) => {
-                  setInspectEntryId(id);
-                  setStep(3);
+                  navigate(
+                    makeStepRoute(3, {
+                      leadId: null,
+                      inspectEntryId: id,
+                      docId: null,
+                    }),
+                  );
                 }}
                 onAccusationsChanged={() => loadDataset(dataset, false)}
                 onResetCaseDraft={resetCaseDraft}

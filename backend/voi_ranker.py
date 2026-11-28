@@ -1,0 +1,186 @@
+"""Adaptive Active-Feature-Acquisition (Empirical-Bayes VoI) Ranker for Minimal PBC Requests.
+
+Minimizes metered transaction units per culprit found across ANY unseen dataset (including 1M-row Finals
+with unknown mixes of fraud types) via three zero-overfit principles:
+  1. 1-Unit Probe Rule: Always request the single highest-VoI entry per entity cluster first.
+  2. Evidence & Culprit Propagation: Never re-pull leads whose entity/tx is already cleared, smoking-gun-ready,
+     or already tied to a confirmed culprit.
+  3. Empirical-Bayes Beta-Binomial Category Updating + Untested-Category Exploration:
+     Maintains a neutral Beta(2, 2) precision posterior per detector category updated online from real
+     probe outcomes (fraud_indicated vs likely_not_fraud), plus a diversity bonus for untested high-signal
+     categories so a noisy detector on an unseen Final company cannot hijack the PBC budget.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+
+def _canonical_entity_key(lead: dict[str, Any]) -> str:
+    ent = lead.get("involved_entities") or {}
+    if ent.get("supplier"):
+        return f"supplier:{str(ent['supplier']).strip().lower()}"
+    if ent.get("payee"):
+        return f"payee:{str(ent['payee']).strip().lower()}"
+    if ent.get("person_id"):
+        return f"person:{str(ent['person_id']).strip().lower()}"
+    if ent.get("employee_no"):
+        return f"emp:{str(ent['employee_no']).strip().lower()}"
+    return f"lead:{lead.get('lead_id', '')}"
+
+
+def apply_adaptive_voi_ranking(
+    leads: list[dict[str, Any]],
+    *,
+    verdict_by_tx: dict[str, dict[str, Any]],
+    confirmed_tx_ids: set[str],
+    confirmed_person_ids: set[str],
+    culprit_linked_entities: set[str] | None = None,
+) -> dict[str, Any]:
+    """Enrich leads with resolution_status + Empirical-Bayes voi_score and identify the optimal next 1-unit pull.
+
+    Args:
+        leads: Enriched leads list (each containing lead_id, category, score, recommended_pbc_ids, all_transaction_ids).
+        verdict_by_tx: Map of cached transaction_id -> evidence_verdict dict (status in fraud_indicated/likely_not_fraud/...).
+        confirmed_tx_ids: Transaction IDs already cited in a confirmed/standing accusation.
+        confirmed_person_ids: Person IDs (p-xxxxx) or employee_nos already accused & confirmed.
+        culprit_linked_entities: Optional canonical entity keys already proven tied to a confirmed culprit.
+    """
+    linked_entities = set(culprit_linked_entities or set())
+
+    # Pass 1: Classify every lead's current resolution state from ALREADY-RETRIEVED evidence (0 extra units!)
+    cat_hits: dict[str, float] = defaultdict(float)
+    cat_misses: dict[str, float] = defaultdict(float)
+    cat_pulls: dict[str, int] = defaultdict(int)
+    resolved_entity_keys: dict[str, str] = {}
+
+    for lead in leads:
+        cat = lead.get("category", "unknown")
+        ent_key = _canonical_entity_key(lead)
+        ent = lead.get("involved_entities") or {}
+        rec_ids = lead.get("recommended_pbc_ids") or []
+        all_ids = lead.get("all_transaction_ids") or []
+        tx_pool = list(dict.fromkeys(rec_ids + all_ids))
+
+        # Check if already confirmed culprit
+        pid = str(ent.get("person_id") or "").strip().lower()
+        emp = str(ent.get("employee_no") or "").strip().lower()
+        is_confirmed = (
+            any(tx in confirmed_tx_ids for tx in tx_pool)
+            or (pid and pid in confirmed_person_ids)
+            or (emp and emp in confirmed_person_ids)
+            or ent_key in linked_entities
+        )
+
+        # Inspect any cached verdict on this lead's transactions
+        verdicts = [verdict_by_tx[tx] for tx in tx_pool if tx in verdict_by_tx]
+        has_fraud_verdict = any(v.get("status") == "fraud_indicated" for v in verdicts)
+        has_cleared_verdict = (not has_fraud_verdict) and any(v.get("status") == "likely_not_fraud" for v in verdicts)
+        has_any_verdict = len(verdicts) > 0
+
+        if is_confirmed:
+            status = "confirmed_culprit"
+            cat_hits[cat] += 1.0
+            cat_pulls[cat] += 1
+            resolved_entity_keys[ent_key] = status
+        elif has_fraud_verdict:
+            status = "smoking_gun_ready"
+            cat_hits[cat] += 1.0
+            cat_pulls[cat] += 1
+            resolved_entity_keys[ent_key] = status
+        elif has_cleared_verdict:
+            status = "cleared_by_evidence"
+            cat_misses[cat] += 1.0
+            cat_pulls[cat] += 1
+            resolved_entity_keys[ent_key] = status
+        elif has_any_verdict:
+            status = "pulled_needs_review"
+            cat_pulls[cat] += 1
+        else:
+            status = "pending"
+
+        lead["resolution_status"] = status
+        lead["entity_key"] = ent_key
+
+    # Pass 2: Propagate entity-level resolutions across any remaining sibling leads targeting the same entity
+    for lead in leads:
+        if lead["resolution_status"] == "pending":
+            sibling_status = resolved_entity_keys.get(lead["entity_key"])
+            if sibling_status in ("confirmed_culprit", "smoking_gun_ready", "cleared_by_evidence"):
+                lead["resolution_status"] = sibling_status
+
+    # Pass 3: Compute well-calibrated Empirical-Bayes Beta(5, 5) posterior precision per category.
+    # A moderate prior prevents a single miss from burying a Critical (96) category under Medium (85) leads,
+    # while 2+ consecutive misses in a noisy category cleanly shift budget to fresh high-signal categories.
+    ALPHA_0 = 5.0
+    BETA_0 = 5.0
+    cat_posteriors: dict[str, dict[str, Any]] = {}
+    all_cats = {l.get("category", "unknown") for l in leads}
+    for cat in sorted(all_cats):
+        a = ALPHA_0 + 1.0 * cat_hits[cat]
+        b = BETA_0 + 1.0 * cat_misses[cat]
+        p = a / (a + b)
+        cat_posteriors[cat] = {
+            "posterior_precision": round(p, 3),
+            "hits": int(cat_hits[cat]),
+            "misses": int(cat_misses[cat]),
+            "pulls": int(cat_pulls[cat]),
+        }
+
+    # Pass 4: Compute Value-of-Information (VoI) score for every lead
+    pending_candidates: list[dict[str, Any]] = []
+    for lead in leads:
+        cat = lead.get("category", "unknown")
+        base = float(lead.get("score") or 0)
+        st = lead["resolution_status"]
+        post = cat_posteriors[cat]
+        p_c = post["posterior_precision"]
+        pulls_c = post["pulls"]
+
+        if st == "pending":
+            # Neutral p_c=0.5 -> multiplier 1.00; bounded adjustment (±15%) preserves base detector calibration
+            # while smoothly throttling noisy categories and rewarding productive ones.
+            eb_mult = 0.85 + 0.30 * p_c
+            # Untested-category exploration bonus sweeps the #1 Critical lead of EVERY distinct fraud category first!
+            explore_bonus = 5.0 if (pulls_c == 0 and base >= 90) else (2.0 if pulls_c == 0 and base >= 85 else 0.0)
+            voi = round(base * eb_mult + explore_bonus, 2)
+            lead["voi_score"] = voi
+            lead["voi_reason"] = (
+                f"Untested category exploration (+{explore_bonus:.1f}) · prior p={p_c:.0%}"
+                if explore_bonus > 0
+                else f"Empirical-Bayes posterior p={p_c:.0%} ({post['hits']} hits / {post['misses']} cleared in {cat})"
+            )
+            if lead.get("recommended_pbc_ids"):
+                pending_candidates.append(lead)
+        elif st == "smoking_gun_ready":
+            lead["voi_score"] = 0.0
+            lead["voi_reason"] = "Smoking gun already verified in retrieved documents — 0 more units needed; ready to accuse."
+        elif st == "confirmed_culprit":
+            lead["voi_score"] = 0.0
+            lead["voi_reason"] = "Already linked to a confirmed accusation — skip to save PBC units."
+        elif st == "cleared_by_evidence":
+            lead["voi_score"] = 0.0
+            lead["voi_reason"] = "Already cleared by exculpatory evidence — 0 more units needed."
+        else:
+            lead["voi_score"] = round(base * 0.5, 2)
+            lead["voi_reason"] = "1st probe retrieved; review documents before deciding whether a 2nd unit is justified."
+
+    pending_candidates.sort(key=lambda l: (-l["voi_score"], -float(l.get("score") or 0), -float(l.get("materiality") or 0)))
+    next_pull = None
+    if pending_candidates:
+        top = pending_candidates[0]
+        next_pull = {
+            "lead_id": top["lead_id"],
+            "title": top["title"],
+            "category": top["category"],
+            "entry_id": top["recommended_pbc_ids"][0],
+            "voi_score": top["voi_score"],
+            "voi_reason": top["voi_reason"],
+            "cost_units": 1,
+        }
+
+    return {
+        "next_recommended_pull": next_pull,
+        "category_posteriors": cat_posteriors,
+        "pending_leads_count": len(pending_candidates),
+    }

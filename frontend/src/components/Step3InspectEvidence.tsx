@@ -30,6 +30,7 @@ export interface PersonAssessment {
 interface Props {
   dataset: DatasetName;
   entryId: string;
+  selectedDocId?: string | null;
   activeLead: Lead | null;
   staffList: StaffMember[];
   pinnedDocIds: string[];
@@ -38,6 +39,7 @@ interface Props {
   onTogglePinDoc: (docId: string) => void;
   onAddCitedTx: (txId: string) => void;
   onUpdateAssessment: (personId: string, patch: PersonAssessment) => void;
+  onSelectDoc?: (docId: string) => void;
   onSwitchEntry: (entryId: string) => void;
   onBackToStep2: () => void;
   onClearLead: (leadId: string, note: string) => void;
@@ -50,6 +52,7 @@ const fmtMoney = (n: number) =>
 export const Step3InspectEvidence: React.FC<Props> = ({
   dataset,
   entryId,
+  selectedDocId,
   activeLead,
   staffList,
   pinnedDocIds,
@@ -58,6 +61,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   onTogglePinDoc,
   onAddCitedTx,
   onUpdateAssessment,
+  onSelectDoc,
   onSwitchEntry,
   onBackToStep2,
   onClearLead,
@@ -141,7 +145,8 @@ export const Step3InspectEvidence: React.FC<Props> = ({
         setDetail(res);
         onAddCitedTx(res.entry.entry_id);
         const sorted = [...res.documents].sort((a, b) => (b.red_flags?.length || 0) - (a.red_flags?.length || 0));
-        setSelectedDoc(sorted[0] || null);
+        const fromUrl = selectedDocId ? res.documents.find((d) => d.document_id === selectedDocId) : null;
+        setSelectedDoc(fromUrl || sorted[0] || null);
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -153,6 +158,17 @@ export const Step3InspectEvidence: React.FC<Props> = ({
       active = false;
     };
   }, [dataset, entryId]);
+
+  useEffect(() => {
+    if (!detail) return;
+    if (selectedDocId) {
+      const found = detail.documents.find((d) => d.document_id === selectedDocId);
+      if (found) setSelectedDoc(found);
+    } else if (detail.documents.length > 0) {
+      const sorted = [...detail.documents].sort((a, b) => (b.red_flags?.length || 0) - (a.red_flags?.length || 0));
+      setSelectedDoc(sorted[0] || null);
+    }
+  }, [selectedDocId, detail]);
 
   // Build deduplicated list of people tied to this entry + its PBC documents
   const involvedPeople = useMemo(() => {
@@ -249,6 +265,16 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   }
 
   const suspectSelected = Object.values(assessments).some((a) => a.status === 'suspect');
+  const verdict = detail.evidence_verdict;
+
+  const jumpToDocument = (docId?: string | null) => {
+    if (!docId) return;
+    const doc = detail.documents.find((d) => d.document_id === docId);
+    if (doc) {
+      setSelectedDoc(doc);
+      onSelectDoc?.(doc.document_id);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-[1320px] space-y-5 pb-20">
@@ -275,6 +301,109 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           <ArrowLeft className="h-3.5 w-3.5" /> Request another entry
         </button>
       </div>
+
+      {/* Top Glass-Box Forensic Verdict & Exculpatory Checklist */}
+      {verdict && verdict.status !== 'no_documents' && (
+        <div
+          className={`rounded-xl border p-4 sm:p-5 space-y-3.5 ${
+            verdict.status === 'fraud_indicated'
+              ? 'border-rose-200 bg-rose-50/70'
+              : verdict.status === 'likely_not_fraud'
+                ? 'border-emerald-200 bg-emerald-50/70'
+                : 'border-amber-200 bg-amber-50/60'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              {verdict.status === 'fraud_indicated' ? (
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
+              ) : verdict.status === 'likely_not_fraud' ? (
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              )}
+              <div className="min-w-0">
+                <h2
+                  className={`text-base font-semibold ${
+                    verdict.status === 'fraud_indicated'
+                      ? 'text-rose-900'
+                      : verdict.status === 'likely_not_fraud'
+                        ? 'text-emerald-950'
+                        : 'text-amber-950'
+                  }`}
+                >
+                  {verdict.headline}
+                </h2>
+                <p
+                  className={`mt-1 text-sm leading-relaxed ${
+                    verdict.status === 'fraud_indicated'
+                      ? 'text-rose-900/90'
+                      : verdict.status === 'likely_not_fraud'
+                        ? 'text-emerald-900/90'
+                        : 'text-amber-900/90'
+                  }`}
+                >
+                  {verdict.summary}
+                </p>
+              </div>
+            </div>
+
+            {verdict.status === 'likely_not_fraud' && activeLead && (
+              <button
+                type="button"
+                onClick={() => onClearLead(activeLead.lead_id, verdict.summary)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-800 px-3.5 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-emerald-900"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Clear Lead (Not Fraud)
+              </button>
+            )}
+          </div>
+
+          {verdict.checks.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {verdict.checks.map((chk) => {
+                const clickable = Boolean(chk.document_id);
+                return (
+                  <div
+                    key={chk.code}
+                    onClick={() => jumpToDocument(chk.document_id)}
+                    className={`rounded-lg border bg-white/90 p-3 text-sm transition ${
+                      chk.status === 'fail'
+                        ? 'border-rose-200'
+                        : chk.status === 'pass'
+                          ? 'border-emerald-200/80'
+                          : 'border-amber-200'
+                    } ${clickable ? 'cursor-pointer hover:border-stone-400 hover:shadow-xs' : ''}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      {chk.status === 'fail' ? (
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      ) : chk.status === 'pass' ? (
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      ) : (
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-stone-900">{chk.label}</div>
+                        <p className="mt-0.5 text-xs leading-relaxed text-stone-600">{chk.detail}</p>
+                        {chk.filename && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 font-mono text-[11px] text-stone-500">
+                            <FileText className="h-3 w-3 shrink-0" />
+                            <span className="truncate underline decoration-stone-300 underline-offset-2">
+                              {chk.filename}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Split Workspace */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -388,7 +517,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                   return (
                     <div
                       key={doc.document_id}
-                      onClick={() => setSelectedDoc(doc)}
+                      onClick={() => {
+                        setSelectedDoc(doc);
+                        onSelectDoc?.(doc.document_id);
+                      }}
                       className={`flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 transition ${
                         active ? 'bg-stone-100' : 'hover:bg-stone-50'
                       }`}

@@ -25,6 +25,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   ghost_payroll: 'Payroll Outlier',
   duplicate_payment: 'Duplicate Invoice Payment',
   doa_violation: 'Authority & Approval Override',
+  spoofed_wire: 'Exclusive Unlisted Direct Wire',
   expense_anomaly: 'Expense Claim Structuring',
   rush_payment: 'Expedited Supplier Payment',
   period_end_revenue: 'Period-End Revenue Cutoff',
@@ -139,6 +140,11 @@ export function formatLeadDetails(lead: Lead): FormattedLead {
         lead.involved_entities?.outside_delegation === false
           ? `${entityName} held an active written delegation on the posting dates, so this pattern may be an innocent look-alike unless funds went to a personal account.`
           : `${entityName} had no active written delegation covering these posting dates in the delegations register, indicating an approval override outside normal workflow.`;
+      break;
+    case 'spoofed_wire':
+      step1Title = 'Exclusive Unlisted Direct Wires Found';
+      step2Title = 'Compared Against Peer Wire Sharing & Disclosures';
+      step2Detail = `${entityName} exclusively prepared every direct wire to an unlisted, undisclosed payee on a single expense account outside delegation windows, breaking peer-sharing norms.`;
       break;
     case 'duplicate_payment':
       step1Title = 'Identical-Amount Invoices with Altered Numbers';

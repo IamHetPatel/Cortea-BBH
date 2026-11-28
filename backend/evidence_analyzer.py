@@ -142,7 +142,7 @@ RED_FLAG_RULES = [
     ),
     (
         "rush_pressure",
-        re.compile(r"Please prioritise|pay\s+today|quick\s+payment|delivered direct to the line", re.I),
+        re.compile(r"pay\s+today|quick\s+payment|delivered direct to the line|signed the receipts myself", re.I),
         "Pressure to expedite payment / bypass stores",
     ),
     (
@@ -355,8 +355,8 @@ class EvidenceAnalyzer:
             fn = d["filename"]
             txt = (d.get("parsed") or {}).get("text", "")
             if fn.startswith("registry_extract-"):
-                me = re.search(r"Entity\s*\n\s*([^\n]+)", txt)
-                ma = re.search(r"Registered address\s*\n\s*([^\n]+)", txt)
+                me = re.search(r"Entity\s*(?:\|\s*|\n\s*)([^\n|]+)", txt)
+                ma = re.search(r"Registered address\s*(?:\|\s*|\n\s*)([^\n|]+)", txt)
                 if me:
                     reg_entity = me.group(1).strip()
                 if ma:
@@ -366,7 +366,10 @@ class EvidenceAnalyzer:
                 ma_name = re.search(r"(?:Payee name as keyed|Account holder)\s*\n\s*([^\n]+)", txt)
                 ma_addr = re.search(r"(?:Address as keyed|Holder address)\s*\n\s*([^\n]+)", txt)
                 ma_src = re.search(r"Set up from\s*\n\s*([^\n]+)", txt)
+                ma_ent = re.search(r"Account entered on that payment by\s*\n\s*([^\n]+)", txt)
                 if ma_acct and ma_addr:
+                    ent_raw = ma_ent.group(1).strip() if ma_ent else ""
+                    ent_pid_m = re.search(r"p-\d+", ent_raw) if "none recorded" not in ent_raw.lower() else None
                     payee_records.append(
                         {
                             "doc_id": d["document_id"],
@@ -375,6 +378,8 @@ class EvidenceAnalyzer:
                             "name": ma_name.group(1).strip() if ma_name else "",
                             "addr": ma_addr.group(1).strip(),
                             "setup_from": ma_src.group(1).strip() if ma_src else "",
+                            "entered_by_pid": ent_pid_m.group(0) if ent_pid_m else "",
+                            "entered_by_raw": ent_raw,
                         }
                     )
 
@@ -424,22 +429,71 @@ class EvidenceAnalyzer:
                             }
                         )
 
-            # 4b. Check if AP supplier bank account address disagrees with its corporate registry_extract address!
+            # 4b. Check if payee bank account address disagrees with its corporate registry_extract address!
             if reg_norm and not score_address_match(pr["addr"], reg_addr)["is_match"]:
                 key = ("addr_mismatch", pr["acct"])
                 if key not in seen_keys:
                     seen_keys.add(key)
+                    entered_emp = self._staff_by_pid.get(pr.get("entered_by_pid", "")) if pr.get("entered_by_pid") else None
+                    entered_note = f" Account manually entered by {pr['entered_by_raw']}." if entered_emp else ""
+                    finding: dict[str, Any] = {
+                        "code": "payee_address_mismatch",
+                        "severity": "smoking_gun",
+                        "label": f"HIJACKED/MISMATCHED PAYEE ADDRESS: {pr['acct']} ({pr['addr']}) != {reg_entity} registry ({reg_addr})",
+                        "detail": (
+                            f"Remittance account {pr['acct']} (keyed as '{pr['name']}', set up from '{pr['setup_from'] or 'unknown'}') "
+                            f"lists address '{pr['addr']}', which disagrees with '{reg_entity}' registered address '{reg_addr}'.{entered_note}"
+                        ),
+                        "document_id": pr["doc_id"],
+                        "filename": pr["filename"],
+                    }
+                    if entered_emp:
+                        finding["linked_person"] = entered_emp
+                    findings.append(finding)
+        return findings
+
+    def _check_spoofed_approval_override(self, fn: str, text: str) -> list[dict[str, Any]]:
+        """Smoking gun #6: Detect out-of-workflow journal approval override or spoofed 'approved as <other>'!"""
+        findings = []
+        if fn.startswith("entry_change_history-"):
+            for m in re.finditer(
+                r"([^\n,]+?\((p-\d+)\)),([^,\n]+),manual_journals,approval,[^,\n]*,approved as (p-\d+)",
+                text,
+                re.I,
+            ):
+                actor_raw, actor_pid, tx_ref, spoofed_pid = m.group(1).strip(), m.group(2), m.group(3).strip(), m.group(4)
+                actor_emp = self._staff_by_pid.get(actor_pid)
+                spoofed_emp = self._staff_by_pid.get(spoofed_pid)
+                spoofed_lbl = f"{spoofed_emp['name']} ({spoofed_pid})" if spoofed_emp else spoofed_pid
+                if actor_pid != spoofed_pid:
                     findings.append(
                         {
-                            "code": "payee_address_mismatch",
+                            "code": "spoofed_approval_override",
                             "severity": "smoking_gun",
-                            "label": f"HIJACKED/MISMATCHED PAYEE ADDRESS: {pr['acct']} ({pr['addr']}) != {reg_entity} registry ({reg_addr})",
+                            "label": f"SPOOFED MANAGER APPROVAL OUTSIDE WORKFLOW: {actor_raw} approved {tx_ref} as {spoofed_lbl}",
                             "detail": (
-                                f"Remittance account {pr['acct']} (keyed as '{pr['name']}', set up from '{pr['setup_from'] or 'unknown'}') "
-                                f"lists address '{pr['addr']}', which disagrees with '{reg_entity}' registered address '{reg_addr}'."
+                                f"Change history proves {actor_raw} overrode workflow approval on {tx_ref} "
+                                f"and recorded approval under another person's identity ({spoofed_lbl})."
                             ),
-                            "document_id": pr["doc_id"],
-                            "filename": pr["filename"],
+                            "linked_person": actor_emp,
+                        }
+                    )
+        elif fn.startswith("journal_voucher-"):
+            if re.search(r"Approval route\s*[,|:]\s*override", text, re.I):
+                m_rec = re.search(r"Approval recorded by\s*[,|:]\s*([^\n,|]+?\((p-\d+)\))", text, re.I)
+                m_app = re.search(r"Approved by\s*[,|:]\s*([^\n,|]+?\((p-\d+)\))", text, re.I)
+                if m_rec and m_app and m_rec.group(2) != m_app.group(2):
+                    actor_emp = self._staff_by_pid.get(m_rec.group(2))
+                    findings.append(
+                        {
+                            "code": "spoofed_approval_override",
+                            "severity": "smoking_gun",
+                            "label": f"WORKFLOW APPROVAL OVERRIDE: {m_rec.group(1).strip()} recorded override approval as {m_app.group(1).strip()}",
+                            "detail": (
+                                f"Journal voucher shows Approval route = override with Approval recorded by "
+                                f"{m_rec.group(1).strip()} under Approver {m_app.group(1).strip()}."
+                            ),
+                            "linked_person": actor_emp,
                         }
                     )
         return findings
@@ -485,6 +539,8 @@ class EvidenceAnalyzer:
             flags.extend(self._check_registry_staff_match(text))
         if fn.startswith("payment_instruction-"):
             flags.extend(self._check_manual_payment_account_override(text))
+        if fn.startswith("entry_change_history-") or fn.startswith("journal_voucher-"):
+            flags.extend(self._check_spoofed_approval_override(fn, text))
 
         accts = sorted(set(RE_ACCT.findall(text)))
         pids = sorted(set(RE_PID.findall(text)))
@@ -531,19 +587,38 @@ class EvidenceAnalyzer:
                 }
             )
 
+        has_bank_notice = False
+        has_dup_override = False
+        has_manual_acct = False
         for d in tx_docs:
             fn = d["filename"]
             txt = (d.get("parsed") or {}).get("text", "")
-            if fn.startswith("personnel_file-") and any(k in txt.lower() for k in ("severance", "rehire", "leave of absence")):
+            low = txt.lower()
+            if fn.startswith("vendor_change_history-") and "none recorded" not in low:
+                has_bank_notice = True
+            if fn.startswith("entry_change_history-") and "bank_notice" in low:
+                has_bank_notice = True
+            if (fn.startswith("entry_change_history-") and "dup_check,flagged,overridden" in low) or (
+                fn.startswith("ap_voucher-") and re.search(r"duplicate\s+check\s+result\s*[\n:]\s*overridden", txt, re.I)
+            ):
+                has_dup_override = True
+            if fn.startswith("payment_instruction-") and re.search(
+                r"Beneficiary account keyed manually by\s*[\n:]\s*(?!None\b)", txt, re.I
+            ):
+                has_manual_acct = True
+
+            if (fn.startswith("personnel_file-") or fn.startswith("entry_change_history-")) and any(
+                k in low for k in ("severance", "rehire", "leave of absence", "resignation_withdrawn", "resignation withdrawn")
+            ):
                 traps.append(
                     {
                         "type": "lookalike_warning",
                         "code": "legit_hr_action",
-                        "label": "Documented HR action on personnel file (severance / rehire)",
-                        "detail": "Personnel file records an authorized HR severance or rehire event — check HR approval reference before suspecting ghost payroll.",
+                        "label": "Documented HR action on personnel file (severance / rehire / withdrawn resignation)",
+                        "detail": "HR records document an authorized severance, rehire, or withdrawn resignation — verify before suspecting ghost payroll.",
                     }
                 )
-            if fn.startswith("claim_form-") and "no receipt required" in txt.lower():
+            if fn.startswith("claim_form-") and "no receipt required" in low:
                 traps.append(
                     {
                         "type": "lookalike_warning",
@@ -552,7 +627,420 @@ class EvidenceAnalyzer:
                         "detail": "Round-dollar daily travel allowances do not require receipts under policy; compare receipts only against receipted lines.",
                     }
                 )
-        return traps
+            if fn.startswith("entry_correspondence-") and (
+                "bills each stage of the order" in low or "both stages are complete" in low
+            ):
+                traps.append(
+                    {
+                        "type": "lookalike_warning",
+                        "code": "stage_billing",
+                        "label": "Legitimate stage billing confirmed in correspondence",
+                        "detail": "Internal correspondence explains that the supplier bills equal instalments across stages of the same order — not a fraudulent duplicate.",
+                    }
+                )
+            if fn.startswith("contract_file-") and "advance_billing" in low:
+                traps.append(
+                    {
+                        "type": "lookalike_warning",
+                        "code": "advance_billing_contract",
+                        "label": "Signed advance-billing customer contract on file",
+                        "detail": "Customer contract authorizes advance billing before shipment under POL-REV.",
+                    }
+                )
+
+        if has_dup_override and not has_bank_notice and not has_manual_acct:
+            traps.append(
+                {
+                    "type": "lookalike_warning",
+                    "code": "dup_override_no_diversion",
+                    "label": "Duplicate check overridden, but NO bank diversion occurred",
+                    "detail": (
+                        "AP overrode the duplicate check without any bank detail change notice or manual beneficiary edit. "
+                        "When duplicate funds go to the legitimate supplier's unchanged bank account with zero employee benefit, "
+                        "it is an operational keying error — NOT employee fraud."
+                    ),
+                }
+            )
+
+        # Deduplicate traps by code
+        seen_traps: set[str] = set()
+        uniq_traps = []
+        for t in traps:
+            if t["code"] not in seen_traps:
+                seen_traps.add(t["code"])
+                uniq_traps.append(t)
+        return uniq_traps
+
+    def evaluate_evidence_verdict(
+        self,
+        entry_detail: dict[str, Any],
+        tx_docs: list[dict[str, Any]],
+        smoking_guns: list[dict[str, Any]],
+        traps: list[dict[str, str]],
+        person_attributions: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Glass-box verdict & exculpatory checklist explaining clearly WHY an entry IS or IS NOT fraud."""
+        if not tx_docs:
+            return {
+                "status": "no_documents",
+                "headline": "No Supporting Documents Requested Yet",
+                "summary": "Request supporting documents in Stage 2 to verify bank ownership, approvals, and delivery before drawing a conclusion.",
+                "checks": [],
+            }
+
+        entry = entry_detail["entry"]
+        doa = entry_detail["doa_check"]
+        checks: list[dict[str, Any]] = []
+
+        # Index key documents in this bundle
+        doc_by_prefix: dict[str, dict[str, Any]] = {}
+        for d in tx_docs:
+            prefix = d["filename"].split("-")[0]
+            doc_by_prefix.setdefault(prefix, d)
+
+        reg_doc = doc_by_prefix.get("registry_extract")
+        vch_doc = doc_by_prefix.get("vendor_change_history")
+        pay_instr_doc = doc_by_prefix.get("payment_instruction")
+        acct_doc = doc_by_prefix.get("account_holder") or doc_by_prefix.get("payee_setup")
+        gr_doc = doc_by_prefix.get("goods_receipt")
+        claim_doc = doc_by_prefix.get("claim_form")
+        pers_doc = doc_by_prefix.get("personnel_file")
+        ch_doc = doc_by_prefix.get("entry_change_history")
+        corr_doc = doc_by_prefix.get("entry_correspondence")
+        disp_doc = doc_by_prefix.get("dispatch_record")
+        contract_doc = doc_by_prefix.get("contract_file")
+
+        sg_codes = {sg.get("code", "") for sg in smoking_guns}
+
+        # 1. Bank Account Integrity Check (AP / General wires / Payroll)
+        bank_fail_sgs = [
+            sg for sg in smoking_guns
+            if sg.get("code") in ("payee_address_mismatch", "employee_home_address_match", "payroll_account_match", "manual_payment_account_override")
+        ]
+        bank_notice_present = any(
+            "bank_notice" in ((d.get("parsed") or {}).get("text", "").lower())
+            or (d["filename"].startswith("vendor_change_history-") and "none recorded" not in ((d.get("parsed") or {}).get("text", "").lower()))
+            for d in tx_docs
+        )
+        if bank_fail_sgs or bank_notice_present:
+            primary_sg = bank_fail_sgs[0] if bank_fail_sgs else None
+            checks.append(
+                {
+                    "code": "bank_integrity",
+                    "status": "fail",
+                    "label": "Bank Account Diverted or Mismatched",
+                    "detail": primary_sg["detail"] if primary_sg else "Supplier bank details were changed via bank_notice on file.",
+                    "document_id": (primary_sg or {}).get("document_id") or (vch_doc or acct_doc or {}).get("document_id"),
+                    "filename": (primary_sg or {}).get("filename") or (vch_doc or acct_doc or {}).get("filename"),
+                }
+            )
+        elif acct_doc or vch_doc or pay_instr_doc:
+            acct_txt = ((acct_doc or {}).get("parsed") or {}).get("text", "")
+            reg_txt = ((reg_doc or {}).get("parsed") or {}).get("text", "")
+            m_acct = re.search(r"Account\s*\n\s*(ACCT-\d+)", acct_txt)
+            m_holder = re.search(r"(?:Account holder|Payee name as keyed)\s*\n\s*([^\n]+)", acct_txt)
+            m_addr = re.search(r"(?:Holder address|Address as keyed)\s*(?:\|\s*|\n\s*)([^\n|]+)", acct_txt)
+            m_reg_addr = re.search(r"Registered address\s*(?:\|\s*|\n\s*)([^\n|]+)", reg_txt)
+            addr_verified = bool(m_addr and m_reg_addr and score_address_match(m_addr.group(1), m_reg_addr.group(1))["is_match"])
+            acct_str = m_acct.group(1) if m_acct else "remittance account"
+            holder_str = m_holder.group(1).strip() if m_holder else "the registered payee"
+            parts = []
+            if vch_doc and "none recorded" in ((vch_doc.get("parsed") or {}).get("text", "").lower()):
+                parts.append("no bank change notice recorded")
+            if pay_instr_doc and "none recorded" in ((pay_instr_doc.get("parsed") or {}).get("text", "").lower()):
+                parts.append("no manual beneficiary override on payment run")
+            if addr_verified:
+                parts.append(f"{acct_str} ({holder_str}) address matches corporate registry")
+            elif m_acct:
+                parts.append(f"paid to {acct_str} ({holder_str})")
+            checks.append(
+                {
+                    "code": "bank_integrity",
+                    "status": "pass",
+                    "label": "Bank Account Unchanged & Verified",
+                    "detail": ("Funds went to the legitimate account on file: " + "; ".join(parts) + ".") if parts else "No bank diversion or manual beneficiary override detected.",
+                    "document_id": (acct_doc or vch_doc or pay_instr_doc)["document_id"],
+                    "filename": (acct_doc or vch_doc or pay_instr_doc)["filename"],
+                }
+            )
+
+        # 2. Counterparty Ownership / Related-Party Check
+        if "employee_owns_entity" in sg_codes or "employee_home_address_match" in sg_codes:
+            sg = next(s for s in smoking_guns if s.get("code") in ("employee_owns_entity", "employee_home_address_match"))
+            checks.append(
+                {
+                    "code": "counterparty_legitimacy",
+                    "status": "fail",
+                    "label": "Undisclosed Employee Link to Counterparty",
+                    "detail": sg["detail"],
+                    "document_id": sg.get("document_id") or (reg_doc or {}).get("document_id"),
+                    "filename": sg.get("filename") or (reg_doc or {}).get("filename"),
+                }
+            )
+        elif reg_doc:
+            reg_txt = (reg_doc.get("parsed") or {}).get("text", "")
+            m_ent = re.search(r"Entity\s*(?:\|\s*|\n\s*)([^\n|]+)", reg_txt)
+            m_inc = re.search(r"Incorporated on\s*(?:\|\s*|\n\s*)([^\n|]+)", reg_txt)
+            ent_name = m_ent.group(1).strip() if m_ent else "Counterparty"
+            inc_str = f" (incorporated {m_inc.group(1).strip()})" if m_inc else ""
+            checks.append(
+                {
+                    "code": "counterparty_legitimacy",
+                    "status": "pass",
+                    "label": "Independent Registered Company",
+                    "detail": f"{ent_name}{inc_str} is an active third-party entity with no company employees listed as owners or officers.",
+                    "document_id": reg_doc["document_id"],
+                    "filename": reg_doc["filename"],
+                }
+            )
+
+        # 3. Physical Delivery / Substance Check (Goods Receipt, Dispatch, Stage Billing, Advance Billing)
+        if gr_doc:
+            gr_txt = (gr_doc.get("parsed") or {}).get("text", "")
+            is_goods_gr = bool(re.search(r"(?:^|\n)\s*goods\s*(?:\n|$)|Category[\s.:|]+goods\b", gr_txt, re.I))
+            no_stores = "stores log entry" in gr_txt.lower() and "none recorded" in gr_txt.lower()
+            if is_goods_gr and no_stores:
+                checks.append(
+                    {
+                        "code": "delivery_substance",
+                        "status": "fail",
+                        "label": "Missing Warehouse Stores Log",
+                        "detail": "Physical goods receipt was signed off without any corresponding warehouse stores intake log entry.",
+                        "document_id": gr_doc["document_id"],
+                        "filename": gr_doc["filename"],
+                    }
+                )
+            elif is_goods_gr:
+                checks.append(
+                    {
+                        "code": "delivery_substance",
+                        "status": "pass",
+                        "label": "Physical Goods Logged by Warehouse Stores",
+                        "detail": "Goods receipt includes an independent warehouse stores log entry confirming physical delivery.",
+                        "document_id": gr_doc["document_id"],
+                        "filename": gr_doc["filename"],
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "code": "delivery_substance",
+                        "status": "pass",
+                        "label": "Service Delivery Accepted (No Warehouse Log Required)",
+                        "detail": "Category is services (no physical warehouse stores intake applies); acceptance is recorded on file.",
+                        "document_id": gr_doc["document_id"],
+                        "filename": gr_doc["filename"],
+                    }
+                )
+        elif disp_doc:
+            disp_txt = (disp_doc.get("parsed") or {}).get("text", "")
+            checks.append(
+                {
+                    "code": "delivery_substance",
+                    "status": "pass" if "none recorded" not in disp_txt.lower() else "caution",
+                    "label": "Warehouse Shipment Confirmed" if "none recorded" not in disp_txt.lower() else "No Shipment Logged Yet",
+                    "detail": "Warehouse dispatch log confirms physical shipment of goods." if "none recorded" not in disp_txt.lower() else "Check whether advance-billing or bill-and-hold contract covers this invoice.",
+                    "document_id": disp_doc["document_id"],
+                    "filename": disp_doc["filename"],
+                }
+            )
+
+        if any(t["code"] == "stage_billing" for t in traps) and corr_doc:
+            checks.append(
+                {
+                    "code": "stage_billing_ok",
+                    "status": "pass",
+                    "label": "Stage Billing Confirmed",
+                    "detail": "Correspondence confirms the supplier bills equal instalments across completed stages of the same order.",
+                    "document_id": corr_doc["document_id"],
+                    "filename": corr_doc["filename"],
+                }
+            )
+        if any(t["code"] == "advance_billing_contract" for t in traps) and contract_doc:
+            checks.append(
+                {
+                    "code": "advance_billing_ok",
+                    "status": "pass",
+                    "label": "Advance-Billing Contract on File",
+                    "detail": "Signed customer contract permits advance billing prior to shipment under POL-REV.",
+                    "document_id": contract_doc["document_id"],
+                    "filename": contract_doc["filename"],
+                }
+            )
+
+        # 4. Expense Receipt / Payroll HR / Approval Workflow Integrity
+        if claim_doc:
+            if "receipt_overstatement" in sg_codes:
+                sg = next(s for s in smoking_guns if s.get("code") == "receipt_overstatement")
+                checks.append(
+                    {
+                        "code": "receipt_match",
+                        "status": "fail",
+                        "label": "Claim Exceeds Supporting Receipts",
+                        "detail": sg["detail"],
+                        "document_id": claim_doc["document_id"],
+                        "filename": claim_doc["filename"],
+                    }
+                )
+            elif "receipt_needs_visual_review" in sg_codes:
+                checks.append(
+                    {
+                        "code": "receipt_match",
+                        "status": "caution",
+                        "label": "Receipt Image Needs Manual Check",
+                        "detail": "One or more image receipts could not be parsed automatically — inspect the original image before concluding.",
+                        "document_id": claim_doc["document_id"],
+                        "filename": claim_doc["filename"],
+                    }
+                )
+            else:
+                per_diem_note = " (excluding policy per-diem allowance that requires no receipt)" if any(t["code"] == "per_diem_allowance" for t in traps) else ""
+                checks.append(
+                    {
+                        "code": "receipt_match",
+                        "status": "pass",
+                        "label": "Expense Claim Matches Receipts",
+                        "detail": f"Claimed total matches supporting receipt(s) within policy tolerance{per_diem_note}.",
+                        "document_id": claim_doc["document_id"],
+                        "filename": claim_doc["filename"],
+                    }
+                )
+
+        if "spoofed_approval_override" in sg_codes:
+            sg = next(s for s in smoking_guns if s.get("code") == "spoofed_approval_override")
+            checks.append(
+                {
+                    "code": "approval_integrity",
+                    "status": "fail",
+                    "label": "Spoofed / Out-of-Workflow Approval Override",
+                    "detail": sg["detail"],
+                    "document_id": sg.get("document_id") or (ch_doc or {}).get("document_id"),
+                    "filename": sg.get("filename") or (ch_doc or {}).get("filename"),
+                }
+            )
+        elif doa.get("self_approved") and doa.get("active_delegations"):
+            dl = doa["active_delegations"][0]
+            checks.append(
+                {
+                    "code": "approval_integrity",
+                    "status": "pass",
+                    "label": "Covered by Written Delegation",
+                    "detail": f"Self-approval occurred inside an active written delegation from {dl['from']} ({dl['valid_from']} to {dl['valid_to']}, {dl['scope']}).",
+                    "document_id": (ch_doc or {}).get("document_id"),
+                    "filename": (ch_doc or {}).get("filename"),
+                }
+            )
+        elif doa.get("self_approved") and not doa.get("active_delegations"):
+            checks.append(
+                {
+                    "code": "approval_integrity",
+                    "status": "fail",
+                    "label": "Unauthorized Self-Approval Outside Delegation",
+                    "detail": f"{entry['preparer']} self-approved this entry on {entry['posting_date']} with no active written delegation.",
+                    "document_id": (ch_doc or {}).get("document_id"),
+                    "filename": (ch_doc or {}).get("filename"),
+                }
+            )
+
+        if pers_doc and any(t["code"] == "legit_hr_action" for t in traps) and not smoking_guns:
+            checks.append(
+                {
+                    "code": "hr_action_ok",
+                    "status": "pass",
+                    "label": "Authorized HR Action Documented",
+                    "detail": "Personnel file and HR change history document an approved severance, rehire, or withdrawn resignation.",
+                    "document_id": pers_doc["document_id"],
+                    "filename": pers_doc["filename"],
+                }
+            )
+
+        # Operational anomaly note (explains WHY it was flagged initially, without calling it fraud!)
+        if any(t["code"] == "dup_override_no_diversion" for t in traps):
+            checks.append(
+                {
+                    "code": "operational_dup_override",
+                    "status": "caution",
+                    "label": "Operational Error Only: AP Duplicate Check Overridden",
+                    "detail": (
+                        f"AP clerk ({entry.get('preparer') or 'AP'}) overrode the duplicate warning under normal role permissions, "
+                        "resulting in a duplicate payment to the supplier's own unchanged bank account — careless process, not personal fraud."
+                    ),
+                    "document_id": (ch_doc or doc_by_prefix.get("ap_voucher") or {}).get("document_id"),
+                    "filename": (ch_doc or doc_by_prefix.get("ap_voucher") or {}).get("filename"),
+                }
+            )
+
+        # 5. Personal Financial Benefit Gate
+        strong_suspects = [p for p in person_attributions if p["classification"] == "strong_suspect"]
+        beneficiaries = [p for p in person_attributions if p["benefit"]]
+        if strong_suspects or beneficiaries:
+            names = ", ".join(f"{p['name']} ({p['person_id']})" for p in (strong_suspects or beneficiaries)[:2])
+            checks.append(
+                {
+                    "code": "personal_benefit",
+                    "status": "fail",
+                    "label": f"Employee Personal Benefit & Knowledge Linked: {names}",
+                    "detail": (strong_suspects or beneficiaries)[0]["benefit"][0],
+                    "document_id": smoking_guns[0].get("document_id") if smoking_guns else None,
+                    "filename": smoking_guns[0].get("filename") if smoking_guns else None,
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "code": "personal_benefit",
+                    "status": "pass",
+                    "label": "No Employee Personal Financial Gain",
+                    "detail": "Zero evidence that any employee received funds, owned the counterparty, or diverted a bank account.",
+                    "document_id": None,
+                    "filename": None,
+                }
+            )
+
+        # Final Verdict Classification
+        fail_checks = [c for c in checks if c["status"] == "fail"]
+        pass_checks = [c for c in checks if c["status"] == "pass"]
+
+        if fail_checks or strong_suspects:
+            top_names = ", ".join(f"{p['name']} ({p['person_id']})" for p in strong_suspects[:2])
+            reasons = "; ".join(c["label"] for c in fail_checks[:2])
+            return {
+                "status": "fraud_indicated",
+                "headline": "Fraud Indicators Confirmed — Smoking-Gun Evidence Found",
+                "summary": (
+                    f"{top_names + ': ' if top_names else ''}{reasons}. "
+                    "Verify the failed checks below and pin the supporting documents before drafting an accusation."
+                ),
+                "checks": checks,
+            }
+
+        if len(pass_checks) >= 2 and not fail_checks:
+            caution_note = ""
+            if any(c["code"] == "operational_dup_override" for c in checks):
+                caution_note = (
+                    "Although the AP duplicate check was overridden on this invoice, "
+                )
+            elif any(t["code"] == "valid_delegation_active" for t in traps):
+                caution_note = "Although this entry was self-approved, it fell under a valid written delegation and "
+            elif any(t["code"] == "disclosed_related_party" for t in traps):
+                caution_note = "This supplier relationship was formally disclosed in disclosures/all.csv and "
+            passed_labels = ", ".join(c["label"].lower() for c in pass_checks[:3])
+            return {
+                "status": "likely_not_fraud",
+                "headline": "Likely Not Fraud — Operational Error or Innocent Look-Alike",
+                "summary": (
+                    f"{caution_note}all key integrity checks passed ({passed_labels}). "
+                    "Do NOT accuse an employee here unless another transaction shows personal gain — you can safely mark this lead as cleared."
+                ),
+                "checks": checks,
+            }
+
+        return {
+            "status": "needs_review",
+            "headline": "Auditor Review Needed — No Smoking Gun Proven Yet",
+            "summary": "No direct personal financial gain has been proven in these documents yet. Review the source records below before deciding whether to clear or investigate further.",
+            "checks": checks,
+        }
 
     def compute_person_attribution(
         self,
@@ -615,10 +1103,14 @@ class EvidenceAnalyzer:
             for pid in set(RE_PID.findall(txt)):
                 ensure_person(pid)
 
-            # Change history: bank_notice, record creation, approval override, vendor onboarding request
+            # Change history: bank_notice, record creation, approval override / spoofed approval, vendor onboarding request
             if fn.startswith("entry_change_history-"):
-                for m in re.finditer(r"[^\n]*\((p-\d+)\)[^\n]*(bank_notice|people,record,-,created|approval route,override|created at request of (p-\d+))", txt, re.I):
-                    actor = m.group(3) or m.group(1)
+                for m in re.finditer(
+                    r"[^\n]*\((p-\d+)\)[^\n]*(bank_notice|people,record,-,created|approval route,override|manual_journals,approval,[^,\n]*,approved as (p-\d+)|created at request of (p-\d+))",
+                    txt,
+                    re.I,
+                ):
+                    actor = m.group(4) or m.group(1)
                     action = m.group(2).lower()
                     p = ensure_person(actor)
                     if not p:
@@ -630,12 +1122,41 @@ class EvidenceAnalyzer:
                     elif "people,record,-,created" in action:
                         p["knowledge"].append("Created new employee record in HR system")
                         p["doc_types_implicating"].add("change_history")
+                    elif "manual_journals,approval" in action:
+                        spoofed_pid = m.group(3)
+                        if spoofed_pid and spoofed_pid != actor:
+                            p["knowledge"].append(f"Overrode manual journal workflow and spoofed approval as {spoofed_pid}")
+                        else:
+                            p["knowledge"].append("Overrode manual journal approval outside normal workflow")
+                        p["doc_types_implicating"].add("change_history")
                     elif "approval route,override" in action:
                         p["knowledge"].append("Overrode journal approval route outside normal workflow")
                         p["doc_types_implicating"].add("change_history")
                     elif "created at request of" in action:
                         p["knowledge"].append("Requested onboarding of this supplier")
                         p["doc_types_implicating"].add("change_history")
+
+            # Journal voucher workflow override ('Approval route,override' + 'Approval recorded by')
+            if fn.startswith("journal_voucher-") and re.search(r"Approval route\s*[,|:]\s*override", txt, re.I):
+                m_rec = re.search(r"Approval recorded by\s*[,|:]\s*[^\n,|]*\((p-\d+)\)", txt, re.I)
+                m_app = re.search(r"Approved by\s*[,|:]\s*[^\n,|]*\((p-\d+)\)", txt, re.I)
+                if m_rec:
+                    p = ensure_person(m_rec.group(1))
+                    if p:
+                        if m_app and m_app.group(1) != m_rec.group(1):
+                            p["knowledge"].append(f"Recorded out-of-workflow override approval under {m_app.group(1)}'s name on journal voucher")
+                        else:
+                            p["knowledge"].append("Recorded out-of-workflow override approval on journal voucher")
+                        p["doc_types_implicating"].add("journal_voucher")
+
+            # Payee setup: manual account entry on a mismatched/diverted payee
+            if fn.startswith("payee_setup-"):
+                m_ent = re.search(r"Account entered on that payment by\s*\n\s*[^\n]*\((p-\d+)\)", txt, re.I)
+                if m_ent and any(sg.get("code") in ("payee_address_mismatch", "payroll_account_match", "employee_home_address_match") for sg in smoking_guns):
+                    p = ensure_person(m_ent.group(1))
+                    if p:
+                        p["knowledge"].append("Manually keyed beneficiary bank account on payee setup record")
+                        p["doc_types_implicating"].add("payee_setup")
 
             # Goods receipt signed with NO stores log entry
             if fn.startswith("goods_receipt-") and "Stores log entry" in txt and "None recorded" in txt:
@@ -650,6 +1171,10 @@ class EvidenceAnalyzer:
             if fn.startswith("entry_correspondence-"):
                 ai = (d.get("parsed") or {}).get("ai_analysis") or {}
                 for sig in ai.get("suspicious_signals") or []:
+                    q_low = (sig.get("quote") or "").lower()
+                    # Ignore routine supply-chain payment-run queries ("holding the following delivery")
+                    if "holding the following delivery" in q_low and "direct to the line" not in q_low:
+                        continue
                     for pid in sig.get("person_ids") or []:
                         p = ensure_person(pid)
                         if p:
@@ -659,7 +1184,7 @@ class EvidenceAnalyzer:
                 if not ai:
                     for m_em in re.finditer(r"([A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+)\s*\((p-\d+)\)\s*202\d-[^\n]+\n[^\n]+\n[^\n]+\n([^\n]+)", txt):
                         body = m_em.group(3)
-                        if re.search(r"prioritise|pay today|quick payment|delivered direct to the line|signed the receipts myself", body, re.I):
+                        if re.search(r"pay today|quick payment|delivered direct to the line|signed the receipts myself", body, re.I):
                             p = ensure_person(m_em.group(2))
                             if p:
                                 p["knowledge"].append(f"Sent email pressuring payment or bypassing stores: “{body[:90]}”")
