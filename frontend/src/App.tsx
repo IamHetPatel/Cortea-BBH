@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpen, CloudDownload, Database } from 'lucide-react';
-import { api } from './api';
+import { BookOpen, CloudDownload, Database, LogOut, ShieldCheck } from 'lucide-react';
+import { api, setAuthToken, setUnauthorizedHandler } from './api';
+import { AuditorLogin } from './components/AuditorLogin';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
 import { Step2RequestPBC } from './components/Step2RequestPBC';
@@ -19,6 +20,8 @@ import {
   type StepNum,
 } from './router';
 import type {
+  AuditorUser,
+  AuthConfig,
   DatasetName,
   Lead,
   NextRecommendedPull,
@@ -94,6 +97,10 @@ export const App: React.FC = () => {
   const inspectEntryId = route.inspectEntryId || lastInspectEntryId || DEFAULT_INSPECT_ENTRY;
   const dossierMode = route.dossierMode;
 
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+  const [auditor, setAuditor] = useState<AuditorUser | null>(null);
+
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -103,6 +110,56 @@ export const App: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuditor(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [cfgRes, meRes] = await Promise.allSettled([api.auth.getConfig(), api.auth.me()]);
+        if (!active) return;
+        if (cfgRes.status === 'fulfilled') {
+          setAuthConfig(cfgRes.value);
+        }
+        if (meRes.status === 'fulfilled' && meRes.value.authenticated) {
+          setAuditor(meRes.value.user);
+        } else {
+          setAuditor(null);
+        }
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAuthenticated = useCallback((user: AuditorUser, accessToken: string) => {
+    setAuthToken(accessToken);
+    setAuditor(user);
+    setError(null);
+  }, []);
+
+  const handleSignOut = async () => {
+    try {
+      await api.auth.logout();
+    } catch {
+      // clear local state regardless
+    } finally {
+      setAuthToken(null);
+      setAuditor(null);
+      setStatus(null);
+      setOverview(null);
+      setLeads([]);
+    }
+  };
 
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
@@ -166,8 +223,9 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!auditor) return;
     loadDataset(dataset);
-  }, [dataset, loadDataset]);
+  }, [auditor, dataset, loadDataset]);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -298,6 +356,18 @@ export const App: React.FC = () => {
   const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
   const dossiersRoute = makeStepRoute(4, { dossierMode: 'dossier', leadId: null, directEntryId: null });
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] text-sm text-stone-500">
+        Checking auditor session...
+      </div>
+    );
+  }
+
+  if (!auditor) {
+    return <AuditorLogin authConfig={authConfig} onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
       {/* Calm, Minimal Header */}
@@ -399,6 +469,29 @@ export const App: React.FC = () => {
               <BookOpen className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Records</span>
             </button>
+
+            <div className="ml-1 flex items-center gap-1.5 border-l border-stone-200 pl-2">
+              <span
+                title={`Signed in as ${auditor.name} (${auditor.role})`}
+                className="hidden items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-700 xl:inline-flex"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <span className="max-w-[120px] truncate font-medium">{auditor.name}</span>
+                <span className="rounded bg-stone-200/80 px-1 py-0.2 text-[10px] font-medium uppercase tracking-wide text-stone-600">
+                  Auditor
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
+            </div>
           </div>
         </div>
 

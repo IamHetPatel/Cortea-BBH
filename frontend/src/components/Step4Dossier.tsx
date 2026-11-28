@@ -63,7 +63,7 @@ export const Step4Dossier: React.FC<Props> = ({
       (previewDoc.content_type || '').toLowerCase().includes('html') || /\.html?$/i.test(previewDoc.filename);
     if (!isHtml) return;
     let active = true;
-    fetch(api.documentRawUrl(dataset, previewDoc.document_id))
+    fetch(api.documentRawUrl(dataset, previewDoc.document_id), { credentials: 'include' })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((raw) => {
         if (!active) return;

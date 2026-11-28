@@ -88,7 +88,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
     const isHtml = ct.includes('html') || /\.html?$/i.test(selectedDoc.filename);
     if (!isHtml) return;
     let active = true;
-    fetch(api.documentRawUrl(dataset, selectedDoc.document_id))
+    fetch(api.documentRawUrl(dataset, selectedDoc.document_id), { credentials: 'include' })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((raw) => {
         if (!active) return;

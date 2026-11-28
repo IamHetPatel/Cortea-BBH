@@ -1,22 +1,88 @@
 import type {
   Accusation,
+  AuditorUser,
+  AuthConfig,
   DatasetName,
   EntryDetail,
   EvidenceGraph,
   LeadsResponse,
   LedgerEntry,
+  OAuthAuthorizeResponse,
+  OAuthTokenResponse,
+  OAuthVerifyResponse,
   OverviewData,
   PBCDocument,
   StaffMember,
   SystemStatus,
+  VonageChannel,
 } from './types';
 
-async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+let _accessToken: string | null = null;
+let _onUnauthorized: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  _accessToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return _accessToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  _onUnauthorized = handler;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let str = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    str += String.fromCharCode(bytes[i]);
+  }
+  return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function generatePkcePair(): Promise<{
+  verifier: string;
+  challenge: string;
+  method: 'S256' | 'plain';
+  state: string;
+}> {
+  const randomBytes = new Uint8Array(32);
+  const stateBytes = new Uint8Array(16);
+  window.crypto.getRandomValues(randomBytes);
+  window.crypto.getRandomValues(stateBytes);
+  const verifier = toBase64Url(randomBytes);
+  const state = toBase64Url(stateBytes);
+
+  if (window.crypto?.subtle) {
+    const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+    return {
+      verifier,
+      challenge: toBase64Url(new Uint8Array(digest)),
+      method: 'S256',
+      state,
+    };
+  }
+  return { verifier, challenge: verifier, method: 'plain', state };
+}
+
+async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEvent?: boolean }): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  if (_accessToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${_accessToken}`;
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    credentials: 'include',
     ...init,
+    headers,
   });
   if (!res.ok) {
+    if (res.status === 401 && !opts?.skipAuthEvent && !url.startsWith('/api/auth/')) {
+      _accessToken = null;
+      _onUnauthorized?.();
+    }
     let msg = `HTTP ${res.status}`;
     try {
       const data = await res.json();
@@ -30,6 +96,61 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  auth: {
+    getConfig: () => apiFetch<AuthConfig>('/api/auth/config', undefined, { skipAuthEvent: true }),
+
+    me: () => apiFetch<{ authenticated: boolean; user: AuditorUser }>('/api/auth/me', undefined, { skipAuthEvent: true }),
+
+    authorize: (payload: {
+      name: string;
+      email?: string;
+      phone?: string;
+      channel?: VonageChannel;
+      state?: string;
+      code_challenge?: string;
+      code_challenge_method?: 'S256' | 'plain';
+    }) =>
+      apiFetch<OAuthAuthorizeResponse>(
+        '/api/auth/oauth/authorize',
+        { method: 'POST', body: JSON.stringify(payload) },
+        { skipAuthEvent: true },
+      ),
+
+    resend: (payload: { request_id: string; state?: string; channel?: VonageChannel }) =>
+      apiFetch<OAuthAuthorizeResponse>(
+        '/api/auth/oauth/resend',
+        { method: 'POST', body: JSON.stringify(payload) },
+        { skipAuthEvent: true },
+      ),
+
+    verify: (payload: { request_id: string; state?: string; code: string }) =>
+      apiFetch<OAuthVerifyResponse>(
+        '/api/auth/oauth/verify',
+        { method: 'POST', body: JSON.stringify(payload) },
+        { skipAuthEvent: true },
+      ),
+
+    exchangeToken: (payload: { grant_type?: 'authorization_code'; code: string; code_verifier?: string }) =>
+      apiFetch<OAuthTokenResponse>(
+        '/api/auth/oauth/token',
+        {
+          method: 'POST',
+          body: JSON.stringify({ grant_type: 'authorization_code', ...payload }),
+        },
+        { skipAuthEvent: true },
+      ),
+
+    devSkip: (payload?: { name?: string; email?: string }) =>
+      apiFetch<OAuthTokenResponse>(
+        '/api/auth/dev-skip',
+        { method: 'POST', body: JSON.stringify(payload || {}) },
+        { skipAuthEvent: true },
+      ),
+
+    logout: () =>
+      apiFetch<{ status: string }>('/api/auth/logout', { method: 'POST' }, { skipAuthEvent: true }),
+  },
+
   getStatus: () => apiFetch<SystemStatus>('/api/status'),
 
   syncDataset: (ds: DatasetName, rebuild = false) =>

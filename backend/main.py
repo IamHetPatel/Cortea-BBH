@@ -6,12 +6,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend.auth import auth_router, require_auditor
 from backend.config import settings
 from backend.dataset_loader import DatasetStore
 from backend.evidence_analyzer import EvidenceAnalyzer
@@ -27,11 +28,16 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(auth_router)
+
+# Every platform API route below requires an authenticated Auditor session
+protected = APIRouter(dependencies=[Depends(require_auditor)])
 
 # Per-dataset in-memory caches for fast interactive UX
 _LEADS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
@@ -100,7 +106,7 @@ def health() -> dict[str, Any]:
     return {"status": "ok", "service": "ForensicPulse", "version": "1.0.0"}
 
 
-@app.get("/api/status")
+@protected.get("/api/status")
 def get_status() -> dict[str, Any]:
     datasets: dict[str, Any] = {}
     for ds in ("practice", "final"):
@@ -142,7 +148,7 @@ def get_status() -> dict[str, Any]:
     }
 
 
-@app.post("/api/datasets/{dataset}/sync")
+@protected.post("/api/datasets/{dataset}/sync")
 def sync_dataset(dataset: str, rebuild: bool = False) -> dict[str, Any]:
     """Download free ledger.csv.gz + records.zip and build DuckDB index (works live when Final releases!)."""
     ds = _validate_dataset(dataset)
@@ -165,7 +171,7 @@ def sync_dataset(dataset: str, rebuild: bool = False) -> dict[str, Any]:
     }
 
 
-@app.get("/api/datasets/{dataset}/overview")
+@protected.get("/api/datasets/{dataset}/overview")
 def get_overview(dataset: str) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -205,7 +211,7 @@ def get_overview(dataset: str) -> dict[str, Any]:
     }
 
 
-@app.get("/api/datasets/{dataset}/statistics")
+@protected.get("/api/datasets/{dataset}/statistics")
 def get_ledger_statistics(dataset: str) -> dict[str, Any]:
     """Comprehensive zero-cost statistics computed directly over the initial CSV ledger."""
     ds = _validate_dataset(dataset)
@@ -218,7 +224,7 @@ def get_ledger_statistics(dataset: str) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Forensic Leads Triage
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/leads")
+@protected.get("/api/datasets/{dataset}/leads")
 def list_leads(
     dataset: str,
     category: str = Query("", description="Filter by category"),
@@ -325,7 +331,7 @@ def list_leads(
 # ------------------------------------------------------------------
 # 1M-Row Ledger Explorer & Entry Detail
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/ledger")
+@protected.get("/api/datasets/{dataset}/ledger")
 def search_ledger(
     dataset: str,
     q: str = "",
@@ -366,7 +372,7 @@ def search_ledger(
     return res
 
 
-@app.get("/api/datasets/{dataset}/entries/{entry_id}")
+@protected.get("/api/datasets/{dataset}/entries/{entry_id}")
 def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -432,7 +438,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Free Company Records Browser
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/records")
+@protected.get("/api/datasets/{dataset}/records")
 def list_records(dataset: str, q: str = "") -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -443,7 +449,7 @@ def list_records(dataset: str, q: str = "") -> dict[str, Any]:
     return {"dataset": ds, "total": len(files), "records": files}
 
 
-@app.get("/api/datasets/{dataset}/records/file")
+@protected.get("/api/datasets/{dataset}/records/file")
 def read_record_file(dataset: str, path: str = Query(..., description="Relative path inside records/")) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -456,7 +462,7 @@ def read_record_file(dataset: str, path: str = Query(..., description="Relative 
 # ------------------------------------------------------------------
 # Metered PBC Cache-First Endpoints (Cost Preview + Fetch)
 # ------------------------------------------------------------------
-@app.post("/api/datasets/{dataset}/pbc/preview")
+@protected.post("/api/datasets/{dataset}/pbc/preview")
 def preview_pbc_cost(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     client = _get_client(ds)
@@ -474,7 +480,7 @@ def preview_pbc_cost(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
     }
 
 
-@app.post("/api/datasets/{dataset}/pbc")
+@protected.post("/api/datasets/{dataset}/pbc")
 def fetch_pbc(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -498,7 +504,7 @@ def fetch_pbc(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Evidence Locker (Cached PBC Documents + Raw Preview Streaming)
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/documents")
+@protected.get("/api/datasets/{dataset}/documents")
 def list_documents(dataset: str, q: str = "", flagged_only: bool = False) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -532,7 +538,7 @@ def list_documents(dataset: str, q: str = "", flagged_only: bool = False) -> dic
     return {"dataset": ds, "total": len(items), "documents": items}
 
 
-@app.get("/api/datasets/{dataset}/documents/{document_id}")
+@protected.get("/api/datasets/{dataset}/documents/{document_id}")
 def get_document_detail(dataset: str, document_id: str) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -551,7 +557,7 @@ def get_document_detail(dataset: str, document_id: str) -> dict[str, Any]:
     }
 
 
-@app.post("/api/datasets/{dataset}/documents/{document_id}/analyze")
+@protected.post("/api/datasets/{dataset}/documents/{document_id}/analyze")
 def analyze_document_ai(dataset: str, document_id: str, force: bool = False) -> dict[str, Any]:
     """Invoke Gemini Vision (for scans/images) or semantic email/contract analysis on demand and cache in SQLite."""
     ds = _validate_dataset(dataset)
@@ -569,7 +575,7 @@ def analyze_document_ai(dataset: str, document_id: str, force: bool = False) -> 
     }
 
 
-@app.get("/api/datasets/{dataset}/documents/{document_id}/raw")
+@protected.get("/api/datasets/{dataset}/documents/{document_id}/raw")
 def stream_document_raw(dataset: str, document_id: str) -> Any:
     ds = _validate_dataset(dataset)
     client = _get_client(ds)
@@ -586,7 +592,7 @@ def stream_document_raw(dataset: str, document_id: str) -> Any:
 # ------------------------------------------------------------------
 # Interactive Entity Link Graph & Staff Directory
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/graph")
+@protected.get("/api/datasets/{dataset}/graph")
 def get_evidence_graph(
     dataset: str,
     tx_ids: str = Query("", description="Optional comma-separated transaction IDs to scope graph"),
@@ -625,7 +631,7 @@ def get_evidence_graph(
     }
 
 
-@app.get("/api/datasets/{dataset}/staff")
+@protected.get("/api/datasets/{dataset}/staff")
 def list_staff(dataset: str, q: str = "") -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -649,7 +655,7 @@ def list_staff(dataset: str, q: str = "") -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Glass-Box Live Telemetry (Visualizes HOW the 17 Detectors & Smoking Guns Work!)
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/glassbox")
+@protected.get("/api/datasets/{dataset}/glassbox")
 def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
     """Returns live DuckDB chart datasets proving visually how leads & smoking guns separate from normal noise."""
     ds = _validate_dataset(dataset)
@@ -884,7 +890,7 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
 # ------------------------------------------------------------------
 # Accusations Lifecycle & Presentation Mode (Conclusion -> Source)
 # ------------------------------------------------------------------
-@app.get("/api/datasets/{dataset}/accusations")
+@protected.get("/api/datasets/{dataset}/accusations")
 def list_accusations(dataset: str) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -943,7 +949,7 @@ def list_accusations(dataset: str) -> dict[str, Any]:
     return data
 
 
-@app.post("/api/datasets/{dataset}/accusations/draft")
+@protected.post("/api/datasets/{dataset}/accusations/draft")
 def draft_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
@@ -956,7 +962,7 @@ def draft_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
     )
 
 
-@app.post("/api/datasets/{dataset}/accusations")
+@protected.post("/api/datasets/{dataset}/accusations")
 def submit_accusation(dataset: str, body: AccuseRequestBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     client = _get_client(ds)
@@ -972,7 +978,7 @@ def submit_accusation(dataset: str, body: AccuseRequestBody) -> dict[str, Any]:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
 
 
-@app.delete("/api/datasets/{dataset}/accusations/{accusation_id}")
+@protected.delete("/api/datasets/{dataset}/accusations/{accusation_id}")
 def withdraw_accusation(dataset: str, accusation_id: str) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     client = _get_client(ds)
@@ -981,6 +987,8 @@ def withdraw_accusation(dataset: str, accusation_id: str) -> dict[str, Any]:
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
 
+
+app.include_router(protected)
 
 # ------------------------------------------------------------------
 # Serve Built Frontend SPA (if frontend/dist exists)

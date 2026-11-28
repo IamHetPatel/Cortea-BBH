@@ -12,6 +12,19 @@ from backend.main import app
 client = TestClient(app)
 
 
+def _authenticate_auditor() -> None:
+    # Unauthenticated access to protected endpoints must be blocked
+    unauth = TestClient(app)
+    assert unauth.get("/api/status").status_code == 401
+    # Authenticate test client as an Auditor
+    r = client.post("/api/auth/dev-skip", json={"name": "E2E Test Auditor"})
+    assert r.status_code == 200
+    assert r.json()["user"]["role"] == "auditor"
+
+
+_authenticate_auditor()
+
+
 def test_health_and_status() -> None:
     r = client.get("/api/health")
     assert r.status_code == 200
