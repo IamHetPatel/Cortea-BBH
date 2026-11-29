@@ -620,11 +620,24 @@ def extract_token_from_request(request: Request) -> str | None:
     return None
 
 
+_LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}   # "testclient" = FastAPI TestClient
+
+
+def _is_local_client(request: Request) -> bool:
+    return (request.client.host if request.client else "") in _LOCAL_CLIENTS
+
+
 def require_auditor(request: Request) -> AuditorUser:
     """FastAPI dependency enforcing an authenticated Auditor session on every protected route."""
     token = extract_token_from_request(request)
     if not token:
-        if auth_service._cfg.auth_dev_skip_enabled and not auth_service.get_public_config().get("vonage_configured"):
+        # Local development without Vonage credentials: a browser on this machine is signed in automatically.
+        # Network visitors still get 401, the same rule as the dev-skip button below.
+        if (
+            auth_service._cfg.auth_dev_skip_enabled
+            and not auth_service.get_public_config().get("vonage_configured")
+            and _is_local_client(request)
+        ):
             now = int(time.time())
             user = AuditorUser(
                 sub="auditor:local-dev",
@@ -691,7 +704,12 @@ def oauth_token(body: OAuthTokenRequest, response: Response) -> dict[str, Any]:
 
 
 @auth_router.post("/dev-skip")
-def dev_skip_login(response: Response, body: DevSkipRequest | None = None) -> dict[str, Any]:
+def dev_skip_login(request: Request, response: Response, body: DevSkipRequest | None = None) -> dict[str, Any]:
+    # The side door opens only for a browser on this machine: a visitor reaching a shared or deployed instance
+    # over the network must sign in with Vonage. (Behind a reverse proxy every client looks local, so set
+    # AUTH_DEV_SKIP_ENABLED=false there.)
+    if not _is_local_client(request):
+        raise HTTPException(status_code=403, detail="Dev skip-auth is only available from this machine.")
     token, user = auth_service.issue_dev_skip_session(body or DevSkipRequest())
     auth_service.set_session_cookie(response, token)
     return {

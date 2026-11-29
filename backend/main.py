@@ -6,6 +6,7 @@ from backend import security_zen
 
 security_zen.bootstrap_zen()
 
+import logging
 import mimetypes
 import time
 from pathlib import Path
@@ -26,6 +27,8 @@ from backend.forensic_engine import ForensicEngine
 from backend.pbc_client import AuditClueClient, PBCClientError
 from backend.voi_ranker import apply_adaptive_voi_ranking
 
+log = logging.getLogger("forensicpulse")
+
 app = FastAPI(
     title="ForensicPulse — Audit Clue Investigation Workbench",
     version="1.2.0",
@@ -33,6 +36,23 @@ app = FastAPI(
 )
 
 security_zen.attach_fastapi_middleware(app)
+
+
+@app.middleware("http")
+async def _zen_identity(request, call_next):  # type: ignore[no-untyped-def]
+    """Tell Aikido Zen who is calling. Added after the Zen middleware, so it runs first (outer layer) and Zen's
+    per-user attack reports and rate limits see the signed-in auditor."""
+    if security_zen.is_active():
+        from backend.auth import auth_service, extract_token_from_request
+
+        token = extract_token_from_request(request)
+        if token:
+            try:
+                user = auth_service.verify_access_token(token)
+                security_zen.bind_auditor_identity(user.sub, user.name)
+            except Exception:  # noqa: BLE001 - an invalid token is handled by require_auditor
+                pass
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -89,7 +109,8 @@ def _get_leads(dataset: str, refresh: bool = False) -> list[dict[str, Any]]:
 # Request Models
 # ------------------------------------------------------------------
 class PBCRequestBody(BaseModel):
-    transaction_ids: list[str] = Field(..., min_length=1, max_length=25)
+    # Team rule: at most 3 entries per request (each entry is 1 unit; the client sends them one per POST).
+    transaction_ids: list[str] = Field(..., min_length=1, max_length=3)
     download_docs: bool = True
 
 
@@ -99,6 +120,8 @@ class AccuseRequestBody(BaseModel):
     transaction_ids: list[str] = Field(..., min_length=1)
     document_ids: list[str] = Field(..., min_length=1)
     reasoning: str = Field(..., min_length=10)
+    # A human may file past the server gate only by typing why (logged with the accusation).
+    override_reason: str | None = Field(None, max_length=2000)
 
 
 class DraftReasoningBody(BaseModel):
@@ -185,9 +208,12 @@ def get_status() -> dict[str, Any]:
 
 @protected.post("/api/dev/block-api")
 def set_block_api_requests(body: BlockApiBody) -> dict[str, Any]:
-    """Toggle strict outbound Audit Clue API kill switch so zero requests can leave the backend."""
-    settings.block_api_requests = bool(body.blocked)
-    return {"block_api_requests": settings.block_api_requests}
+    """Toggle the outbound Audit Clue kill switch; the value is kept in data/.block_api_requests across restarts."""
+    blocked = settings.set_block_api(bool(body.blocked))
+    out: dict[str, Any] = {"block_api_requests": blocked}
+    if blocked and not body.blocked:
+        out["note"] = "Still blocked: BLOCK_API_REQUESTS=true in the environment or .env forces the switch on."
+    return out
 
 
 @protected.post("/api/datasets/{dataset}/sync")
@@ -836,7 +862,13 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
     analyzer = EvidenceAnalyzer(store, client)
     graph = analyzer.build_evidence_graph()
 
-    # 1. Expense structuring cliff ($450-$499.99 non-round vs $500-$599.99)
+    # Limits come from the company's own policy files (or are inferred from the ledger), never from practice.
+    cliffs = store.policy_cliffs()
+    exp_lim = float(cliffs["expense_second_approval"])
+    goods_lim = float(cliffs["goods_auto_match_limit"])
+    band_lo, band_hi = round(exp_lim * 0.9, 2), round(exp_lim * 1.2, 2)
+
+    # 1. Expense structuring cliff (non-round claims in [0.9L, L) vs claims in [L, 1.2L), L = parsed limit)
     expense_cliff = [
         {
             "name": r[0],
@@ -856,17 +888,18 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
             SELECT
                 preparer,
                 preparer_id,
-                SUM(CASE WHEN amt >= 450 AND amt < 500 AND (amt - FLOOR(amt)) > 0.001 THEN 1 ELSE 0 END) AS u500,
-                SUM(CASE WHEN amt >= 500 AND amt < 600 THEN 1 ELSE 0 END) AS o500,
+                SUM(CASE WHEN amt >= ? AND amt < ? AND (amt - FLOOR(amt)) > 0.001 THEN 1 ELSE 0 END) AS u500,
+                SUM(CASE WHEN amt >= ? AND amt < ? THEN 1 ELSE 0 END) AS o500,
                 COUNT(*) AS tot_cnt,
                 ROUND(SUM(amt), 2) AS tot_amt,
-                MIN(CASE WHEN amt >= 450 AND amt < 500 AND (amt - FLOOR(amt)) > 0.001 THEN entry_id END) AS sample_eid
+                MIN(CASE WHEN amt >= ? AND amt < ? AND (amt - FLOOR(amt)) > 0.001 THEN entry_id END) AS sample_eid
             FROM ec
             GROUP BY preparer, preparer_id
-            HAVING SUM(CASE WHEN amt >= 450 AND amt < 500 AND (amt - FLOOR(amt)) > 0.001 THEN 1 ELSE 0 END) >= 3
+            HAVING SUM(CASE WHEN amt >= ? AND amt < ? AND (amt - FLOOR(amt)) > 0.001 THEN 1 ELSE 0 END) >= 3
             ORDER BY u500 DESC, tot_amt DESC
             LIMIT 10
-            """
+            """,
+            [band_lo, exp_lim, exp_lim, band_hi, band_lo, exp_lim, band_lo, exp_lim],
         )
     ]
 
@@ -918,7 +951,7 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
         )
     ]
 
-    # 3. Goods 3-way match failures (<$25k manually approved) payment lag vs count
+    # 3. Goods 3-way match failures (below the auto-match limit, manually approved) payment lag vs count
     three_way_match = [
         {
             "supplier": r[0],
@@ -934,7 +967,7 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
                        TRIM(REGEXP_EXTRACT(memo, '^(.*?)\\s+inv\\s+', 1)) AS supp, total_debit AS amt
                 FROM entries
                 WHERE source = 'Accounts Payable' AND memo LIKE '% inv %'
-                  AND total_debit < 25000 AND approver != ''
+                  AND total_debit < ? AND approver != ''
                   AND doc_num NOT LIKE '%R' AND doc_num NOT LIKE '%-1' AND doc_num NOT LIKE '%-A' AND doc_num NOT LIKE '%/2'
                   AND memo NOT LIKE 'Void duplicate%'
             ),
@@ -956,7 +989,8 @@ def get_glassbox_telemetry(dataset: str) -> dict[str, Any]:
             GROUP BY a.supp
             ORDER BY avg_lag ASC NULLS LAST, cnt DESC
             LIMIT 16
-            """
+            """,
+            [goods_lim],
         )
     ]
 
@@ -1158,8 +1192,32 @@ def preflight_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, An
 
 @protected.post("/api/datasets/{dataset}/accusations")
 def submit_accusation(dataset: str, body: AccuseRequestBody) -> dict[str, Any]:
+    """File an accusation, but only past the server-side gate (the UI's preflight is advice, this is the rule).
+
+    The gate: the accused matches a staff record, the 5-slot proof engine has an `accusable` case on the cited
+    entries, the evidence analyzer reports no blocker, and nobody with that id or name was already accused from
+    this app. Failing any of these answers 409 with the reasons, unless `override_reason` (20+ characters) is given;
+    an override is logged and recorded in ClickHouse telemetry.
+    """
     ds = _validate_dataset(dataset)
     client = _get_client(ds)
+    gate = _accusation_gate(ds, body.name, body.employee_id, body.transaction_ids, body.document_ids)
+    override = (body.override_reason or "").strip()
+    if not gate["allowed"]:
+        if len(override) < 20:
+            raise HTTPException(status_code=409, detail={
+                "code": gate["code"],
+                "message": gate["message"],
+                "blockers": gate["blockers"],
+                "engine_status": gate["engine_status"],
+            })
+        log.warning("accusation override on %s for %r: %s | blockers: %s", ds, body.name, override, gate["blockers"])
+        try:
+            clickhouse_analytics.log_telemetry_event(
+                dataset=ds, event_type="accusation_override", actor="auditor", elapsed_ms=0.0,
+                detail=f"{body.name}: {override}"[:160])
+        except Exception:  # noqa: BLE001 - telemetry must never block a filing decision
+            pass
     try:
         return client.accuse(
             name=body.name,
@@ -1170,6 +1228,54 @@ def submit_accusation(dataset: str, body: AccuseRequestBody) -> dict[str, Any]:
         )
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
+
+
+def _resolve_person_id(store: DatasetStore, employee_id: str | None, name: str) -> str | None:
+    """Map what the UI sends (person id, employee number or name) to the staff person id."""
+    eid = (employee_id or "").strip()
+    if eid.startswith("p-"):
+        return eid
+    wanted = " ".join((name or "").split()).casefold()
+    by_name = None
+    for s in store.get_staff_directory():
+        if eid and str(s.get("employee_no") or "") == eid:
+            return s.get("person_id")
+        if wanted and " ".join(str(s.get("name") or "").split()).casefold() == wanted:
+            by_name = by_name or s.get("person_id")
+    return by_name
+
+
+def _accusation_gate(
+    ds: str, name: str, employee_id: str | None, transaction_ids: list[str], document_ids: list[str]
+) -> dict[str, Any]:
+    store = _get_store(ds)
+    client = _get_client(ds)
+    blockers: list[str] = []
+    engine_status: str | None = None
+    prior = client.prior_accusations(employee_id=employee_id, name=name)
+    if prior:
+        when = ", ".join(str(p.get("created_at") or "")[:16] for p in prior[:3])
+        return {"allowed": False, "code": "already_accused", "engine_status": None,
+                "message": f"{name} was already accused from this app ({when}). Withdraw that one first or override.",
+                "blockers": [f"Earlier accusation {p.get('accusation_id')} is still standing." for p in prior[:3]]}
+    person_id = _resolve_person_id(store, employee_id, name) if store.is_ready() else None
+    if not person_id:
+        blockers.append(f"No staff record matches {name!r} / {employee_id!r}, so nothing can verify this person.")
+    else:
+        analyzer = EvidenceAnalyzer(store, client)
+        safety = analyzer.evaluate_accusation_safety(
+            person_id=person_id, transaction_ids=transaction_ids, document_ids=document_ids, require_multi_doc=False)
+        if safety.get("verdict") == "high_false_accusation_risk" or safety.get("blockers"):
+            blockers.extend(safety.get("blockers") or [f"Safety check verdict: {safety.get('verdict')}"])
+        engine_ver = het_engine.verify_accusation_with_engine(ds, person_id, transaction_ids)
+        engine_status = engine_ver.get("status")
+        if engine_status != "accusable":
+            blockers.append(f"5-slot proof engine: {engine_ver.get('summary') or engine_status}")
+    if not blockers:
+        return {"allowed": True, "code": None, "message": "", "blockers": [], "engine_status": engine_status}
+    return {"allowed": False, "code": "accusation_gate_blocked", "engine_status": engine_status,
+            "message": "The server gate did not pass; the reasons are listed. File anyway only with a written reason.",
+            "blockers": blockers}
 
 
 @protected.delete("/api/datasets/{dataset}/accusations/{accusation_id}")
@@ -1314,10 +1420,13 @@ def _build_accusation_proposal(
         require_multi_doc=require_multi_doc,
     )
     engine_ver = het_engine.verify_accusation_with_engine(store.dataset, suspect["person_id"], tx_ids)
-    engine_allows_auto = (
-        not engine_ver.get("available")
-        or engine_ver.get("status") == "accusable"
-    )
+    # Fail closed: an engine that is missing, has no case on these entries, or has not proven all five slots never
+    # allows an automatic filing (before, "unavailable" counted as allowed, so a cold Final could auto-file blind).
+    engine_allows_auto = engine_ver.get("status") == "accusable"
+    if not engine_allows_auto:
+        safety.setdefault("blockers", []).append(
+            f"5-slot proof engine: {engine_ver.get('summary') or engine_ver.get('status') or 'not verified'}"
+        )
     auto_ok = (
         safety["can_auto_accuse"]
         and engine_allows_auto
@@ -1396,6 +1505,44 @@ def _build_accusation_proposal(
     }
 
 
+def _accused_index(client: Any) -> tuple[set[str], set[str], set[str]]:
+    """Who is already accused, for the assisted/autopilot pickers (prior API runs and local cache alike).
+
+    Returns (every accused person, people whose accusation still stands, entries those standing accusations cite).
+    Keys are lower-cased person ids, employee numbers and names. Withdrawn accusations are ignored. An accusation
+    graded wrong (correct: false) blocks re-accusing that person, but its people and entries stay open for
+    investigation: the real culprit is often on the same entries as the innocent who was named.
+    """
+    every: set[str] = set()
+    standing: set[str] = set()
+    standing_txs: set[str] = set()
+    try:
+        accs = (client.list_accusations() or {}).get("accusations", [])
+    except Exception:
+        accs = []
+    for a in accs:
+        if a.get("withdrawn"):
+            continue
+        keys = {str(a.get(k) or "").strip().lower() for k in ("person_id", "employee_id", "name")} - {""}
+        every |= keys
+        if a.get("correct") is False:
+            continue
+        standing |= keys
+        standing_txs |= {str(tx).strip() for tx in a.get("transaction_ids") or []}
+    return every, standing, standing_txs
+
+
+def _lead_targets_accused(lead: dict[str, Any], people: set[str], txs: set[str]) -> bool:
+    """True when the lead is about someone whose accusation stands, so spending another unit on it is wasted."""
+    if lead.get("resolution_status") in ("confirmed_culprit", "filed_standing") or lead.get("matched_accusation"):
+        return True
+    ent = lead.get("involved_entities") or {}
+    if any(str(ent.get(k) or "").strip().lower() in people for k in ("person_id", "employee_no", "name", "preparer") if ent.get(k)):
+        return True
+    pool_tx = (lead.get("recommended_pbc_ids") or []) + (lead.get("all_transaction_ids") or [])
+    return any(str(tx).strip() in txs for tx in pool_tx)
+
+
 @protected.get("/api/datasets/{dataset}/autopilot/proposal")
 def get_autopilot_proposal(
     dataset: str,
@@ -1420,44 +1567,14 @@ def get_autopilot_proposal(
             sg_by_tx.setdefault(tx, []).append(sg)
     home_idx = analyzer._extract_personnel_home_addresses(client.get_all_cached_documents())
 
-    # Collect ALL already-accused people & transactions (both API & local cache, standing or confirmed)
-    # so Assisted / Autopilot NEVER proposes another doc or duplicate accusation for an already-accused person.
-    accused_keys: set[str] = set()
-    accused_txs: set[str] = set()
-    try:
-        all_accs = (client.list_accusations() or {}).get("accusations", [])
-    except Exception:
-        all_accs = []
-    for a in all_accs:
-        if a.get("withdrawn"):
-            continue
-        for k in ("person_id", "employee_id", "name"):
-            v = str(a.get(k) or "").strip().lower()
-            if v:
-                accused_keys.add(v)
-        for tx in a.get("transaction_ids") or []:
-            accused_txs.add(str(tx).strip())
-
-    def _lead_targets_accused(lead_obj: dict[str, Any]) -> bool:
-        if lead_obj.get("resolution_status") in ("confirmed_culprit", "filed_standing"):
-            return True
-        if lead_obj.get("matched_accusation"):
-            return True
-        ent = lead_obj.get("involved_entities") or {}
-        for k in ("person_id", "employee_no", "name", "preparer"):
-            v = str(ent.get(k) or "").strip().lower()
-            if v and v in accused_keys:
-                return True
-        pool_tx = (lead_obj.get("recommended_pbc_ids") or []) + (lead_obj.get("all_transaction_ids") or [])
-        if any(str(tx).strip() in accused_txs for tx in pool_tx):
-            return True
-        return False
+    # Never propose another document or a duplicate accusation for someone whose accusation already stands.
+    accused_keys, standing_keys, standing_txs = _accused_index(client)
 
     # 1. Build pending accusation proposals from smoking_gun_ready leads (0 extra units!)
     pending_accusations: list[dict[str, Any]] = []
     seen_suspects: set[str] = set()
     for lead in leads:
-        if lead["lead_id"] in excluded or _lead_targets_accused(lead):
+        if lead["lead_id"] in excluded or _lead_targets_accused(lead, standing_keys, standing_txs):
             continue
         if lead.get("declared_disclosure"):
             continue
@@ -1498,7 +1615,7 @@ def get_autopilot_proposal(
         for l in leads
         if l.get("resolution_status") == "pending"
         and l["lead_id"] not in excluded
-        and not _lead_targets_accused(l)
+        and not _lead_targets_accused(l, standing_keys, standing_txs)
         and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
     ]
     pending_leads.sort(
@@ -1573,30 +1690,8 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     target_lead: dict[str, Any] | None = None
     target_entry_id = body.entry_id
 
-    # Never pick a lead targeting an already-accused person in Assisted/Autopilot step
-    accused_keys_step: set[str] = set()
-    accused_txs_step: set[str] = set()
-    try:
-        for a in (client.list_accusations() or {}).get("accusations", []):
-            if a.get("withdrawn"):
-                continue
-            for k in ("person_id", "employee_id", "name"):
-                v = str(a.get(k) or "").strip().lower()
-                if v:
-                    accused_keys_step.add(v)
-            for tx in a.get("transaction_ids") or []:
-                accused_txs_step.add(str(tx).strip())
-    except Exception:
-        pass
-
-    def _is_accused_lead(lead_obj: dict[str, Any]) -> bool:
-        if lead_obj.get("resolution_status") in ("confirmed_culprit", "filed_standing") or lead_obj.get("matched_accusation"):
-            return True
-        ent = lead_obj.get("involved_entities") or {}
-        if any(str(ent.get(k) or "").strip().lower() in accused_keys_step for k in ("person_id", "employee_no", "name", "preparer") if ent.get(k)):
-            return True
-        pool_tx = (lead_obj.get("recommended_pbc_ids") or []) + (lead_obj.get("all_transaction_ids") or [])
-        return any(str(tx).strip() in accused_txs_step for tx in pool_tx)
+    # Never pick a lead about someone whose accusation already stands.
+    _, standing_keys_step, standing_txs_step = _accused_index(client)
 
     if body.lead_id:
         target_lead = next((l for l in leads if l["lead_id"] == body.lead_id), None)
@@ -1606,7 +1701,7 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
             for l in leads
             if l.get("resolution_status") == "pending"
             and l["lead_id"] not in excluded
-            and not _is_accused_lead(l)
+            and not _lead_targets_accused(l, standing_keys_step, standing_txs_step)
             and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
         ]
         pending.sort(

@@ -11,7 +11,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, getAccusationGateBlock, MIN_OVERRIDE_REASON_CHARS } from '../api';
+import type { AccusationGateDetail } from '../api';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
 import { HoldToFileButton } from './HoldToFileButton';
 import { InfoTooltip } from './InfoTooltip';
@@ -74,9 +75,12 @@ export const Step4Dossier: React.FC<Props> = ({
   const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
   const [safetyCheck, setSafetyCheck] = useState<AccusationSafetyCheck | null>(null);
   const [checkingSafety, setCheckingSafety] = useState(false);
-  const [overrideRisk, setOverrideRisk] = useState(false);
   const [filedStamp, setFiledStamp] = useState<{ label: string; tone: 'emerald' | 'stone' | 'rose' } | null>(null);
   const { motionEnabled } = useMotion();
+  const [safetyError, setSafetyError] = useState<string | null>(null);
+  const [preflightNonce, setPreflightNonce] = useState(0);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [serverBlock, setServerBlock] = useState<AccusationGateDetail | null>(null);
 
   useEffect(() => {
     setPreviewHtml(null);
@@ -196,16 +200,25 @@ export const Step4Dossier: React.FC<Props> = ({
   const docList = docInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const innocentNotes = Object.values(assessments).filter((a) => a.status === 'innocent');
 
-  // Automatic zero-cost Pre-Submission False-Accusation Safety Check
+  // A typed override reason belongs to one person's case; start over when the person changes.
   useEffect(() => {
-    setOverrideRisk(false);
+    setOverrideReason('');
+  }, [dataset, selectedPerson?.person_id]);
+
+  // Automatic zero-cost Pre-Submission False-Accusation Safety Check.
+  // Any change to the case clears the previous result first, so a stale "safe" verdict can never
+  // unlock the submit button while the new check is still pending (debounce included).
+  useEffect(() => {
+    setServerBlock(null);
+    setSafetyError(null);
+    setSafetyCheck(null);
     if (mode !== 'draft' || !selectedPerson || txList.length === 0) {
-      setSafetyCheck(null);
+      setCheckingSafety(false);
       return;
     }
     let active = true;
+    setCheckingSafety(true);
     const timer = window.setTimeout(() => {
-      setCheckingSafety(true);
       api
         .preflightAccusation(dataset, {
           person_id: selectedPerson.person_id,
@@ -215,8 +228,8 @@ export const Step4Dossier: React.FC<Props> = ({
         .then((res) => {
           if (active) setSafetyCheck(res);
         })
-        .catch(() => {
-          if (active) setSafetyCheck(null);
+        .catch((e: any) => {
+          if (active) setSafetyError(e?.message || 'The safety check did not respond.');
         })
         .finally(() => {
           if (active) setCheckingSafety(false);
@@ -226,7 +239,7 @@ export const Step4Dossier: React.FC<Props> = ({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [dataset, mode, selectedPerson?.person_id, txInput, docInput]);
+  }, [dataset, mode, selectedPerson?.person_id, txInput, docInput, preflightNonce]);
 
   const filteredStaff = useMemo(() => {
     const q = staffQuery.trim().toLowerCase();
@@ -296,13 +309,30 @@ export const Step4Dossier: React.FC<Props> = ({
     docs: docList.length >= 1 && docList.length <= 20,
     reason: reasoning.trim().length >= 50 && reasoning.trim().length <= 4000,
   };
-  const highRiskBlocked = safetyCheck?.verdict === 'high_false_accusation_risk' && !overrideRisk;
+  // Submit stays locked until the preflight has actually answered for the current case.
+  const preflightOk = !checkingSafety && !safetyError && safetyCheck !== null;
+  // Anything other than an explicit "safe_to_submit" (or a server 409) needs a typed override reason.
+  const gateFlagged = (preflightOk && safetyCheck?.verdict !== 'safe_to_submit') || serverBlock !== null;
+  const overrideLen = overrideReason.trim().length;
+  const overrideOk = overrideLen >= MIN_OVERRIDE_REASON_CHARS;
+  const safetyPassed = preflightOk && (!gateFlagged || overrideOk);
+  const safetyLabel = checkingSafety
+    ? 'Safety check running...'
+    : safetyError
+      ? 'Safety check unavailable (retry below)'
+      : !safetyCheck
+        ? 'Safety check passed'
+        : gateFlagged
+          ? overrideOk
+            ? 'Safety check flagged · override reason given'
+            : `Safety check flagged · reason needed (${overrideLen}/${MIN_OVERRIDE_REASON_CHARS})`
+          : 'Safety check passed';
   const allValid =
     validChecklist.person &&
     validChecklist.txs &&
     validChecklist.docs &&
     validChecklist.reason &&
-    !highRiskBlocked;
+    safetyPassed;
 
   const executeSubmit = async () => {
     if (!selectedPerson || !allValid) return;
@@ -316,6 +346,7 @@ export const Step4Dossier: React.FC<Props> = ({
         transaction_ids: txList,
         document_ids: docList,
         reasoning: reasoning.trim(),
+        ...(gateFlagged ? { override_reason: overrideReason.trim() } : {}),
       });
       if (res.accusation_id) {
         onRecordSessionAccusation(res.accusation_id);
@@ -334,6 +365,8 @@ export const Step4Dossier: React.FC<Props> = ({
       } else {
         setFiledStamp({ label: 'Filed', tone: 'stone' });
       }
+      setServerBlock(null);
+      setOverrideReason('');
       loadAccusations();
       onAccusationsChanged();
       if (res.correct !== false) {
@@ -346,7 +379,13 @@ export const Step4Dossier: React.FC<Props> = ({
         }, motionEnabled ? 700 : 0);
       }
     } catch (e: any) {
-      setFeedback({ ok: false, msg: e.message });
+      const block = getAccusationGateBlock(e);
+      if (block) {
+        // Shown next to the submit button with its blockers + the override reason box.
+        setServerBlock(block);
+      } else {
+        setFeedback({ ok: false, msg: e.message });
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1084,6 +1123,7 @@ export const Step4Dossier: React.FC<Props> = ({
                   [validChecklist.txs, `1–100 ledger entries cited (${txList.length})`],
                   [validChecklist.docs, `1–20 source documents pinned (${docList.length})`],
                   [validChecklist.reason, 'Reasoning 50–4,000 characters'],
+                  [safetyPassed, safetyLabel],
                 ].map(([ok, label], i) => (
                   <li key={i} className="flex items-center gap-2">
                     <CheckCircle2
@@ -1109,6 +1149,24 @@ export const Step4Dossier: React.FC<Props> = ({
               {checkingSafety && (
                 <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-500">
                   Verifying factual contradictions &amp; person attribution...
+                </div>
+              )}
+              {!checkingSafety && safetyError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50/80 p-3 text-xs text-rose-950 space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertCircle className="h-3.5 w-3.5 text-rose-700" />
+                    <span>Safety check could not run</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-rose-900">
+                    {safetyError} Filing stays off until the check answers.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPreflightNonce((n) => n + 1)}
+                    className="text-[11px] font-medium text-rose-900 underline decoration-rose-300 underline-offset-2 hover:decoration-rose-900"
+                  >
+                    Retry check
+                  </button>
                 </div>
               )}
               {!checkingSafety && safetyCheck && (
@@ -1182,17 +1240,63 @@ export const Step4Dossier: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {safetyCheck.verdict === 'high_false_accusation_risk' && (
-                    <label className="flex cursor-pointer items-start gap-2 border-t border-rose-200/70 pt-2 text-[11px] text-rose-900">
-                      <input
-                        type="checkbox"
-                        checked={overrideRisk}
-                        onChange={(e) => setOverrideRisk(e.target.checked)}
-                        className="mt-0.5 h-3.5 w-3.5 accent-rose-700"
-                      />
-                      <span>I have manually verified contradicting evidence outside this check</span>
-                    </label>
+                </div>
+              )}
+
+              {/* Server-side gate refusal (HTTP 409): message + blockers, cleared when the case changes */}
+              {serverBlock && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-rose-200 bg-rose-50/80 p-3 text-xs text-rose-950 space-y-1.5"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertCircle className="h-3.5 w-3.5 text-rose-700" />
+                    <span>
+                      {serverBlock.code === 'already_accused'
+                        ? 'Not filed: this person is already accused'
+                        : 'Not filed: the server safety gate blocked it'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-rose-900">{serverBlock.message}</p>
+                  {serverBlock.blockers.length > 0 && (
+                    <ul className="space-y-1 text-[11px] leading-relaxed text-rose-900">
+                      {serverBlock.blockers.map((b, i) => (
+                        <li key={i}>• {b}</li>
+                      ))}
+                    </ul>
                   )}
+                  {serverBlock.engine_status && (
+                    <div className="text-[11px] text-stone-600">
+                      Proof engine status: <span className="font-mono">{serverBlock.engine_status}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Flagged cases can only be filed with a typed reason, which the server logs */}
+              {gateFlagged && (
+                <div className="space-y-1.5 rounded-lg border border-stone-200 bg-stone-50 p-3">
+                  <label htmlFor="override-reason" className="block text-xs font-semibold text-stone-800">
+                    Reason to file anyway
+                  </label>
+                  <p className="text-[11px] leading-relaxed text-stone-500">
+                    Only if you checked the flagged points yourself. Your reason is logged with the accusation.
+                  </p>
+                  <textarea
+                    id="override-reason"
+                    rows={3}
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    placeholder="What did you verify that the check could not?"
+                    className="w-full rounded-md border border-stone-200 bg-white p-2 text-xs leading-relaxed focus:border-stone-900 focus:outline-none"
+                  />
+                  <div
+                    className={`text-right font-mono text-[11px] tabular-nums ${
+                      overrideOk ? 'text-emerald-700' : 'text-stone-400'
+                    }`}
+                  >
+                    {overrideLen} / {MIN_OVERRIDE_REASON_CHARS} min
+                  </div>
                 </div>
               )}
 
@@ -1213,7 +1317,11 @@ export const Step4Dossier: React.FC<Props> = ({
               <HoldToFileButton
                 disabled={!allValid}
                 submitting={submitting}
-                label={`Submit Accusation (${dataset.toUpperCase()})`}
+                label={
+                  gateFlagged
+                    ? `File Anyway with Reason (${dataset.toUpperCase()})`
+                    : `Submit Accusation (${dataset.toUpperCase()})`
+                }
                 onConfirm={executeSubmit}
               />
               <p className="text-xs leading-relaxed text-stone-500">

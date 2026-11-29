@@ -34,8 +34,11 @@ def _make_rsa_pem() -> str:
     ).decode("utf-8")
 
 
+NETWORK_CLIENT = ("203.0.113.7", 50000)   # a visitor from another machine (TEST-NET-3 address)
+
+
 def test_unauthenticated_api_access_blocked() -> None:
-    client = TestClient(app)
+    client = TestClient(app, client=NETWORK_CLIENT)
 
     # Public routes stay accessible
     assert client.get("/api/health").status_code == 200
@@ -57,6 +60,17 @@ def test_unauthenticated_api_access_blocked() -> None:
     ]:
         resp = client.request(method, url, json={"transaction_ids": ["GJ-2025-0010262"]} if method == "POST" else None)
         assert resp.status_code == 401, f"Expected 401 on {method} {url}, got {resp.status_code}"
+
+
+def test_local_auto_login_only_without_vonage_and_only_on_this_machine() -> None:
+    cfg = auth_service.get_public_config()
+    local = TestClient(app).get("/api/auth/me")
+    if cfg["dev_skip_enabled"] and not cfg["vonage_configured"]:
+        assert local.status_code == 200 and local.json()["user"]["amr"] == ["dev_auto"]
+    else:
+        assert local.status_code == 401
+    assert TestClient(app, client=NETWORK_CLIENT).get("/api/auth/me").status_code == 401
+    assert TestClient(app, client=NETWORK_CLIENT).post("/api/auth/dev-skip").status_code == 403
 
 
 def test_vonage_client_jwt_and_basic_auth_headers() -> None:
@@ -371,6 +385,7 @@ def test_whatsapp_and_email_oauth_flows() -> None:
 if __name__ == "__main__":
     for fn in [
         test_unauthenticated_api_access_blocked,
+        test_local_auto_login_only_without_vonage_and_only_on_this_machine,
         test_vonage_client_jwt_and_basic_auth_headers,
         test_full_oauth_pkce_vonage_flow_and_logout,
         test_dev_skip_side_door_and_allowlist,

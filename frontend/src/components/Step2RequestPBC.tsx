@@ -10,7 +10,7 @@ import {
   Lock,
   ShieldCheck,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, MAX_PBC_IDS_PER_REQUEST } from '../api';
 import { CATEGORY_LABELS, expandShorthand, extractEntityName } from '../leadFormatter';
 import type { DatasetName, EntryDetail, Lead } from '../types';
 
@@ -115,8 +115,14 @@ export const Step2RequestPBC: React.FC<Props> = ({
     };
   }, [dataset, lead?.lead_id, directEntryId]);
 
+  // Team rule: one request carries at most MAX_PBC_IDS_PER_REQUEST entries (1 unit each).
+  const atCap = selectedIds.length >= MAX_PBC_IDS_PER_REQUEST;
   const toggleId = (id: string) => {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= MAX_PBC_IDS_PER_REQUEST) return prev;
+      return [...prev, id];
+    });
   };
 
   const newBillable = selectedIds.filter((id) => !rows.find((r) => r.entry_id === id)?.pbc_cached);
@@ -125,6 +131,10 @@ export const Step2RequestPBC: React.FC<Props> = ({
 
   const handleRequestOrOpen = async () => {
     if (selectedIds.length === 0) return;
+    if (selectedIds.length > MAX_PBC_IDS_PER_REQUEST) {
+      setError(`Up to ${MAX_PBC_IDS_PER_REQUEST} entries per request. Unselect some entries first.`);
+      return;
+    }
     setError(null);
     if (newBillable.length === 0) {
       onProceedToInspect(selectedIds[0], selectedIds);
@@ -329,18 +339,31 @@ export const Step2RequestPBC: React.FC<Props> = ({
                 {showOtherEntries ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                 Choose a different or additional entry ({otherRows.length} more in cluster)
               </span>
-              <span className="text-[11px] text-stone-400">Usually unnecessary on first check</span>
+              <span className="text-[11px] text-stone-400">
+                Up to {MAX_PBC_IDS_PER_REQUEST} entries per request, 1 unit each
+              </span>
             </button>
 
             {showOtherEntries && (
               <div className="divide-y divide-stone-100 border-t border-stone-100">
+                {atCap && (
+                  <div className="bg-stone-50/60 px-5 py-2 text-[11px] text-stone-500">
+                    {MAX_PBC_IDS_PER_REQUEST} of {MAX_PBC_IDS_PER_REQUEST} selected. Unselect one to pick another.
+                  </div>
+                )}
                 {rows.map((r) => {
                   const checked = selectedIds.includes(r.entry_id);
+                  const locked = !checked && atCap;
                   return (
                     <label
                       key={r.entry_id}
-                      className={`flex cursor-pointer items-center justify-between gap-3 px-5 py-2.5 text-xs transition ${
-                        checked ? 'bg-stone-50' : 'hover:bg-stone-50/40'
+                      aria-disabled={locked || undefined}
+                      className={`flex items-center justify-between gap-3 px-5 py-2.5 text-xs transition ${
+                        locked
+                          ? 'cursor-not-allowed opacity-50'
+                          : checked
+                            ? 'cursor-pointer bg-stone-50'
+                            : 'cursor-pointer hover:bg-stone-50/40'
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-3">
@@ -354,6 +377,7 @@ export const Step2RequestPBC: React.FC<Props> = ({
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={locked}
                           onChange={() => toggleId(r.entry_id)}
                           className="sr-only"
                         />

@@ -77,6 +77,65 @@ export async function generatePkcePair(): Promise<{
   return { verifier, challenge: verifier, method: 'plain', state };
 }
 
+/** Team rule: one PBC request may carry at most this many transaction ids (1 unit each). */
+export const MAX_PBC_IDS_PER_REQUEST = 3;
+
+/** Minimum length of a typed reason to file an accusation the safety gate flagged. */
+export const MIN_OVERRIDE_REASON_CHARS = 20;
+
+/** Structured 409 body returned when the server-side accusation gate refuses to file. */
+export interface AccusationGateDetail {
+  code: 'accusation_gate_blocked' | 'already_accused' | string;
+  message: string;
+  blockers: string[];
+  engine_status: string | null;
+}
+
+/** Error thrown by every api.* call; keeps the HTTP status and any structured `detail`. */
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  blockers: string[];
+  engineStatus: string | null;
+
+  constructor(
+    message: string,
+    status: number,
+    opts?: { code?: string; blockers?: string[]; engineStatus?: string | null },
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = opts?.code;
+    this.blockers = opts?.blockers ?? [];
+    this.engineStatus = opts?.engineStatus ?? null;
+  }
+}
+
+/** Returns the gate detail when `err` is the server's 409 accusation refusal, otherwise null. */
+export function getAccusationGateBlock(err: unknown): AccusationGateDetail | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  return {
+    code: err.code || 'accusation_gate_blocked',
+    message: err.message,
+    blockers: err.blockers,
+    engine_status: err.engineStatus,
+  };
+}
+
+/** FastAPI validation errors arrive as `detail: [{msg, loc}]`; turn them into one readable line. */
+function formatValidationDetail(items: unknown[]): string {
+  const msgs = items
+    .map((it) => {
+      if (it && typeof it === 'object' && typeof (it as { msg?: unknown }).msg === 'string') {
+        return String((it as { msg: string }).msg).replace(/^Value error,\s*/i, '');
+      }
+      return typeof it === 'string' ? it : '';
+    })
+    .filter(Boolean);
+  return msgs.length > 0 ? msgs.join('; ') : JSON.stringify(items);
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEvent?: boolean }): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -97,6 +156,8 @@ async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEve
     }
     let msg = `HTTP ${res.status}`;
     let errorCode: string | undefined;
+    let blockers: string[] = [];
+    let engineStatus: string | null = null;
     try {
       const raw = await res.text();
       if (raw) {
@@ -105,9 +166,15 @@ async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEve
           const det = data?.detail ?? data;
           if (typeof det === 'string') {
             msg = det;
+          } else if (Array.isArray(det)) {
+            msg = formatValidationDetail(det);
           } else if (det && typeof det === 'object' && typeof det.message === 'string') {
             msg = det.message;
             if (typeof det.code === 'string') errorCode = det.code;
+            if (Array.isArray(det.blockers)) {
+              blockers = det.blockers.filter((b: unknown): b is string => typeof b === 'string' && b.trim() !== '');
+            }
+            if (typeof det.engine_status === 'string') engineStatus = det.engine_status;
           } else {
             msg = JSON.stringify(det);
           }
@@ -118,9 +185,7 @@ async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEve
     } catch {
       // keep default HTTP status message
     }
-    const err = new Error(msg) as Error & { code?: string };
-    if (errorCode) err.code = errorCode;
-    throw err;
+    throw new ApiError(msg, res.status, { code: errorCode, blockers, engineStatus });
   }
   return res.json();
 }
@@ -253,8 +318,13 @@ export const api = {
       body: JSON.stringify({ transaction_ids }),
     }),
 
-  fetchPBC: (ds: DatasetName, transaction_ids: string[]) =>
-    apiFetch<{
+  fetchPBC: (ds: DatasetName, transaction_ids: string[]) => {
+    if (transaction_ids.length > MAX_PBC_IDS_PER_REQUEST) {
+      return Promise.reject(
+        new ApiError(`Up to ${MAX_PBC_IDS_PER_REQUEST} entries per request (1 unit each).`, 422),
+      );
+    }
+    return apiFetch<{
       metered_units_spent_now: number;
       served_from_cache: string[];
       fetched_from_api: string[];
@@ -263,7 +333,8 @@ export const api = {
     }>(`/api/datasets/${ds}/pbc`, {
       method: 'POST',
       body: JSON.stringify({ transaction_ids, download_docs: true }),
-    }),
+    });
+  },
 
   getDocuments: (ds: DatasetName, params?: { q?: string; flagged_only?: boolean }) => {
     const sp = new URLSearchParams();
@@ -335,6 +406,8 @@ export const api = {
       transaction_ids: string[];
       document_ids: string[];
       reasoning: string;
+      /** Typed reason (>= 20 chars) to file even though the safety gate flagged it; logged server-side. */
+      override_reason?: string;
     },
   ) =>
     apiFetch<any>(`/api/datasets/${ds}/accusations`, {

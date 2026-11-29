@@ -605,8 +605,12 @@ export const App: React.FC = () => {
 
   const sessionAccSet = useMemo(() => new Set(sessionAccusationIds), [sessionAccusationIds]);
 
+  // "Hide API Accusations" is a practice-only demo aid. Session ids live in sessionStorage, so on
+  // final a closed tab would make already-filed people look "ready to accuse" again. Never hide there.
+  const hideApplies = hideApiAccusations && dataset === 'practice';
+
   const effectiveLeads = useMemo<Lead[]>(() => {
-    if (!hideApiAccusations) return leads;
+    if (!hideApplies) return leads;
     return leads.map((lead) => {
       if (lead.resolution_status !== 'confirmed_culprit' && lead.resolution_status !== 'filed_standing') {
         return lead;
@@ -628,7 +632,7 @@ export const App: React.FC = () => {
         matched_accusation: null,
       };
     });
-  }, [leads, hideApiAccusations, sessionAccSet]);
+  }, [leads, hideApplies, sessionAccSet]);
 
   const sessionAccusations = useMemo(
     () => apiAccusations.filter((a) => sessionAccSet.has(a.accusation_id)),
@@ -636,11 +640,12 @@ export const App: React.FC = () => {
   );
 
   // Strictly count accusations graded correct: true by the Audit Clue API
-  const confirmedCount = hideApiAccusations
+  const confirmedCount = hideApplies
     ? sessionAccusations.filter((a) => a.correct === true).length
     : (dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0);
-  const standingCount = hideApiAccusations
-    ? sessionAccusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn)).length
+  // hideApplies implies practice, where only API-graded correct: true counts as standing.
+  const standingCount = hideApplies
+    ? sessionAccusations.filter((a) => a.correct === true).length
     : (dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0);
   const targetCulprits = dataset === 'practice' ? 6 : 20;
 
@@ -741,7 +746,7 @@ export const App: React.FC = () => {
                 align="right"
                 position="bottom"
                 content={
-                  hideApiAccusations
+                  hideApplies
                     ? `Developer Mode: Hide API Accusations is ON — showing only accusations submitted in this session (${dataset === 'practice' ? `${confirmedCount}/${targetCulprits} confirmed` : `${standingCount}/${targetCulprits} filed`}). Metered units (${meteredUnits}) come live from Cortea /usage. Toggle off in ⋮ menu to view prior API runs.`
                     : dataset === 'practice'
                       ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
@@ -899,27 +904,32 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     role="menuitemcheckbox"
-                    aria-checked={hideApiAccusations}
+                    aria-checked={hideApplies}
+                    disabled={dataset !== 'practice'}
                     onClick={toggleHideApiAccusations}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
                   >
                     <div className="flex items-center gap-2.5">
                       <EyeOff className="h-3.5 w-3.5 text-stone-700" />
                       <div>
                         <div className="font-medium text-stone-900">Hide API Accusations</div>
                         <div className="text-[11px] text-stone-400">
-                          {hideApiAccusations ? 'Current session results only' : 'Showing all prior API runs'}
+                          {dataset !== 'practice'
+                            ? 'Practice only · final always shows all'
+                            : hideApiAccusations
+                              ? 'Current session results only'
+                              : 'Showing all prior API runs'}
                         </div>
                       </div>
                     </div>
                     <span
                       className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                        hideApiAccusations
+                        hideApplies
                           ? 'bg-stone-900 text-white'
                           : 'bg-stone-100 text-stone-600'
                       }`}
                     >
-                      {hideApiAccusations ? 'ON' : 'OFF'}
+                      {hideApplies ? 'ON' : 'OFF'}
                     </span>
                   </button>
 
@@ -1307,7 +1317,7 @@ export const App: React.FC = () => {
                 initialDocIds={pinnedDocIds}
                 assessments={assessments}
                 initialMode={dossierMode}
-                hideApiAccusations={hideApiAccusations}
+                hideApiAccusations={hideApplies}
                 sessionAccusationIds={sessionAccusationIds}
                 onToggleHideApiAccusations={toggleHideApiAccusations}
                 onRecordSessionAccusation={recordSessionAccusation}

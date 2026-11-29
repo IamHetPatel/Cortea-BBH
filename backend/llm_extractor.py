@@ -17,6 +17,9 @@ from typing import Any
 import httpx
 
 from backend.config import settings
+import logging
+
+_log = logging.getLogger(__name__)
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
@@ -96,8 +99,10 @@ def _call_gemini_json(
     }
     try:
         with httpx.Client(timeout=timeout) as client:
-            resp = client.post(url, params={"key": api_key}, json=payload)
+            # Key in a header, not the URL, so it never lands in proxy or access logs.
+            resp = client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
             if resp.status_code != 200:
+                _log.warning("Gemini %s returned HTTP %s: %s", model, resp.status_code, resp.text[:200])
                 return {"_error": f"HTTP {resp.status_code}: {resp.text[:200]}"}
             data = resp.json()
             text = (
@@ -110,6 +115,7 @@ def _call_gemini_json(
                 return None
             return json.loads(text)
     except Exception as exc:
+        _log.warning("Gemini %s call failed: %s", model, exc)
         return {"_error": str(exc)}
 
 

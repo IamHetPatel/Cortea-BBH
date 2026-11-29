@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { DatasetName } from '../types';
+import type { DatasetName, NearThresholdBand } from '../types';
 
 interface Props {
   dataset: DatasetName;
@@ -59,9 +59,12 @@ interface StatsPayload {
     maximum_entry_amount: number;
     weekend_entries: number;
     round_dollar_entries: number;
-    entries_just_under_500: number;
-    entries_just_under_5000: number;
-    entries_just_under_25000: number;
+    /** Legacy practice-era fields; only used when near_threshold_bands is missing. */
+    entries_just_under_500?: number;
+    entries_just_under_5000?: number;
+    entries_just_under_25000?: number;
+    /** Bands built from the limits parsed out of this dataset's own policy files. */
+    near_threshold_bands?: NearThresholdBand[];
     largest_operating_entry: {
       entry_id: string;
       posting_date: string;
@@ -98,6 +101,20 @@ interface StatsPayload {
 
 const fmtMoney = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(n || 0);
+
+// Whole dollars without decimals, cents only when the limit has them (e.g. $4,500 or $22,499.50).
+const fmtLimit = (n: number) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(n || 0);
+
+const BAND_SOURCE_NOTE: Record<string, string> = {
+  inferred: 'Limit inferred from the ledger, not read from a policy file.',
+  default: 'No limit found in the policy files; a default value is used.',
+};
 
 const fmtCompactMoney = (n: number) =>
   new Intl.NumberFormat('en-US', {
@@ -377,13 +394,62 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
 
                     <div className="rounded-xl bg-stone-50 p-3">
                       <div className="text-stone-500">Near policy limits</div>
-                      <div className="mt-1 font-mono text-sm font-semibold text-stone-900 tabular-nums">
-                        {stats.amounts_and_signals.entries_just_under_500} under $500 ·{' '}
-                        {stats.amounts_and_signals.entries_just_under_5000} under $5,000
-                      </div>
-                      <div className="mt-0.5 text-sm text-stone-500">
-                        {stats.amounts_and_signals.entries_just_under_25000} between $22,000 and $24,999
-                      </div>
+                      {Array.isArray(stats.amounts_and_signals.near_threshold_bands) ? (
+                        stats.amounts_and_signals.near_threshold_bands.length > 0 ? (
+                          <>
+                            <ul
+                              className="mt-1 space-y-0.5 text-sm"
+                              title="Entries from the lower amount up to, but not including, each policy limit"
+                            >
+                              {[...stats.amounts_and_signals.near_threshold_bands]
+                                .sort((a, b) => a.threshold - b.threshold)
+                                .map((band) => (
+                                  <li key={band.key} className="flex items-baseline gap-1.5 text-stone-600">
+                                    <span className="min-w-12 shrink-0 text-right font-mono font-semibold text-stone-900 tabular-nums">
+                                      {band.entries.toLocaleString()}
+                                    </span>
+                                    <span className="whitespace-nowrap tabular-nums">
+                                      {fmtLimit(band.band_low)}–{fmtLimit(band.threshold)}
+                                      {band.source !== 'parsed' && (
+                                        <span
+                                          title={BAND_SOURCE_NOTE[band.source] || 'Limit not read from a policy file.'}
+                                          className="cursor-help text-stone-500"
+                                        >
+                                          *
+                                        </span>
+                                      )}
+                                    </span>
+                                  </li>
+                                ))}
+                            </ul>
+                            {stats.amounts_and_signals.near_threshold_bands.some((b) => b.source !== 'parsed') && (
+                              <div className="mt-1 text-[11px] text-stone-500">
+                                * Limit not read from a policy file (
+                                {Array.from(
+                                  new Set(
+                                    stats.amounts_and_signals.near_threshold_bands
+                                      .filter((b) => b.source !== 'parsed')
+                                      .map((b) => b.source),
+                                  ),
+                                ).join(', ')}
+                                )
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="mt-1 text-sm text-stone-500">No policy limits found in the records.</div>
+                        )
+                      ) : (
+                        <>
+                          <div className="mt-1 font-mono text-sm font-semibold text-stone-900 tabular-nums">
+                            {stats.amounts_and_signals.entries_just_under_500 ?? 0} under $500 ·{' '}
+                            {stats.amounts_and_signals.entries_just_under_5000 ?? 0} under $5,000
+                          </div>
+                          <div className="mt-0.5 text-sm text-stone-500">
+                            {stats.amounts_and_signals.entries_just_under_25000 ?? 0} between $22,000 and $24,999
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
 

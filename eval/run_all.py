@@ -1,6 +1,6 @@
 """Run every overfitting and false-accusation check; exit 1 if any fails.
 
-Run:  python3 eval/run_all.py          (about a minute; no network, the real database is never written)
+Run:  .venv/bin/python eval/run_all.py   (about a minute; no network, the real database is never written)
 """
 import pathlib
 import subprocess
@@ -28,6 +28,8 @@ CHECKS = [
     ("planted innocents (synthetic, no practice data)", [sys.executable, str(HERE / "planted_innocents.py")], HERE),
     ("practice scoreboard", [sys.executable, str(HERE / "check_practice.py")], HERE),
     ("label wording robustness", [sys.executable, str(HERE / "check_labels.py")], HERE),
+    ("backend safety rules (accusation gate, 3-entry cap, kill switch; needs .venv)",
+     [sys.executable, "-m", "unittest", "-q", "tests.test_server_gate"], HERE.parent),
 ]
 
 

@@ -1,6 +1,7 @@
 """Fast DuckDB dataset loader supporting 1M+ ledger rows and structured/unstructured company records."""
 from __future__ import annotations
 
+import copy
 import csv
 import gzip
 import re
@@ -15,6 +16,18 @@ import httpx
 
 from backend.config import settings
 from backend.doc_parser import extract_document_content, parse_prefixed_csv
+
+
+def _parse_amount(raw: str | None) -> float:
+    """Parse a money cell such as '250,000.00', 'USD 5,000' or '(1,200.00)'; blank or unparseable -> 0.0."""
+    s = (raw or "").strip()
+    negative = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
+    digits = re.sub(r"[^\d.]", "", s)
+    try:
+        val = float(digits) if digits and digits != "." else 0.0
+    except ValueError:
+        val = 0.0
+    return -val if negative else val
 
 
 class DatasetStore:
@@ -47,6 +60,8 @@ class DatasetStore:
         self.db_path = self.ds_dir / "ledger.duckdb"
         self._con: duckdb.DuckDBPyConnection | None = None
         self.lock = threading.RLock()
+        # get_entry_detail memo: the ledger and reference tables never change after the DuckDB build
+        self._detail_cache: dict[str, dict[str, Any]] = {}
 
     def _resolve_ledger_path(self) -> Path:
         for candidate in (
@@ -112,6 +127,7 @@ class DatasetStore:
                     need_build = True
             if need_build:
                 self._build_db(con)
+                self._detail_cache.clear()
             self._con = con
             return con
 
@@ -132,6 +148,7 @@ class DatasetStore:
 
     def rebuild(self) -> None:
         with self.lock:
+            self._detail_cache.clear()
             if self._con is not None:
                 self._con.close()
                 self._con = None
@@ -274,7 +291,7 @@ class DatasetStore:
                 r.get("Approval limit", ""),
                 1e15
                 if "unlimited" in r.get("Approval limit", "").lower()
-                else float(r.get("Approval limit", "0") or 0),
+                else _parse_amount(r.get("Approval limit", "")),
                 r.get("Scope", ""),
             ),
         )
@@ -485,6 +502,17 @@ class DatasetStore:
         }
 
     def get_entry_detail(self, entry_id: str) -> dict[str, Any] | None:
+        """Entry detail (lines, DOA check, disclosures, ...), memoized per entry; callers get a deep copy."""
+        with self.lock:
+            cached = self._detail_cache.get(entry_id)
+            if cached is None:
+                cached = self._compute_entry_detail(entry_id)
+                if cached is None:
+                    return None  # not memoized: an entry inserted later must still be found
+                self._detail_cache[entry_id] = cached
+            return copy.deepcopy(cached)
+
+    def _compute_entry_detail(self, entry_id: str) -> dict[str, Any] | None:
         with self.lock:
             con = self.connect()
             entry = con.execute(
@@ -682,6 +710,20 @@ class DatasetStore:
             for r in rows
         ]
 
+    def policy_cliffs(self) -> dict[str, Any]:
+        """Policy cliffs as parsed by ForensicEngine (POL-EXP, authority_matrix, ledger inference) plus their source."""
+        from backend.forensic_engine import ForensicEngine  # local import: forensic_engine imports this module
+
+        eng = ForensicEngine(self)
+        pt = eng._policy_thresholds
+        tiers = sorted(float(x) for x in (pt.get("authority_tiers") or []))  # type: ignore[union-attr]
+        return {
+            "expense_second_approval": float(pt["expense_second_approval"]),
+            "smallest_authority_tier": tiers[0] if tiers else 0.0,
+            "goods_auto_match_limit": float(pt["goods_auto_match_limit"]),
+            "threshold_source": dict(eng.threshold_source),
+        }
+
     def get_ledger_statistics(self) -> dict[str, Any]:
         """Compute comprehensive forensic and descriptive statistics over the initial CSV ledger (0 PBC cost)."""
         with self.lock:
@@ -717,8 +759,19 @@ class DatasetStore:
                 """
             ).fetchone()[0]
 
+            # Near-cliff bands (10% below each limit) use the parsed policy values, never fixed dollar amounts
+            cliffs = self.policy_cliffs()
+            bands = [
+                ("expense_second_approval", cliffs["expense_second_approval"]),
+                ("smallest_authority_tier", cliffs["smallest_authority_tier"]),
+                ("goods_auto_match_limit", cliffs["goods_auto_match_limit"]),
+            ]
+            band_sql = ",\n".join(
+                f"SUM(CASE WHEN total_debit >= {round(lim * 0.9, 2)} AND total_debit < {lim} THEN 1 ELSE 0 END) AS near_{key}"
+                for key, lim in bands
+            )
             entry_stats = con.execute(
-                """
+                f"""
                 SELECT
                     ROUND(AVG(line_count), 2) AS avg_lines_per_entry,
                     MAX(line_count) AS max_lines_in_entry,
@@ -734,9 +787,7 @@ class DatasetStore:
                     SUM(CASE WHEN preparer_id != '' AND preparer_id = approver_id THEN 1 ELSE 0 END) AS self_approved_entries,
                     SUM(CASE WHEN EXTRACT(ISODOW FROM posting_date) IN (6, 7) THEN 1 ELSE 0 END) AS weekend_entries,
                     SUM(CASE WHEN total_debit >= 100 AND ABS(total_debit - ROUND(total_debit)) < 0.001 THEN 1 ELSE 0 END) AS round_dollar_entries,
-                    SUM(CASE WHEN total_debit >= 450 AND total_debit < 500 THEN 1 ELSE 0 END) AS near_500_entries,
-                    SUM(CASE WHEN total_debit >= 4500 AND total_debit < 5000 THEN 1 ELSE 0 END) AS near_5000_entries,
-                    SUM(CASE WHEN total_debit >= 22000 AND total_debit < 25000 THEN 1 ELSE 0 END) AS near_25000_entries
+                    {band_sql}
                 FROM entries
                 """
             ).fetchone()
@@ -918,9 +969,22 @@ class DatasetStore:
                 "maximum_entry_amount": float(entry_stats[6] or 0),
                 "weekend_entries": int(entry_stats[12] or 0),
                 "round_dollar_entries": int(entry_stats[13] or 0),
+                # Legacy keys kept for the UI; they now count the band under the PARSED limit (see near_threshold_bands)
                 "entries_just_under_500": int(entry_stats[14] or 0),
                 "entries_just_under_5000": int(entry_stats[15] or 0),
                 "entries_just_under_25000": int(entry_stats[16] or 0),
+                "near_threshold_bands": [
+                    {
+                        "key": key,
+                        "threshold": lim,
+                        "band_low": round(lim * 0.9, 2),
+                        "entries": int(entry_stats[14 + i] or 0),
+                        "source": cliffs["threshold_source"].get(
+                            "authority_tiers" if key == "smallest_authority_tier" else key, "default"
+                        ),
+                    }
+                    for i, (key, lim) in enumerate(bands)
+                ],
                 "largest_operating_entry": {
                     "entry_id": largest_entry[0],
                     "posting_date": largest_entry[1],

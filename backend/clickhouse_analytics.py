@@ -4,9 +4,9 @@ Built for the ClickHouse side challenge ("Best Build on ClickHouse"):
 - **Default local mode (zero Docker / zero config)**: Runs real embedded ClickHouse C++ OLAP
   via `chdb` directly on `data/<dataset>/ledger.csv` (or `ledger.csv.gz`) plus an embedded
   persistent ClickHouse `MergeTree` observability database at `data/clickhouse_telemetry/`.
-- **Optional ClickHouse Cloud mode**: When `CLICKHOUSE_HOST` and `CLICKHOUSE_PASSWORD` are
-  configured in `.env`, executes ClickHouse SQL over HTTPS (`:8443/?default_format=JSON`)
-  and mirrors real-time agent/audit telemetry directly to ClickHouse Cloud!
+- **Optional ClickHouse Cloud mirror**: when `CLICKHOUSE_HOST` and `CLICKHOUSE_PASSWORD` are set in `.env`,
+  every telemetry row is also written to ClickHouse Cloud over HTTPS (`:8443`, table `audit_telemetry`).
+  Ledger analytics and the SQL explorer always run locally in chDB.
 
 Forensic capabilities powered by ClickHouse SQL:
 1. Sub-second OLAP ledger profiling (exact quantiles `quantileExact`, `uniqExact`, `countIf`, `sumIf`).
@@ -58,9 +58,18 @@ BENFORD_EXPECTED = {d: math.log10(1.0 + 1.0 / d) for d in range(1, 10)}
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|ATTACH|DETACH|RENAME|KILL|SYSTEM|"
     r"GRANT|REVOKE|SET|OPTIMIZE|EXCHANGE|MOVE|WATCH|LIVE|INTO\s+OUTFILE|"
-    r"file|url|remote|remoteSecure|s3|s3Cluster|hdfs|jdbc|odbc|mysql|postgresql|mongodb|input|executable)\b",
+    r"file|url|remote|remoteSecure|s3|s3Cluster|hdfs|jdbc|odbc|mysql|postgresql|mongodb|input|executable|"
+    r"information_schema)\b",
     re.I,
 )
+# Syntax that can hide keywords from the check above or move data out of the query: comments, per-query SETTINGS,
+# output FORMAT clauses and INTO OUTFILE / FROM INFILE (comment tricks such as INTO/**/OUTFILE got through before).
+_BLOCKED_SYNTAX_RE = re.compile(r"/\*|\*/|--|#|\b(OUTFILE|INFILE|SETTINGS)\b|\bFORMAT\s+[A-Za-z]", re.I)
+# Every ClickHouse table function reads or writes something outside the query (files, sqlite, URLs, sockets, other
+# tables) except these pure generators. The full list is read from chDB itself, so new versions stay covered.
+_TABLE_FN_ALLOW = {"numbers", "numbers_mt", "zeros", "zeros_mt", "generate_series", "generateseries", "values",
+                   "format", "null", "primes", "view"}
+_TABLE_FN_BLOCK: set[str] | None = None
 
 PRESET_QUERIES: list[dict[str, str]] = [
     {
@@ -95,7 +104,7 @@ PRESET_QUERIES: list[dict[str, str]] = [
             'SELECT toString("Account") AS account, uniqExact("Entry number") AS entries, '
             'uniqExact("Preparer ID") AS distinct_preparers, '
             'round(sum(toFloat64OrZero(toString("Debit"))), 2) AS total_debit '
-            'FROM ledger WHERE toString("Preparer") != \'SYSTEM\' AND toFloat64OrZero(toString("Debit")) > 0 '
+            'FROM ledger WHERE coalesce(toString("Preparer ID"), \'\') != \'\' AND toFloat64OrZero(toString("Debit")) > 0 '
             'GROUP BY account ORDER BY total_debit DESC LIMIT 20'
         ),
     },
@@ -234,6 +243,28 @@ def log_telemetry_event(
                 sess.query(insert_sql)
     except Exception as exc:  # noqa: BLE001
         log.debug("ClickHouse chDB telemetry insert skipped: %s", exc)
+    if _cloud_configured():
+        # Mirror the same row to ClickHouse Cloud in the background, so a slow network never delays a request.
+        threading.Thread(target=_mirror_to_cloud, args=(insert_sql.replace("fp_obs.audit_telemetry",
+                         "audit_telemetry", 1),), daemon=True).start()
+
+
+_CLOUD_TABLE_READY = False
+
+
+def _mirror_to_cloud(insert_sql: str) -> None:
+    """Create the telemetry table on ClickHouse Cloud once, then insert one row (best effort, logged on failure)."""
+    global _CLOUD_TABLE_READY
+    try:
+        if not _CLOUD_TABLE_READY:
+            _cloud_query_json(
+                "CREATE TABLE IF NOT EXISTS audit_telemetry (ts DateTime64(3, 'UTC'), dataset LowCardinality(String),"
+                " event_type LowCardinality(String), actor String, elapsed_ms Float64, units_delta Int32,"
+                " cache_hit UInt8, detail String) ENGINE = MergeTree() ORDER BY (dataset, event_type, ts)")
+            _CLOUD_TABLE_READY = True
+        _cloud_query_json(insert_sql)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ClickHouse Cloud telemetry mirror failed: %s", exc)
 
 
 def get_telemetry_summary(dataset: str | None = None) -> dict[str, Any]:
@@ -308,6 +339,8 @@ def get_clickhouse_status() -> dict[str, Any]:
     return {
         "available": CHDB_AVAILABLE or cloud,
         "mode": "cloud+chdb" if (cloud and CHDB_AVAILABLE) else ("cloud" if cloud else ("chdb" if CHDB_AVAILABLE else "unavailable")),
+        # What Cloud is actually used for: telemetry rows are mirrored there; ledger analytics always run in chDB.
+        "cloud_used_for": ["telemetry_mirror"] if cloud else [],
         "chdb_installed": CHDB_AVAILABLE,
         "chdb_version": CHDB_VERSION,
         "cloud_configured": cloud,
@@ -549,6 +582,15 @@ def get_forensic_olap(dataset: str, *, refresh: bool = False) -> dict[str, Any]:
     return {**result, "telemetry": get_telemetry_summary(dataset)}
 
 
+def _blocked_table_functions() -> set[str]:
+    """Names of every table function chDB knows, minus the pure generators in _TABLE_FN_ALLOW (cached)."""
+    global _TABLE_FN_BLOCK
+    if _TABLE_FN_BLOCK is None:
+        rows = _chdb_query_json("SELECT name FROM system.table_functions").get("data", [])
+        _TABLE_FN_BLOCK = {str(r["name"]).lower() for r in rows} - _TABLE_FN_ALLOW
+    return _TABLE_FN_BLOCK
+
+
 def run_readonly_sql(dataset: str, sql: str, *, actor: str = "auditor") -> dict[str, Any]:
     """Execute a strictly read-only ClickHouse SELECT/WITH query over `ledger` via chDB."""
     if not CHDB_AVAILABLE:
@@ -563,6 +605,11 @@ def run_readonly_sql(dataset: str, sql: str, *, actor: str = "auditor") -> dict[
         raise ValueError("Only read-only SELECT / WITH queries are permitted")
     if _FORBIDDEN_SQL_RE.search(cleaned):
         raise ValueError("Query contains a disallowed keyword or external table function")
+    if _BLOCKED_SYNTAX_RE.search(cleaned):
+        raise ValueError("Comments, SETTINGS, FORMAT and INTO OUTFILE are not allowed")
+    called = {m.lower() for m in re.findall(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", re.sub(r'[`"]', "", cleaned))}
+    if called & _blocked_table_functions():
+        raise ValueError("Table functions are not allowed; query the `ledger` table")
 
     ledger_file = _resolve_ledger_file(dataset)
     if not ledger_file:

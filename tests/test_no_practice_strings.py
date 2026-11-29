@@ -1,4 +1,4 @@
-"""Overfitting guard: no practice culprit, decoy, person id or counterparty may appear in engine/.
+"""Overfitting guard: no practice culprit, decoy, person id or counterparty may appear in engine/ or backend/.
 
 Rules must describe mechanisms (an account first used for someone's payroll), never practice cases
 (a named person or supplier). The names come from eval/practice_answers.json, which only eval/ reads.
@@ -29,11 +29,11 @@ class NoPracticeStringsTest(unittest.TestCase):
         self.assertTrue(words)
         pattern = re.compile(r"\b(" + "|".join(re.escape(w) for w in sorted(words)) + r")\b")
         hits = []
-        for path in sorted((ROOT / "engine").glob("*.py")):
+        for path in sorted([*(ROOT / "engine").glob("*.py"), *(ROOT / "backend").glob("*.py")]):
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 for m in pattern.finditer(line):
-                    hits.append(f"{path.name}:{n}: {m.group(1)}")
-        self.assertEqual(hits, [], "practice strings in engine/ (write the rule as a mechanism):\n" + "\n".join(hits))
+                    hits.append(f"{path.parent.name}/{path.name}:{n}: {m.group(1)}")
+        self.assertEqual(hits, [], "practice strings in engine/ or backend/ (write the rule as a mechanism):\n" + "\n".join(hits))
 
 
 if __name__ == "__main__":

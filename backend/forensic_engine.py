@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import time
 from datetime import date, timedelta
@@ -10,6 +11,22 @@ from typing import Any
 
 from backend.dataset_loader import DatasetStore
 from backend.doc_parser import extract_document_content
+
+
+def _binom_sf(k: int, n: int, p: float) -> float:
+    """Exact binomial upper tail P(X >= k | n, p), computed in log space so large n cannot overflow."""
+    if k <= 0:
+        return 1.0
+    if n <= 0 or k > n or p <= 0.0:
+        return 0.0 if k > 0 else 1.0
+    if p >= 1.0:
+        return 1.0
+    lp, lq = math.log(p), math.log1p(-p)
+    lfn = math.lgamma(n + 1)
+    total = 0.0
+    for i in range(k, n + 1):
+        total += math.exp(lfn - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * lp + (n - i) * lq)
+    return min(1.0, total)
 
 
 def _lead_id(category: str, key: str) -> str:
@@ -27,11 +44,23 @@ class ForensicEngine:
         self._disclosures_by_person: dict[str, list[dict[str, str]]] = {}
         self._staff_by_empno: dict[str, dict[str, str]] = {}
         self._staff_by_pid: dict[str, dict[str, str]] = {}
+        # Fallback values only; every key is overwritten from records/ or the ledger when possible, and
+        # threshold_source records which one actually applied ("parsed" | "inferred" | "default").
         self._policy_thresholds: dict[str, float] = {
             "expense_second_approval": 500.0,
             "expense_receipt_limit": 60.0,
             "goods_auto_match_limit": 25000.0,
         }
+        self.threshold_source: dict[str, str] = {
+            "expense_second_approval": "default",
+            "expense_receipt_limit": "default",
+            "goods_auto_match_limit": "default",
+            "authority_tiers": "default",
+        }
+        n_entries = int((self.con.execute("SELECT COUNT(*) FROM entries").fetchone() or [0])[0])
+        # Per-detector row cap scales with the ledger (100 on a ~45k-entry company, ~450 on a ~450k one);
+        # ranking among surviving leads is left to the VoI ranker rather than to SQL truncation.
+        self._row_limit = max(100, n_entries // 1000)
         self._load_lookups()
         self._parse_policy_thresholds()
         self._dates = self._infer_date_window()
@@ -91,15 +120,29 @@ class ForensicEngine:
 
     def _parse_policy_thresholds(self) -> None:
         """Dynamically parse policy thresholds from records/policy/POL-*.html and authority_matrix."""
-        pol_exp = self.store.records_dir / "policy" / "POL-EXP.html"
-        if pol_exp.exists():
-            txt = extract_document_content(pol_exp, run_ai_semantic=False).get("text", "")
-            m_sec = re.search(r"Second approval from\s*[\n|:]+\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt, re.I)
-            m_rec = re.search(r"Receipt required from\s*[\n|:]+\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt, re.I)
-            if m_sec:
+        amount_re = r"\s*[\n|:]*\s*(?:USD|\$)?\s*(\d[\d,]*(?:\.\d{2})?)"
+        rec_dir = self.store.records_dir
+        for pol_exp in (
+            rec_dir / "policy" / "POL-EXP.html",
+            *sorted((rec_dir / "policy").glob("POL-EXP.*")),
+            *sorted((rec_dir / "company").glob("policy-exp.*")),
+        ):
+            if not pol_exp.is_file():
+                continue
+            try:
+                txt = extract_document_content(pol_exp, run_ai_semantic=False).get("text", "")
+            except Exception:
+                continue
+            m_sec = re.search(r"Second approval (?:from|above|over)" + amount_re, txt, re.I)
+            m_rec = re.search(r"Receipts? required (?:from|above|over)" + amount_re, txt, re.I)
+            if m_sec and self.threshold_source["expense_second_approval"] == "default":
                 self._policy_thresholds["expense_second_approval"] = float(m_sec.group(1).replace(",", ""))
-            if m_rec:
+                self.threshold_source["expense_second_approval"] = "parsed"
+            if m_rec and self.threshold_source["expense_receipt_limit"] == "default":
                 self._policy_thresholds["expense_receipt_limit"] = float(m_rec.group(1).replace(",", ""))
+                self.threshold_source["expense_receipt_limit"] = "parsed"
+            if "default" not in (self.threshold_source["expense_second_approval"], self.threshold_source["expense_receipt_limit"]):
+                break
 
         # Empirically infer the ERP's exact goods 3-way auto-match ceiling directly from auto-matched AP entries!
         auto_max = self.con.execute(
@@ -115,6 +158,7 @@ class ForensicEngine:
             inferred = float(int((float(auto_max[0]) + 4999) // 5000) * 5000)
             if inferred >= 5000:
                 self._policy_thresholds["goods_auto_match_limit"] = inferred
+                self.threshold_source["goods_auto_match_limit"] = "inferred"
 
         lims = [
             float(r[0])
@@ -124,6 +168,28 @@ class ForensicEngine:
         ]
         if lims:
             self._policy_thresholds["authority_tiers"] = lims[:6]  # type: ignore[assignment]
+            self.threshold_source["authority_tiers"] = "parsed"
+
+    def _latest_records(self, folder: str) -> list[str]:
+        """Latest file of each record series in records/<folder> (e.g. one per facility or minutes series),
+        ordered naturally by the period embedded in the file name. Used for evidence links, never for scoring."""
+        d = self.store.records_dir / folder
+        if not d.is_dir():
+            return []
+
+        def nat(s: str) -> list[Any]:
+            return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", s)]
+
+        latest: dict[str, str] = {}
+        for name in sorted((f.name for f in d.iterdir() if f.is_file()), key=nat):
+            latest[re.split(r"[-_]?\d", name, maxsplit=1)[0]] = name
+        return [f"{folder}/{n}" for n in sorted(latest.values(), key=nat)]
+
+    def _close_period_record(self, folder: str) -> list[str]:
+        """The record for the fiscal close month (e.g. trial_balance/<close_ym>.csv) if present, else the latest one."""
+        d = self.store.records_dir / folder
+        hits = sorted(d.glob(f"{self._dates['close_ym']}.*")) if d.is_dir() else []
+        return [f"{folder}/{hits[0].name}"] if hits else self._latest_records(folder)[-1:]
 
     def _load_lookups(self) -> None:
         for row in self.con.execute(
@@ -439,7 +505,7 @@ class ForensicEngine:
         for dt in detector_traces:
             dt["surviving_leads"] = survivor_counts.get(dt["fn_name"], 0)
 
-        leads.sort(key=lambda x: (-x["score"], -x["materiality"]))
+        leads.sort(key=lambda x: (-x["score"], -x["materiality"], (x.get("recommended_pbc_ids") or [""])[0]))
         total_elapsed_ms = round((time.perf_counter() - t_start) * 1000, 1)
 
         return {
@@ -459,6 +525,8 @@ class ForensicEngine:
             },
             "source_counts": source_counts,
             "policy_thresholds": self._policy_thresholds,
+            "threshold_source": dict(self.threshold_source),
+            "row_limit_per_detector": self._row_limit,
             "detectors": detector_traces,
         }
 
@@ -658,9 +726,10 @@ class ForensicEngine:
                 ROUND(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 1) AS avg_lag,
                 MIN(DATEDIFF('day', a.posting_date, p.pay_dt)) AS min_lag,
                 ROUND(COALESCE(MAX(al.supplier_med_lag), 30), 1) AS med_terms,
-                LIST(DISTINCT a.approver) AS apprs,
-                LIST(a.entry_id ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC) AS ap_eids,
-                LIST(p.pay_eid ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC) AS pay_eids
+                LIST(DISTINCT a.approver ORDER BY a.approver) AS apprs,
+                LIST(a.entry_id ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC, a.entry_id) AS ap_eids,
+                LIST(p.pay_eid ORDER BY DATEDIFF('day', a.posting_date, p.pay_dt) ASC NULLS LAST, a.amt DESC, a.entry_id) AS pay_eids,
+                MIN(a.entry_id) AS first_eid
             FROM ap a
             JOIN suppliers s ON LOWER(a.supp) = LOWER(s.name)
             LEFT JOIN pay p ON a.supp = p.supp AND a.doc_num = p.inv_num
@@ -671,13 +740,13 @@ class ForensicEngine:
                AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 10
                AND COALESCE(MAX(al.supplier_med_lag), 30) >= 20
                AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 0.25 * COALESCE(MAX(al.supplier_med_lag), 30)
-            ORDER BY avg_lag ASC NULLS LAST, fail_cnt DESC
-            LIMIT 12
+            ORDER BY avg_lag ASC NULLS LAST, fail_cnt DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, tot, avg_lag, min_lag, med_terms, apprs, ap_eids, pay_eids in rows:
+        for supp, cnt, tot, avg_lag, min_lag, med_terms, apprs, ap_eids, pay_eids, _first in rows:
             disc = self._disclosures_by_supplier.get(supp.lower())
             score = 96 if (avg_lag is not None and avg_lag <= 4) else (91 if (avg_lag is not None and avg_lag <= 7) else 84)
             if disc:
@@ -692,7 +761,7 @@ class ForensicEngine:
                     "score": score,
                     "materiality": float(tot or 0),
                     "description": (
-                        f"Goods supplier '{supp}' had {cnt} invoice(s) under $25,000 that failed automated 3-way match "
+                        f"Goods supplier '{supp}' had {cnt} invoice(s) under ${limit:,.0f} that failed automated 3-way match "
                         f"(requiring manual approval by {', '.join(apprs)}) AND were rushed to payment in an average of {avg_lag} days "
                         f"(min {min_lag}d; total ${tot:,.2f}). Classic fictitious goods receipt / missing stores log + hijacked payee bank account signal!"
                     ),
@@ -710,7 +779,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_hourly_flat_payroll(self) -> list[dict[str, Any]]:
         rows = self.con.execute(
-            """
+            f"""
             WITH slips AS (
                 SELECT
                     entry_id,
@@ -731,7 +800,7 @@ class ForensicEngine:
                     ROUND(SUM(s.gross), 2) AS tot_gross,
                     MIN(s.posting_date)::VARCHAR AS fdt,
                     MAX(s.posting_date)::VARCHAR AS ldt,
-                    LIST(s.entry_id ORDER BY s.posting_date DESC) AS eids
+                    LIST(s.entry_id ORDER BY s.posting_date DESC, s.entry_id DESC) AS eids
                 FROM slips s
                 JOIN staff st ON s.emp_no = st.employee_no
                 GROUP BY s.emp_no, st.person_id, st.name, st.title, st.department
@@ -754,8 +823,8 @@ class ForensicEngine:
             WHERE t.n_peers >= 5
               AND t.pct_variable_peers >= 0.75
               AND e.n_distinct_gross <= 2
-            ORDER BY e.tot_gross DESC
-            LIMIT 15
+            ORDER BY e.tot_gross DESC, e.emp_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -795,7 +864,7 @@ class ForensicEngine:
         has specific invoices rushed in <= 7 days, especially alongside manual approval (3-way match bypass).
         """
         rows = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     entry_id AS ap_entry,
@@ -838,19 +907,20 @@ class ForensicEngine:
                 SUM(CASE WHEN days_to_pay <= 7 THEN 1 ELSE 0 END) AS fast_count,
                 SUM(CASE WHEN days_to_pay <= 7 AND approver != '' THEN 1 ELSE 0 END) AS fast_appr_count,
                 ROUND(SUM(CASE WHEN days_to_pay <= 7 THEN amount ELSE 0 END), 2) AS fast_amount,
-                LIST(ap_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC) AS ap_entries,
-                LIST(pay_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC) AS pay_entries
+                LIST(ap_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC, ap_entry) AS ap_entries,
+                LIST(pay_entry ORDER BY CASE WHEN days_to_pay <= 7 AND approver != '' THEN 0 WHEN days_to_pay <= 7 THEN 1 ELSE 2 END, days_to_pay ASC, amount DESC, ap_entry) AS pay_entries,
+                MIN(ap_entry) AS first_eid
             FROM joined
             GROUP BY supplier_name
             HAVING MEDIAN(days_to_pay) >= 20
                AND SUM(CASE WHEN days_to_pay <= 7 AND approver != '' THEN 1 ELSE 0 END) >= 2
-            ORDER BY fast_appr_count DESC, fast_count DESC, fast_amount DESC
-            LIMIT 12
+            ORDER BY fast_appr_count DESC, fast_count DESC, fast_amount DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, med_d, min_d, fast_cnt, fast_appr, fast_amt, ap_list, pay_list in rows:
+        for supp, cnt, med_d, min_d, fast_cnt, fast_appr, fast_amt, ap_list, pay_list, _first in rows:
             disc = self._disclosures_by_supplier.get(supp.lower())
             base_score = 92 if fast_appr >= 3 else 86
             if disc:
@@ -886,7 +956,7 @@ class ForensicEngine:
         leads = []
         # 2a. Exact same supplier + invoice number paid multiple times in Cash Disbursements
         rows = self.con.execute(
-            """
+            f"""
             WITH pay AS (
                 SELECT
                     entry_id,
@@ -908,13 +978,14 @@ class ForensicEngine:
                 ROUND(MIN(amount), 2) AS single_amt,
                 MIN(posting_date)::VARCHAR AS first_date,
                 MAX(posting_date)::VARCHAR AS last_date,
-                LIST(entry_id ORDER BY posting_date) AS entry_ids,
-                LIST(DISTINCT preparer) AS preparers
+                LIST(entry_id ORDER BY posting_date, entry_id) AS entry_ids,
+                LIST(DISTINCT preparer ORDER BY preparer) AS preparers,
+                MIN(entry_id) AS first_eid
             FROM pay
             GROUP BY supplier_name, inv_num
             HAVING COUNT(*) >= 2
-            ORDER BY total_paid DESC
-            LIMIT 30
+            ORDER BY total_paid DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -951,7 +1022,7 @@ class ForensicEngine:
 
         # 2b. Same supplier + exact same amount within 21 days with DIFFERENT/tweaked invoice numbers, EXCLUDING voided entries!
         rows_amt = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     entry_id,
@@ -977,28 +1048,48 @@ class ForensicEngine:
                 FROM entries
                 WHERE source = 'Cash Disbursements' AND memo LIKE 'AP pymt - % inv %'
             ),
-            pairs AS (
+            pairs_raw AS (
                 SELECT
                     a.supplier_name,
                     a.amount,
-                    a.entry_id AS e1, b.entry_id AS e2,
-                    a.doc_num AS d1, b.doc_num AS d2,
-                    a.posting_date AS dt1, b.posting_date AS dt2,
-                    a.preparer AS p1, b.preparer AS p2,
+                    a.entry_id AS ea, b.entry_id AS eb,
+                    a.doc_num AS da, b.doc_num AS db,
+                    a.posting_date AS dta, b.posting_date AS dtb,
+                    a.preparer AS pa, b.preparer AS pb,
+                    CASE WHEN a.doc_num LIKE '%R' OR a.doc_num LIKE '%-1' OR a.doc_num LIKE '%-A'
+                           OR a.doc_num LIKE '%/2' OR a.doc_num LIKE 'R-%' OR a.doc_num LIKE 'A-%'
+                           OR a.doc_num LIKE 'CR-%' THEN 1 ELSE 0 END AS ta,
                     CASE WHEN b.doc_num LIKE '%R' OR b.doc_num LIKE '%-1' OR b.doc_num LIKE '%-A'
                            OR b.doc_num LIKE '%/2' OR b.doc_num LIKE 'R-%' OR b.doc_num LIKE 'A-%'
-                           OR b.doc_num LIKE 'CR-%' THEN 1 ELSE 0 END AS is_tweaked,
-                    CASE WHEN p.inv_num IS NOT NULL THEN 1 ELSE 0 END AS paid2
+                           OR b.doc_num LIKE 'CR-%' THEN 1 ELSE 0 END AS tb
                 FROM ap a
                 JOIN ap b
                   ON a.supplier_name = b.supplier_name
                  AND a.amount = b.amount
-                 AND a.entry_id < b.entry_id
+                 AND (a.posting_date < b.posting_date OR (a.posting_date = b.posting_date AND a.entry_id < b.entry_id))
                  AND ABS(DATEDIFF('day', a.posting_date, b.posting_date)) <= 21
-                LEFT JOIN pay p ON p.supplier_name = b.supplier_name AND p.inv_num = b.doc_num
                 LEFT JOIN voided_docs va ON va.inv_num = a.doc_num
                 LEFT JOIN voided_docs vb ON vb.inv_num = b.doc_num
                 WHERE va.inv_num IS NULL AND vb.inv_num IS NULL
+            ),
+            oriented AS (
+                -- The duplicate ("second") side is the tweaked invoice when only the earlier one carries the suffix,
+                -- otherwise the chronologically later entry.
+                SELECT
+                    supplier_name, amount,
+                    CASE WHEN ta = 1 AND tb = 0 THEN eb ELSE ea END AS e1,
+                    CASE WHEN ta = 1 AND tb = 0 THEN ea ELSE eb END AS e2,
+                    CASE WHEN ta = 1 AND tb = 0 THEN db ELSE da END AS d1,
+                    CASE WHEN ta = 1 AND tb = 0 THEN da ELSE db END AS d2,
+                    CASE WHEN ta = 1 AND tb = 0 THEN dta ELSE dtb END AS dt2,
+                    CASE WHEN ta = 1 AND tb = 0 THEN pa ELSE pb END AS p2,
+                    GREATEST(ta, tb) AS is_tweaked
+                FROM pairs_raw
+            ),
+            pairs AS (
+                SELECT o.*, CASE WHEN p.inv_num IS NOT NULL THEN 1 ELSE 0 END AS paid2
+                FROM oriented o
+                LEFT JOIN pay p ON p.supplier_name = o.supplier_name AND p.inv_num = o.d2
             )
             SELECT
                 supplier_name,
@@ -1006,18 +1097,19 @@ class ForensicEngine:
                 SUM(is_tweaked) AS tweaked_count,
                 SUM(CASE WHEN paid2 >= 1 THEN 1 ELSE 0 END) AS paid_count,
                 ROUND(SUM(amount), 2) AS dup_value,
-                LIST(e2 ORDER BY is_tweaked DESC, amount DESC) AS e2s,
-                LIST(e1 ORDER BY is_tweaked DESC, amount DESC) AS e1s,
-                LIST(d1 || ' vs ' || d2) AS inv_pairs,
-                LIST(DISTINCT p2) AS preps
+                LIST(e2 ORDER BY is_tweaked DESC, amount DESC, dt2, e2) AS e2s,
+                LIST(e1 ORDER BY is_tweaked DESC, amount DESC, dt2, e2) AS e1s,
+                LIST(d1 || ' vs ' || d2 ORDER BY is_tweaked DESC, amount DESC, dt2, e2) AS inv_pairs,
+                LIST(DISTINCT p2 ORDER BY p2) AS preps,
+                MIN(e1) AS first_eid
             FROM pairs
             GROUP BY supplier_name
             HAVING SUM(is_tweaked) >= 1 OR (COUNT(*) >= 3 AND SUM(CASE WHEN paid2 >= 1 THEN 1 ELSE 0 END) >= 3)
-            ORDER BY tweaked_count DESC, dup_value DESC
-            LIMIT 20
+            ORDER BY tweaked_count DESC, dup_value DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
-        for supp, cnt, tweaked_cnt, paid_cnt, val, e2s, e1s, inv_pairs, preps in rows_amt:
+        for supp, cnt, tweaked_cnt, paid_cnt, val, e2s, e1s, inv_pairs, preps, _first in rows_amt:
             if supp in by_supp:
                 continue
             score = min(96, 86 + tweaked_cnt * 2) if tweaked_cnt > 0 else min(84, 72 + cnt * 2)
@@ -1049,7 +1141,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_off_schedule_payments(self) -> list[dict[str, Any]]:
         rows = self.con.execute(
-            """
+            f"""
             WITH pay AS (
                 SELECT
                     entry_id,
@@ -1071,21 +1163,22 @@ class ForensicEngine:
                 p.supplier_name,
                 COUNT(*) AS off_cnt,
                 ROUND(SUM(p.amount), 2) AS total_amt,
-                LIST(DISTINCT p.dow) AS dows,
-                LIST(DISTINCT p.preparer) AS preps,
-                LIST(p.entry_id ORDER BY p.amount DESC) AS entry_ids
+                LIST(DISTINCT p.dow ORDER BY p.dow) AS dows,
+                LIST(DISTINCT p.preparer ORDER BY p.preparer) AS preps,
+                LIST(p.entry_id ORDER BY p.amount DESC, p.entry_id) AS entry_ids,
+                MIN(p.entry_id) AS first_eid
             FROM pay p
             JOIN dow_counts dc ON p.dow = dc.dow
             CROSS JOIN total_cnt tc
             WHERE dc.cnt * 1.0 / tc.n < 0.05
             GROUP BY p.supplier_name
-            ORDER BY total_amt DESC
-            LIMIT 15
+            ORDER BY total_amt DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, amt, dows, preps, eids in rows:
+        for supp, cnt, amt, dows, preps, eids, _first in rows:
             label = supp or "Unknown supplier"
             leads.append(
                 {
@@ -1097,7 +1190,7 @@ class ForensicEngine:
                     "materiality": float(amt or 0),
                     "description": (
                         f"{cnt} Cash Disbursement(s) totaling ${amt:,.2f} to '{label}' occurred on rare payment day(s) ({', '.join(dows)}), "
-                        f"outside standard payment run days (POL-PAY: Tuesday & Thursday). Preparer(s): {', '.join(preps)}."
+                        f"outside the company's regular payment-run days (fewer than 5% of disbursements fall on these weekdays; see POL-PAY). Preparer(s): {', '.join(preps)}."
                     ),
                     "involved_entities": {"supplier": label, "preparers": preps},
                     "declared_disclosure": self._disclosures_by_supplier.get(label.lower()),
@@ -1149,8 +1242,9 @@ class ForensicEngine:
                     wk,
                     COUNT(*) AS cnt_in_wk,
                     ROUND(SUM(amount), 2) AS wk_sum,
-                    LIST(entry_id ORDER BY posting_date) AS eids,
-                    LIST(DISTINCT approver) AS approvers
+                    LIST(entry_id ORDER BY posting_date, entry_id) AS eids,
+                    LIST(DISTINCT approver ORDER BY approver) AS approvers,
+                    MIN(entry_id) AS wk_first_eid
                 FROM near_thresh
                 WHERE threshold > 0
                 GROUP BY supplier_name, threshold, wk
@@ -1162,18 +1256,19 @@ class ForensicEngine:
                 COUNT(*) AS split_weeks,
                 SUM(cnt_in_wk) AS total_invoices,
                 ROUND(SUM(wk_sum), 2) AS total_amount,
-                FLATTEN(LIST(eids)) AS all_eids,
-                FLATTEN(LIST(approvers)) AS all_apprs
+                FLATTEN(LIST(eids ORDER BY wk)) AS all_eids,
+                FLATTEN(LIST(approvers ORDER BY wk)) AS all_apprs,
+                MIN(wk_first_eid) AS first_eid
             FROM wk_agg
             GROUP BY supplier_name, threshold
             HAVING COUNT(*) >= 2 OR SUM(cnt_in_wk) >= 3
-            ORDER BY total_invoices DESC, total_amount DESC
-            LIMIT 15
+            ORDER BY total_invoices DESC, total_amount DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
         leads = []
-        for supp, thresh, wks, cnt, amt, eids, apprs in rows:
+        for supp, thresh, wks, cnt, amt, eids, apprs, _first in rows:
             uniq_apprs = sorted({a for a in apprs if a})
             leads.append(
                 {
@@ -1201,7 +1296,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_unknown_or_spiking_vendors(self) -> list[dict[str, Any]]:
         rows = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     entry_id,
@@ -1218,20 +1313,21 @@ class ForensicEngine:
                 ROUND(SUM(ap.amount), 2) AS total_amt,
                 MIN(ap.posting_date)::VARCHAR AS first_dt,
                 MAX(ap.posting_date)::VARCHAR AS last_dt,
-                LIST(ap.entry_id ORDER BY ap.amount DESC) AS eids
+                LIST(ap.entry_id ORDER BY ap.amount DESC, ap.entry_id) AS eids,
+                MIN(ap.entry_id) AS first_eid
             FROM ap
             LEFT JOIN suppliers s ON LOWER(ap.supplier_name) = LOWER(s.name)
             WHERE s.name IS NULL AND ap.supplier_name != ''
               AND ap.supplier_name NOT LIKE 'Void duplicate%'
               AND ap.supplier_name NOT LIKE 'Correction of%'
             GROUP BY ap.supplier_name
-            ORDER BY total_amt DESC
-            LIMIT 20
+            ORDER BY total_amt DESC, first_eid
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
         leads = []
-        for supp, cnt, amt, fdt, ldt, eids in rows:
+        for supp, cnt, amt, fdt, ldt, eids, _first in rows:
             leads.append(
                 {
                     "lead_id": _lead_id("unknown_vendor", supp),
@@ -1278,12 +1374,12 @@ class ForensicEngine:
                 ROUND(SUM(p.gross_wage), 2) AS total_wages,
                 MIN(p.posting_date)::VARCHAR AS first_pay,
                 MAX(p.posting_date)::VARCHAR AS last_pay,
-                LIST(p.entry_id ORDER BY p.posting_date DESC) AS eids
+                LIST(p.entry_id ORDER BY p.posting_date DESC, p.entry_id DESC) AS eids
             FROM pay p
             LEFT JOIN staff s ON p.emp_no = s.employee_no
             WHERE s.employee_no IS NULL AND p.emp_no != ''
             GROUP BY p.emp_no
-            ORDER BY total_wages DESC
+            ORDER BY total_wages DESC, p.emp_no
             """
         ).fetchall()
 
@@ -1310,7 +1406,7 @@ class ForensicEngine:
 
         # 6b. Staff with missing manager, or sudden salary jumps, or multiple payslips in the same month, or paid outside normal pay dates
         anom_rows = self.con.execute(
-            """
+            f"""
             WITH pay AS (
                 SELECT
                     entry_id,
@@ -1333,7 +1429,7 @@ class ForensicEngine:
                     ROUND(SUM(p.gross_wage), 2) AS sum_w,
                     MIN(p.posting_date)::VARCHAR AS first_dt,
                     MAX(p.posting_date)::VARCHAR AS last_dt,
-                    LIST(p.entry_id ORDER BY p.gross_wage DESC, p.posting_date DESC) AS eids
+                    LIST(p.entry_id ORDER BY p.gross_wage DESC, p.posting_date DESC, p.entry_id DESC) AS eids
                 FROM pay p
                 GROUP BY p.emp_no
             )
@@ -1345,8 +1441,8 @@ class ForensicEngine:
             WHERE (e.n_slips > e.n_months)
                OR (e.min_w > 0 AND e.max_w / e.min_w >= 1.35)
                OR ((s.manager_id IS NULL OR s.manager_id IN ('', '-')) AND LOWER(s.title) NOT LIKE '%chief executive%')
-            ORDER BY (e.max_w - e.min_w) DESC, e.sum_w DESC
-            LIMIT 20
+            ORDER BY (e.max_w - e.min_w) DESC, e.sum_w DESC, e.emp_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -1389,7 +1485,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_payroll_salary_outliers(self) -> list[dict[str, Any]]:
         rows = self.con.execute(
-            """
+            f"""
             WITH p AS (
                 SELECT
                     REGEXP_EXTRACT(memo, 'employee\\s+(\\d+)', 1) AS emp_no,
@@ -1398,7 +1494,7 @@ class ForensicEngine:
                     ROUND(SUM(gross), 2) AS tot_gross,
                     MIN(posting_date)::VARCHAR AS fdt,
                     MAX(posting_date)::VARCHAR AS ldt,
-                    LIST(entry_id ORDER BY posting_date DESC) AS eids
+                    LIST(entry_id ORDER BY posting_date DESC, entry_id DESC) AS eids
                 FROM (
                     SELECT entry_id, posting_date, memo,
                            SUM(CASE WHEN account_clean LIKE 'WAGES%' THEN debit ELSE 0 END) AS gross
@@ -1421,8 +1517,8 @@ class ForensicEngine:
             JOIN staff s ON p.emp_no = s.employee_no
             JOIN t_avg t ON s.title = t.title
             WHERE t.n_t >= 3 AND (p.med_gross - t.avg_t) / NULLIF(t.sd_t, 0) >= 3.0
-            ORDER BY z_score DESC
-            LIMIT 15
+            ORDER BY z_score DESC, p.emp_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -1455,6 +1551,10 @@ class ForensicEngine:
     # 7. Expense Claim Anomalies (Policy-Cliff Bunching just below $500/$60 limits, within-role outliers)
     # ------------------------------------------------------------------
     def _detect_expense_claim_anomalies(self) -> list[dict[str, Any]]:
+        """Per-person expense anomalies. Bunching under a policy cliff is scored relative to the population:
+        each claimant's count of non-round claims in the band just below the parsed limit is tested against the
+        company-wide rate for that band (exact binomial tail, Bonferroni-corrected over all claimants), so the
+        cutoff follows the size of the company instead of fixed counts."""
         leads = []
         sec_lim = self._policy_thresholds["expense_second_approval"]
         rec_lim = self._policy_thresholds["expense_receipt_limit"]
@@ -1478,9 +1578,10 @@ class ForensicEngine:
             emp_agg AS (
                 SELECT
                     emp_no,
-                    ANY_VALUE(preparer) AS prep_name,
-                    ANY_VALUE(preparer_id) AS prep_id,
+                    MIN(preparer) AS prep_name,
+                    MIN(preparer_id) AS prep_id,
                     COUNT(*) AS claim_cnt,
+                    SUM(CASE WHEN ABS(amount - ROUND(amount)) >= 0.005 THEN 1 ELSE 0 END) AS nonround_cnt,
                     ROUND(SUM(amount), 2) AS total_amt,
                     ROUND(AVG(amount), 2) AS avg_amt,
                     ROUND(MAX(amount), 2) AS max_amt,
@@ -1489,7 +1590,7 @@ class ForensicEngine:
                     SUM(CASE WHEN amount >= {sec_lim} AND amount < {sec_hi} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 1 ELSE 0 END) AS above_500_cnt,
                     SUM(CASE WHEN preparer_id != '' AND preparer_id = approver_id THEN 1 ELSE 0 END) AS self_appr_cnt,
                     COUNT(CASE WHEN ABS(amount - ROUND(amount)) >= 0.005 THEN 1 END) - COUNT(DISTINCT CASE WHEN ABS(amount - ROUND(amount)) >= 0.005 THEN amount END) AS dup_amt_cnt,
-                    LIST(entry_id ORDER BY amount DESC) AS top_eids,
+                    LIST(entry_id ORDER BY amount DESC, entry_id) AS top_eids,
                     LIST(
                         entry_id
                         ORDER BY
@@ -1499,7 +1600,8 @@ class ForensicEngine:
                                 WHEN amount >= {rec_low} AND amount < {rec_lim} AND ABS(amount - ROUND(amount)) >= 0.005 THEN 2
                                 ELSE 3
                             END,
-                            amount DESC
+                            amount DESC,
+                            entry_id
                     ) AS thresh_eids
                 FROM ec
                 GROUP BY emp_no
@@ -1521,62 +1623,87 @@ class ForensicEngine:
             SELECT
                 e.*,
                 ROUND((e.total_amt - rp.role_mean) / NULLIF(rp.role_sd, 0), 2) AS z_role_amt,
-                s.name, s.title, s.department,
+                COALESCE(rp.role_n, 0) AS role_n,
+                s.person_id AS staff_pid, s.name, s.title, s.department,
                 COALESCE(a.auth_lim, 0.0) AS auth_lim
             FROM emp_agg e
             LEFT JOIN staff s ON e.emp_no = s.employee_no
             LEFT JOIN role_pop rp ON COALESCE(s.title, 'Staff') = rp.title
             LEFT JOIN auth a ON LOWER(COALESCE(s.title, '')) = a.title_l
-            WHERE e.under_500_cnt >= 6
-               OR e.under_60_cnt >= 10
-               OR (e.self_appr_cnt >= 1 AND COALESCE(a.auth_lim, 0.0) < 1e11)
-               OR e.dup_amt_cnt >= 5
-               OR (rp.role_n >= 4 AND (e.total_amt - rp.role_mean) / NULLIF(rp.role_sd, 0) >= 2.8)
-            ORDER BY e.under_500_cnt DESC, e.total_amt DESC
-            LIMIT 12
+            ORDER BY e.emp_no
             """
         ).fetchall()
+        if not rows:
+            return leads
 
+        # Company-wide rates of non-round claims landing in each band (the population baseline)
+        n_claimants = len(rows)
+        pop_nonround = sum(int(r[4] or 0) for r in rows)
+        pop_u60 = sum(int(r[8] or 0) for r in rows)
+        pop_sec = sum(int(r[9] or 0) for r in rows)
+        pop_above = sum(int(r[10] or 0) for r in rows)
+        p_sec = pop_sec / pop_nonround if pop_nonround else 0.0
+        p_rec = pop_u60 / pop_nonround if pop_nonround else 0.0
+        pop_cliff = (pop_sec + 0.5) / (pop_above + 0.5)
+        alpha = 0.01  # family-wise false-flag rate across all claimants (Bonferroni)
+
+        candidates: list[tuple[int, float, str, dict[str, Any]]] = []
         for (
-            emp_no, prep_name, prep_id, cnt, tot, avg_a, max_a, u60, u500, a500, self_a, dup_a,
-            top_eids, thresh_eids, z_role, s_name, s_title, s_dept, auth_lim
+            emp_no, prep_name, prep_id, cnt, n_nonround, tot, avg_a, max_a, u60, u500, a500, self_a, dup_a,
+            top_eids, thresh_eids, z_role, role_n, staff_pid, s_name, s_title, s_dept, auth_lim
         ) in rows:
+            u60, u500, a500, n_nonround = int(u60 or 0), int(u500 or 0), int(a500 or 0), int(n_nonround or 0)
+            prep_id = staff_pid or prep_id
             name = s_name or prep_name or f"Employee #{emp_no}"
             cliff_ratio = round(u500 / max(a500, 0.5), 1)
+            rel_cliff = round(((u500 + 0.5) / (a500 + 0.5)) / pop_cliff, 1)
+            q_sec = _binom_sf(u500, n_nonround, p_sec) * n_claimants
+            q_rec = _binom_sf(u60, n_nonround, p_rec) * n_claimants
+            sec_flag = u500 > 0 and q_sec <= alpha
+            rec_flag = u60 > 0 and q_rec <= alpha
+            self_flag = bool(self_a and self_a >= 1 and auth_lim < 1e11)
+            role_flag = bool(role_n and role_n >= 4 and z_role and z_role >= 2.8)
+            dup_flag = bool(dup_a and dup_a >= 5)
+            if not (sec_flag or rec_flag or self_flag or role_flag or dup_flag):
+                continue
             reasons = []
             score = 74
-            # Policy-cliff bunching density discontinuity (non-round claims piling just below $500 vs just above!)
-            if u500 >= 14 and cliff_ratio >= 4.0:
+            band_note = f"company band rate {p_sec:.1%}, Bonferroni-adjusted p={min(q_sec, 1.0):.1e} over {n_claimants} claimants"
+            # Policy-cliff bunching: significant excess over the population band rate, plus a below/above
+            # discontinuity at least twice the population's own ratio
+            if sec_flag and rel_cliff >= 2.0 and q_sec <= alpha / 100:
                 reasons.append(
-                    f"{u500} non-round claims clustered in ${sec_low:.0f}–${sec_lim - 0.01:.2f} vs only {a500} in ${sec_lim:.0f}–${sec_hi:.0f} ({cliff_ratio}x policy cliff)"
+                    f"{u500} of {n_nonround} non-round claims in ${sec_low:.0f}–${sec_lim - 0.01:.2f} vs only {a500} in ${sec_lim:.0f}–${sec_hi:.0f} ({cliff_ratio}x policy cliff, {rel_cliff}x the company ratio; {band_note})"
                 )
                 score = max(score, 95)
-            elif u500 >= 8 and cliff_ratio >= 4.0:
+            elif sec_flag and rel_cliff >= 2.0:
                 reasons.append(
-                    f"{u500} non-round claims clustered just under ${sec_lim:.0f} ({cliff_ratio}x cliff vs {a500} above)"
+                    f"{u500} of {n_nonround} non-round claims clustered just under ${sec_lim:.0f} ({cliff_ratio}x cliff vs {a500} above, {rel_cliff}x the company ratio; {band_note})"
                 )
                 score = max(score, 89)
-            elif u500 >= 6:
-                reasons.append(f"{u500} non-round claims in ${sec_low:.0f}–${sec_lim - 0.01:.2f} (cliff {cliff_ratio}x)")
+            elif sec_flag:
+                reasons.append(f"{u500} of {n_nonround} non-round claims in ${sec_low:.0f}–${sec_lim - 0.01:.2f} (cliff {cliff_ratio}x; {band_note})")
                 score = max(score, 82)
-            if u60 >= 10:
-                reasons.append(f"{u60} non-round claims clustered just under ${rec_lim:.0f} receipt threshold")
+            if rec_flag:
+                reasons.append(
+                    f"{u60} non-round claims clustered just under ${rec_lim:.0f} receipt threshold (company rate {p_rec:.1%}, adjusted p={min(q_rec, 1.0):.1e})"
+                )
                 score = max(score, 90)
-            if self_a >= 1 and auth_lim < 1e11:
+            if self_flag:
                 reasons.append(f"{self_a} self-approved expense claim(s) without executive authority")
                 score = max(score, 93)
             if z_role and z_role >= 2.8:
                 reasons.append(f"spend ${tot:,.2f} is +{z_role}σ above '{s_title}' peers ({cnt} claims)")
                 score = max(score, min(88, int(74 + z_role * 4)))
-            if dup_a >= 5:
+            if dup_flag:
                 reasons.append(f"{dup_a} repeated exact non-round claim amounts")
                 score = max(score, 84)
             if not reasons:
                 reasons.append(f"elevated expense claims ({cnt} claims, ${tot:,.2f})")
 
             # 1-Unit Probe Rule: pick the SINGLE clearest structured non-round claim first!
-            rec = [thresh_eids[0]] if (u500 >= 4 or u60 >= 10) else [top_eids[0]]
-            leads.append(
+            rec = [thresh_eids[0]] if (sec_flag or rec_flag) else [top_eids[0]]
+            lead = (
                 {
                     "lead_id": _lead_id("expense_anomaly", emp_no),
                     "category": "expense_anomaly",
@@ -1595,6 +1722,9 @@ class ForensicEngine:
                     "free_records_refs": ["policy/POL-EXP.html", "company/staff-directory.csv"],
                 }
             )
+            candidates.append((score, q_sec, str(emp_no), lead))
+        candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
+        leads.extend(c[3] for c in candidates[: self._row_limit])
         return leads
 
     # ------------------------------------------------------------------
@@ -1631,17 +1761,17 @@ class ForensicEngine:
                 COALESCE(NULLIF(j.sales_rep_no, ''), d.sales_rep_no, 'UNKNOWN') AS rep_no,
                 COUNT(DISTINCT j.entry_id) AS cn_count,
                 ROUND(SUM(ABS(j.net_rev)), 2) AS reversed_rev,
-                LIST(DISTINCT d.entry_id) AS dec_eids,
-                LIST(DISTINCT j.entry_id) AS jan_eids,
-                LIST(DISTINCT COALESCE(NULLIF(d.customer_raw, ''), j.customer_raw)) AS customers
+                LIST(DISTINCT d.entry_id ORDER BY d.entry_id) AS dec_eids,
+                LIST(DISTINCT j.entry_id ORDER BY j.entry_id) AS jan_eids,
+                LIST(DISTINCT COALESCE(NULLIF(d.customer_raw, ''), j.customer_raw) ORDER BY COALESCE(NULLIF(d.customer_raw, ''), j.customer_raw)) AS customers
             FROM jan_cn j
             LEFT JOIN dec_sales d
               ON (j.memo LIKE '%' || d.doc_num || '%'
                   OR (j.customer_raw != '' AND j.customer_raw = d.customer_raw AND ABS(ABS(j.net_rev) - d.net_rev) < 1.0))
             GROUP BY rep_no
             HAVING COUNT(DISTINCT j.entry_id) >= 1 AND SUM(ABS(j.net_rev)) >= 5000
-            ORDER BY reversed_rev DESC
-            LIMIT 15
+            ORDER BY reversed_rev DESC, rep_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -1709,8 +1839,8 @@ class ForensicEngine:
                 ROUND(r.dec_rev / NULLIF(r.avg_m1_11, 0), 2) AS dec_ratio
             FROM rep_base r
             WHERE r.avg_m1_11 > 5000 AND r.dec_rev / NULLIF(r.avg_m1_11, 0) >= 1.8
-            ORDER BY dec_ratio DESC
-            LIMIT 10
+            ORDER BY dec_ratio DESC, r.rep_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -1726,7 +1856,7 @@ class ForensicEngine:
                     f"""
                     SELECT entry_id FROM entries
                     WHERE source = 'Sales' AND memo LIKE ? AND posting_date BETWEEN DATE '{dw['period_end_start']}' AND DATE '{dw['period_end_end']}'
-                    ORDER BY total_debit DESC LIMIT 20
+                    ORDER BY total_debit DESC, entry_id LIMIT {self._row_limit}
                     """,
                     [f"%SR {rep_no}%"],
                 ).fetchall()
@@ -1771,7 +1901,7 @@ class ForensicEngine:
             WHERE account_clean LIKE 'FIXED ASSET%'
               AND debit > 0
               AND memo NOT LIKE 'Opening balances%'
-            ORDER BY debit DESC
+            ORDER BY debit DESC, entry_id, line_no
             """
         ).fetchall()
 
@@ -1818,7 +1948,7 @@ class ForensicEngine:
                     "declared_disclosure": None,
                     "recommended_pbc_ids": eids[:2],
                     "all_transaction_ids": eids[:30],
-                    "free_records_refs": ["covenant_certificate/TL-01-2025-Q4.html", "meeting_minutes/BM-2025-4.html"],
+                    "free_records_refs": self._latest_records("covenant_certificate") + self._latest_records("meeting_minutes"),
                 }
             )
         return leads
@@ -1840,7 +1970,7 @@ class ForensicEngine:
                 preparer, approver
             FROM ledger
             WHERE account_clean LIKE 'INVENTORY ADJ%'
-            ORDER BY ABS(debit - credit) DESC
+            ORDER BY ABS(debit - credit) DESC, entry_id, line_no
             """
         ).fetchall()
 
@@ -1848,7 +1978,7 @@ class ForensicEngine:
             abs_vals = [abs(r[4]) for r in sc_rows]
             median = sorted(abs_vals)[len(abs_vals) // 2] if abs_vals else 1000
             outliers = [r for r in sc_rows if abs(r[4]) >= max(5000, median * 2.5)]
-            for r in outliers[:6]:
+            for r in outliers[: self._row_limit]:
                 direction = "shortage/loss" if r[4] > 0 else "surplus/gain"
                 leads.append(
                     {
@@ -1872,7 +2002,7 @@ class ForensicEngine:
 
         # 11b. Non-DN Inventory credits (scrapping, write-offs, manual inventory reductions)
         wo_rows = self.con.execute(
-            """
+            f"""
             SELECT
                 entry_id, posting_date::VARCHAR, source, doc_num, memo,
                 ROUND(credit, 2) AS amt, preparer, approver
@@ -1881,8 +2011,8 @@ class ForensicEngine:
               AND credit > 0
               AND doc_num NOT LIKE 'DN-%'
               AND doc_num NOT LIKE 'SC-%'
-            ORDER BY credit DESC
-            LIMIT 25
+            ORDER BY credit DESC, entry_id, line_no
+            LIMIT {self._row_limit}
             """
         ).fetchall()
         if wo_rows:
@@ -1903,7 +2033,7 @@ class ForensicEngine:
                     "involved_entities": {"preparers": sorted({r[6] for r in wo_rows if r[6]})},
                     "declared_disclosure": None,
                     "recommended_pbc_ids": eids[:2],
-                    "all_transaction_ids": eids,
+                    "all_transaction_ids": eids[:30],
                     "free_records_refs": ["company/staff-directory.csv"],
                 }
             )
@@ -1939,11 +2069,11 @@ class ForensicEngine:
                 preparer, preparer_id, covered_by_delegation,
                 COUNT(*) AS cnt,
                 ROUND(SUM(total_debit), 2) AS tot,
-                LIST(entry_id ORDER BY CASE WHEN memo LIKE 'Wire payment - %' THEN 0 ELSE 1 END, total_debit DESC) AS eids,
+                LIST(entry_id ORDER BY CASE WHEN memo LIKE 'Wire payment - %' THEN 0 ELSE 1 END, total_debit DESC, entry_id) AS eids,
                 SUM(CASE WHEN memo LIKE 'Wire payment - %' THEN 1 ELSE 0 END) AS wire_cnt
             FROM sa
             GROUP BY preparer, preparer_id, covered_by_delegation
-            ORDER BY covered_by_delegation ASC, wire_cnt DESC, tot DESC
+            ORDER BY covered_by_delegation ASC, wire_cnt DESC, tot DESC, preparer_id
             """
         ).fetchall()
         for prep, pid, covered, cnt, tot, eids, wire_cnt in self_rows:
@@ -1992,7 +2122,7 @@ class ForensicEngine:
 
         # 12b. Approver exceeding their authority_matrix limit (when NOT covered by a valid delegation!)
         over_rows = self.con.execute(
-            """
+            f"""
             WITH appr_limits AS (
                 SELECT
                     s.person_id,
@@ -2032,11 +2162,11 @@ class ForensicEngine:
                 COUNT(*) AS cnt,
                 ROUND(SUM(amount), 2) AS total_amt,
                 ROUND(MAX(amount), 2) AS max_amt,
-                LIST(entry_id ORDER BY amount DESC) AS eids
+                LIST(entry_id ORDER BY amount DESC, entry_id) AS eids
             FROM violations
             GROUP BY approver, approver_id, appr_title, auth_limit
-            ORDER BY total_amt DESC
-            LIMIT 12
+            ORDER BY total_amt DESC, approver_id
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -2075,7 +2205,7 @@ class ForensicEngine:
         AND spoofed-approval ('approved as <manager>') wire diversion schemes at zero PBC cost.
         """
         rows = self.con.execute(
-            """
+            f"""
             WITH wire_base AS (
                 SELECT
                     e.entry_id,
@@ -2136,7 +2266,7 @@ class ForensicEngine:
                     COUNT(DISTINCT accounts_summary) AS n_accts,
                     MIN(preparer) AS sole_preparer,
                     MIN(preparer_id) AS sole_preparer_id,
-                    LIST(DISTINCT approver) AS approvers,
+                    LIST(DISTINCT approver ORDER BY approver) AS approvers,
                     MIN(accounts_summary) AS sole_account,
                     ROUND(SUM(amount), 2) AS total_amt,
                     ROUND(MAX(amount), 2) AS max_amt,
@@ -2182,8 +2312,8 @@ class ForensicEngine:
               AND pa.n_accts = 1
               AND pa.outside_deleg_cnt >= 2
               AND (pp.auth_limit = 0.0 OR (pp.shared_payee_cnt >= 2 AND pp.excl_single_acct_cnt <= 2))
-            ORDER BY pa.total_amt DESC
-            LIMIT 12
+            ORDER BY pa.total_amt DESC, pa.eids[1]
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -2257,9 +2387,12 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_unusual_manual_journals_and_wires(self) -> list[dict[str, Any]]:
         leads = []
+        # 13a/13b have no discriminating criterion beyond size (on a typical company nearly every General-wire
+        # payee is absent from the supplier list), so they stay size-ranked shortlists scaled to the ledger.
+        top_n = max(10, self._row_limit // 10)
         # 13a. Manual General journals hitting Revenue, AR, AP, Cash, Inventory, or Equity (non-routine!)
         rows = self.con.execute(
-            """
+            f"""
             SELECT
                 entry_id,
                 posting_date::VARCHAR AS dt,
@@ -2275,7 +2408,7 @@ class ForensicEngine:
               AND memo NOT LIKE 'Accrual -%'
               AND memo NOT LIKE 'Reversal of%'
               AND memo NOT LIKE 'Reclass % per account review'
-              AND memo NOT LIKE 'Wire payment - Zimvard Insurance%'
+              AND NOT REGEXP_MATCHES(memo, '\\spremium\\s+POL-[0-9]+')
               AND memo NOT LIKE 'Wire payment - Federal Tax Deposit%'
               AND memo NOT LIKE 'Wire payment - State Department of Revenue%'
               AND memo NOT LIKE 'Wire payment - % settlement of account'
@@ -2284,14 +2417,14 @@ class ForensicEngine:
               AND memo NOT LIKE 'Sales tax%'
               AND memo NOT LIKE 'Payroll %'
               AND total_debit >= 2000
-            ORDER BY total_debit DESC
-            LIMIT 25
+            ORDER BY total_debit DESC, entry_id
+            LIMIT {top_n}
             """
         ).fetchall()
 
         if rows:
             # Group by memo pattern or high-value individual entries
-            for r in rows[:10]:
+            for r in rows[:top_n]:
                 leads.append(
                     {
                         "lead_id": _lead_id("unusual_journal", r[0]),
@@ -2308,13 +2441,13 @@ class ForensicEngine:
                         "declared_disclosure": None,
                         "recommended_pbc_ids": [r[0]],
                         "all_transaction_ids": [r[0]],
-                        "free_records_refs": ["policy/POL-DOA.html", "delegations/all.csv", "meeting_minutes/BM-2025-4.html"],
+                        "free_records_refs": ["policy/POL-DOA.html", "delegations/all.csv", *self._latest_records("meeting_minutes")],
                     }
                 )
 
         # 13b. Direct wire payments in General to entities NOT in supplier-list, customer-list, or standard tax/insurance/bank
         wire_rows = self.con.execute(
-            """
+            f"""
             WITH wires AS (
                 SELECT
                     entry_id,
@@ -2328,7 +2461,7 @@ class ForensicEngine:
                 WHERE memo LIKE 'Wire payment - %'
                   AND memo NOT LIKE '%Federal Tax%'
                   AND memo NOT LIKE '%State Tax%'
-                  AND memo NOT LIKE '%Zimvard Insurance%'
+                  AND NOT REGEXP_MATCHES(memo, '\\spremium\\s+POL-[0-9]+')
                   AND source = 'General'
             )
             SELECT
@@ -2336,18 +2469,19 @@ class ForensicEngine:
                 COUNT(*) AS cnt,
                 ROUND(SUM(w.amount), 2) AS total_amt,
                 MAX(CASE WHEN s.name IS NOT NULL THEN 1 ELSE 0 END) AS in_suppliers,
-                LIST(w.entry_id ORDER BY w.amount DESC) AS eids,
-                LIST(DISTINCT w.preparer) AS preps,
-                LIST(DISTINCT w.approver) AS apprs
+                LIST(w.entry_id ORDER BY w.amount DESC, w.entry_id) AS eids,
+                LIST(DISTINCT w.preparer ORDER BY w.preparer) AS preps,
+                LIST(DISTINCT w.approver ORDER BY w.approver) AS apprs,
+                MIN(w.entry_id) AS first_eid
             FROM wires w
             LEFT JOIN suppliers s ON LOWER(w.payee) = LOWER(s.name)
             GROUP BY payee_key
             HAVING MAX(CASE WHEN s.name IS NOT NULL THEN 1 ELSE 0 END) = 0
-            ORDER BY total_amt DESC
-            LIMIT 10
+            ORDER BY total_amt DESC, first_eid
+            LIMIT {top_n}
             """
         ).fetchall()
-        for payee, cnt, amt, in_s, eids, preps, apprs in wire_rows:
+        for payee, cnt, amt, in_s, eids, preps, apprs, _first in wire_rows:
             if any(k in payee.lower() for k in ("sales tax", "tax authority", "internal revenue", "treasury", "payroll", "dividend")):
                 continue
             leads.append(
@@ -2376,7 +2510,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_price_drift_suppliers(self) -> list[dict[str, Any]]:
         rows = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     entry_id,
@@ -2396,8 +2530,8 @@ class ForensicEngine:
                     ROUND(AVG(CASE WHEN rn > total_n / 2 THEN amount END), 2) AS second_half_avg,
                     ROUND(SUM(amount), 2) AS total_amt,
                     ROUND(CORR(rn::DOUBLE, amount), 3) AS trend_corr,
-                    LIST(entry_id ORDER BY posting_date ASC) AS eids_asc,
-                    LIST(entry_id ORDER BY posting_date DESC) AS eids_desc
+                    LIST(entry_id ORDER BY posting_date ASC, entry_id ASC) AS eids_asc,
+                    LIST(entry_id ORDER BY posting_date DESC, entry_id DESC) AS eids_desc
                 FROM ap
                 WHERE total_n >= 8
                 GROUP BY supplier_name
@@ -2405,8 +2539,8 @@ class ForensicEngine:
             SELECT *
             FROM split_halves
             WHERE trend_corr >= 0.65 AND second_half_avg >= first_half_avg * 1.35
-            ORDER BY trend_corr DESC, total_amt DESC
-            LIMIT 10
+            ORDER BY trend_corr DESC, total_amt DESC, eids_asc[1]
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -2441,7 +2575,7 @@ class ForensicEngine:
     def _detect_mdl_account_pair_surprise(self) -> list[dict[str, Any]]:
         """Information-theoretic detector catching UNKNOWN fraud patterns with rare double-entry account pairs."""
         rows = self.con.execute(
-            """
+            f"""
             WITH ep AS (
                 SELECT entry_id, source, posting_date, preparer, preparer_id, approver,
                        ROUND(total_debit, 2) AS amt, memo, accounts_summary
@@ -2463,8 +2597,8 @@ class ForensicEngine:
                 s.n_src,
                 ROUND(-LOG2(p.n_pat * 1.0 / s.n_src), 2) AS bits_surprise,
                 ROUND(SUM(e.amt), 2) AS tot_amt,
-                LIST(e.entry_id ORDER BY e.amt DESC) AS eids,
-                LIST(DISTINCT e.preparer) AS preps,
+                LIST(e.entry_id ORDER BY e.amt DESC, e.entry_id) AS eids,
+                LIST(DISTINCT e.preparer ORDER BY e.preparer) AS preps,
                 MIN(e.memo) AS sample_memo
             FROM ep e
             JOIN pat_cnt p ON e.source = p.source AND e.accounts_summary = p.accounts_summary
@@ -2474,8 +2608,8 @@ class ForensicEngine:
               AND -LOG2(p.n_pat * 1.0 / s.n_src) >= 9.0
               AND e.amt >= 1000
             GROUP BY 1, 2, 3, 4, 5
-            ORDER BY bits_surprise DESC, tot_amt DESC
-            LIMIT 8
+            ORDER BY bits_surprise DESC, tot_amt DESC, eids[1]
+            LIMIT {self._row_limit}
             """
         ).fetchall()
 
@@ -2502,7 +2636,7 @@ class ForensicEngine:
                     "declared_disclosure": None,
                     "recommended_pbc_ids": [eids[0]],
                     "all_transaction_ids": eids[:20],
-                    "free_records_refs": ["policy/POL-DOA.html", "trial_balance/2025-12.csv"],
+                    "free_records_refs": ["policy/POL-DOA.html", *self._close_period_record("trial_balance")],
                 }
             )
         return leads
@@ -2558,7 +2692,7 @@ class ForensicEngine:
             dw = self._dates
             capex_row = self.con.execute(
                 f"""
-                SELECT COUNT(*), ROUND(COALESCE(SUM(debit), 0), 2), LIST(entry_id ORDER BY debit DESC)
+                SELECT COUNT(*), ROUND(COALESCE(SUM(debit), 0), 2), LIST(entry_id ORDER BY debit DESC, entry_id)
                 FROM ledger
                 WHERE account_clean LIKE 'FIXED ASSET%'
                   AND debit > 0
@@ -2570,7 +2704,7 @@ class ForensicEngine:
             late_rev_row = self.con.execute(
                 f"""
                 SELECT COUNT(DISTINCT entry_id), ROUND(COALESCE(SUM(credit - debit), 0), 2),
-                       LIST(DISTINCT entry_id)
+                       LIST(DISTINCT entry_id ORDER BY entry_id)
                 FROM ledger
                 WHERE source = 'Sales'
                   AND account_clean LIKE '%REVENUE%'
@@ -2609,7 +2743,8 @@ class ForensicEngine:
                     "declared_disclosure": self._disclosures_by_person.get(cert_pid),
                     "recommended_pbc_ids": cand_eids[:2],
                     "all_transaction_ids": cand_eids,
-                    "free_records_refs": [f"covenant_certificate/{f.name}", f"loan_agreement/{fac}.html"],
+                    "free_records_refs": [f"covenant_certificate/{f.name}"]
+                    + [f"loan_agreement/{g.name}" for g in sorted((self.store.records_dir / "loan_agreement").glob(f"{fac}.*"))][:1],
                 }
             )
         return leads

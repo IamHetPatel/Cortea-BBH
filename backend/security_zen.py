@@ -53,6 +53,8 @@ def _load_env_vars(env_file: Path = ROOT_DIR / ".env") -> None:
 def bootstrap_zen() -> dict[str, Any]:
     """Initialize Aikido Zen early (call at the very top of backend/main.py)."""
     _load_env_vars()
+    if "AIKIDO_TOKEN" in os.environ and not os.environ["AIKIDO_TOKEN"].strip():
+        del os.environ["AIKIDO_TOKEN"]   # protect() refuses an empty token string; no token = local-only mode
     token_set = bool(os.environ.get("AIKIDO_TOKEN", "").strip())
     explicitly_enabled = os.environ.get("AIKIDO_ZEN_ENABLED", "").strip().lower() in ("1", "true", "yes")
     blocking = os.environ.get("AIKIDO_BLOCK", "").strip().lower() in ("1", "true", "yes")
@@ -115,9 +117,13 @@ def bind_auditor_identity(user_id: str, name: str) -> None:
     try:
         import aikido_zen  # type: ignore[import-not-found]
 
-        aikido_zen.set_user(id=user_id, name=name)
-    except Exception:
-        pass
+        aikido_zen.set_user({"id": user_id, "name": name})   # aikido_zen 1.2.x takes one dict
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Aikido Zen set_user failed: %s", exc)
+
+
+def is_active() -> bool:
+    return bool(_STATE.get("active"))
 
 
 def get_zen_status() -> dict[str, Any]:
