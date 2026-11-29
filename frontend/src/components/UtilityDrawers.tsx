@@ -80,9 +80,9 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-stone-900/25 backdrop-blur-[1px]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-stone-900/25 backdrop-blur-[1px] animate-fp-backdrop" onClick={onClose}>
       <div
-        className="flex h-full w-full max-w-4xl flex-col border-l border-stone-200 bg-white shadow-2xl"
+        className="flex h-full w-full max-w-4xl flex-col border-l border-stone-200 bg-white shadow-2xl animate-fp-drawer-right"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}

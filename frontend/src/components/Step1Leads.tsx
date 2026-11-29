@@ -307,7 +307,7 @@ export const Step1Leads: React.FC<Props> = ({
           </div>
         ) : (
           <div className="divide-y divide-stone-100">
-            {visibleLeads.map((lead) => {
+            {visibleLeads.map((lead, idx) => {
               const entityName = extractEntityName(lead);
               const catLabel = CATEGORY_LABELS[lead.category] || lead.category.replace(/_/g, ' ');
               const cleanDesc = expandShorthand(lead.description);
@@ -354,7 +354,11 @@ export const Step1Leads: React.FC<Props> = ({
                     : null;
 
               return (
-                <div key={lead.lead_id} className="transition hover:bg-stone-50/70">
+                <div
+                  key={lead.lead_id}
+                  style={{ animationDelay: `${Math.min(idx * 22, 260)}ms` }}
+                  className="transition hover:bg-stone-50/70 animate-fp-fade-up"
+                >
                   <div className="flex items-center justify-between gap-4 px-4 py-3.5">
                     {/* Left: Expandable summary */}
                     <button
@@ -362,7 +366,11 @@ export const Step1Leads: React.FC<Props> = ({
                       onClick={() => setExpandedLeadId(expanded ? null : lead.lead_id)}
                       className="flex min-w-0 flex-1 items-start gap-3 text-left"
                     >
-                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                      <span
+                        className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor} ${
+                          isSmokingGun || isTopRecommended ? 'animate-fp-radar' : ''
+                        }`}
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-semibold text-stone-900">{entityName}</span>

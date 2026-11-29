@@ -472,7 +472,8 @@ export const Step4Dossier: React.FC<Props> = ({
             standingCases.map((acc, idx) => (
               <article
                 key={acc.accusation_id}
-                className="rounded-xl border border-stone-200 bg-white p-5 space-y-4"
+                style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
+                className="rounded-xl border border-stone-200 bg-white p-5 space-y-4 animate-fp-fade-up fp-card-interactive"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-3.5">
                   <div>

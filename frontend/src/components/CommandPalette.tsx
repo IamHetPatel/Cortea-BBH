@@ -115,13 +115,13 @@ export const CommandPalette: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-900/35 px-4 pt-20 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-stone-900/35 px-4 pt-20 backdrop-blur-[1px] animate-fp-backdrop"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-label="Command palette"
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-stone-200 px-4 py-3">

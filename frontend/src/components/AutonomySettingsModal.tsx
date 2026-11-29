@@ -57,13 +57,13 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/35 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/35 p-4 backdrop-blur-[1px] animate-fp-backdrop"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-label="Autonomy Settings"
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

@@ -168,13 +168,13 @@ export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onI
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-stone-900/35 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-stone-900/35 backdrop-blur-[1px] animate-fp-backdrop"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-label="Dev Pipeline Inspector"
-        className="flex h-full w-full max-w-4xl flex-col border-l border-stone-200 bg-[#FAFAF9] shadow-2xl"
+        className="flex h-full w-full max-w-4xl flex-col border-l border-stone-200 bg-[#FAFAF9] shadow-2xl animate-fp-drawer-right"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}

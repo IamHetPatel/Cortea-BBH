@@ -144,11 +144,11 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/45 p-3 backdrop-blur-[2px] sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/45 p-3 backdrop-blur-[2px] sm:p-6 animate-fp-backdrop"
       onClick={onClose}
     >
       <div
-        className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-[#FAFAF9] shadow-2xl"
+        className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-[#FAFAF9] shadow-2xl animate-fp-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

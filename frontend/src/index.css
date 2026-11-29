@@ -14,6 +14,17 @@
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
+  button:not(:disabled) {
+    transition:
+      transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease,
+      box-shadow 180ms ease;
+  }
+  button:not(:disabled):active {
+    transform: scale(0.985);
+  }
 }
 
 .font-editorial {
@@ -24,7 +35,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes fpFadeUp {
+/* =====================================================================
+   ForensicPulse Editorial Motion System
+   Calm, Swiss-editorial transitions — zero gimmicks, high polish.
+   ===================================================================== */
+
+@keyframes fpStageIn {
   from {
     opacity: 0;
     transform: translateY(10px);
@@ -35,10 +51,74 @@
   }
 }
 
+@keyframes fpFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fpExpandIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fpDrawerRight {
+  from {
+    opacity: 0.6;
+    transform: translateX(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes fpModalPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fpMenuDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fpBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes fpBarGrowY {
   from {
     transform: scaleY(0);
-    opacity: 0.4;
+    opacity: 0.35;
   }
   to {
     transform: scaleY(1);
@@ -49,7 +129,7 @@
 @keyframes fpBarGrowX {
   from {
     transform: scaleX(0);
-    opacity: 0.4;
+    opacity: 0.35;
   }
   to {
     transform: scaleX(1);
@@ -57,8 +137,60 @@
   }
 }
 
+@keyframes fpRadarPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 7px rgba(225, 29, 72, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+  }
+}
+
+@keyframes fpSlotPop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  70% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-fp-stage-in {
+  animation: fpStageIn 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .animate-fp-fade-up {
-  animation: fpFadeUp 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fpFadeUp 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-expand {
+  animation: fpExpandIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-drawer-right {
+  animation: fpDrawerRight 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-modal-pop {
+  animation: fpModalPop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-menu-drop {
+  transform-origin: top right;
+  animation: fpMenuDrop 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-backdrop {
+  animation: fpBackdropFade 180ms ease-out both;
 }
 
 .animate-fp-bar-y {
@@ -69,6 +201,46 @@
 .animate-fp-bar-x {
   transform-origin: left center;
   animation: fpBarGrowX 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-fp-radar {
+  animation: fpRadarPulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.animate-fp-slot {
+  animation: fpSlotPop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fp-card-interactive {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease,
+    border-color 180ms ease;
+}
+
+.fp-card-interactive:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px -14px rgba(28, 25, 23, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fp-stage-in,
+  .animate-fp-fade-up,
+  .animate-fp-expand,
+  .animate-fp-drawer-right,
+  .animate-fp-modal-pop,
+  .animate-fp-menu-drop,
+  .animate-fp-backdrop,
+  .animate-fp-bar-y,
+  .animate-fp-bar-x,
+  .animate-fp-radar,
+  .animate-fp-slot {
+    animation: none !important;
+  }
+  .fp-card-interactive:hover,
+  button:not(:disabled):active {
+    transform: none !important;
+  }
 }
 
 ::-webkit-scrollbar {

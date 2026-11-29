@@ -762,7 +762,7 @@ export const App: React.FC = () => {
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50"
+                  className="absolute right-0 mt-2 w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50 animate-fp-menu-drop"
                 >
                   <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
                     Workspace Tools
@@ -1048,7 +1048,7 @@ export const App: React.FC = () => {
             </button>
           </div>
         ) : (
-          <>
+          <div key={`${dataset}-${step}-${dossierMode}`} className="animate-fp-stage-in">
             {step === 1 && (
               <Step1Leads
                 dataset={dataset}
@@ -1180,7 +1180,7 @@ export const App: React.FC = () => {
                 onResetCaseDraft={resetCaseDraft}
               />
             )}
-          </>
+          </div>
         )}
       </main>
 
