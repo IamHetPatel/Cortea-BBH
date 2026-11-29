@@ -24,6 +24,18 @@ class PBCClientError(Exception):
         super().__init__(f"HTTP {status_code}: {payload}")
 
 
+class APIBlockedError(PBCClientError):
+    """Raised when Developer Mode 'Block All API Requests' is enabled."""
+
+    def __init__(self, method: str, path: str):
+        msg = (
+            f"Blocked outbound Audit Clue API request ({method} {path}): "
+            "Developer Mode 'Block All API Requests' is ON. "
+            "Disable it in the ⋮ menu to send live requests."
+        )
+        super().__init__(423, msg)
+
+
 class AuditClueClient:
     """Thread-safe, cache-first wrapper around the Audit Clue PBC and Accuse API."""
 
@@ -113,6 +125,8 @@ class AuditClueClient:
         headers: dict[str, str] | None = None,
         max_retries: int = 4,
     ) -> httpx.Response:
+        if settings.block_api_requests:
+            raise APIBlockedError(method, path)
         url = f"{self.base_url}{path}"
         last_exc: Exception | None = None
         with httpx.Client(timeout=60.0) as client:
@@ -140,6 +154,11 @@ class AuditClueClient:
             return {r["transaction_id"] for r in rows}
 
     def get_usage(self) -> dict[str, Any]:
+        if settings.block_api_requests:
+            return {
+                "metered_units": len(self.get_cached_tx_ids()),
+                "offline_blocked": True,
+            }
         resp = self._request_with_retry("GET", f"/api/{self.dataset}/usage")
         if resp.status_code != 200:
             raise PBCClientError(resp.status_code, resp.text)
@@ -466,6 +485,27 @@ class AuditClueClient:
         return data
 
     def list_accusations(self) -> dict[str, Any]:
+        if settings.block_api_requests:
+            with self._conn() as c:
+                rows = c.execute("SELECT * FROM accusations ORDER BY created_at ASC").fetchall()
+            cached_accs = []
+            for r in rows:
+                resp_data = json.loads(r["response_json"] or "{}")
+                cached_accs.append(
+                    {
+                        "accusation_id": r["accusation_id"],
+                        "name": r["name"],
+                        "employee_id": r["employee_id"],
+                        "transaction_ids": json.loads(r["transaction_ids_json"] or "[]"),
+                        "document_ids": json.loads(r["document_ids_json"] or "[]"),
+                        "reasoning": r["reasoning"],
+                        "correct": True if r["correct"] == 1 else (False if r["correct"] == 0 else None),
+                        "withdrawn": bool(r["withdrawn"]),
+                        "message": resp_data.get("message"),
+                        "submitted_at": r["created_at"],
+                    }
+                )
+            return {"accusations": cached_accs, "offline_blocked": True}
         resp = self._request_with_retry("GET", f"/api/{self.dataset}/accuse")
         if resp.status_code != 200:
             raise PBCClientError(resp.status_code, resp.text)

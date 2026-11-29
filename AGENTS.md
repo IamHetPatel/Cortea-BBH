@@ -45,6 +45,7 @@ Capture and honor these recurring patterns from our collaboration:
   - Assume the Final dataset is ~10× larger (~1M ledger rows, 20 unknown culprits, different fraud mix) and starts with **zero cache**.
 - **Optimize metered PBC units scientifically**:
   - Enforce the **1-Unit Probe Rule** (1 diagnostic entry per entity cluster first), **entity-level multi-detector fusion**, **evidence/culprit propagation**, and **Empirical-Bayes `Beta(5,5)` VoI ranking** with untested-category exploration.
+  - **Audit Clue API Request Counting & Offline Kill Switch**: The Audit Clue API keeps count of our requests (especially critical in **Final** mode). Always use the backend-enforced **Block All API Requests** kill switch (`⋮` → `Block All API Requests`, `POST /api/dev/block-api`, or `BLOCK_API_REQUESTS=true` in `.env`) whenever testing or dry-running in Final mode to guarantee **zero** outbound HTTP requests leave `AuditClueClient` or `DatasetStore`. Use **Hide API Accusations** (ON by default in `⋮` → Developer Mode) to keep the UI focused on the current session's results without prior-run false accusations.
 - **No silent LLM hallucinations**:
   - Deterministic SQL + deterministic parsers drive core detection (`0` LLM calls needed for triage!). Any optional AI semantic read must use verbatim quote-offset grounding (discard ungrounded claims).
 - **Developer observability**:

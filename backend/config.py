@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     data_dir: Path = ROOT_DIR / "data"
+    block_api_requests: bool = False
 
     # Vonage Verify v2 & Central OAuth Auditor Login
     vonage_api_base_url: str = "https://api.nexmo.com"

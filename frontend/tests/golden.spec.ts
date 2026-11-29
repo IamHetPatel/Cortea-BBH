@@ -36,8 +36,11 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
       data: { name: 'Golden Test Auditor' },
     });
     expect(res.ok()).toBeTruthy();
+    // Existing golden suite verifies the populated Practice API dossiers, badges & false-accusations view.
+    await page.addInitScript(() => {
+      localStorage.setItem('forensicpulse_hide_api_accusations', 'false');
+    });
   });
-
   test('01 — Leads Queue: clean goal header, tabs, inline expansion, no modal clutter', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 
@@ -226,6 +229,7 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByRole('menuitem', { name: /Ledger Explorer/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /Company Records/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /Pipeline Inspector/i })).toBeVisible();
+    await expect(page.getByRole('menuitemcheckbox', { name: /Hide API Accusations/i })).toBeVisible();
     await captureGolden(page, '07a-tools-menu');
 
     // Open Dev Pipeline Inspector
@@ -280,6 +284,82 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByText(/Require ≥2 independent document types/i)).toBeVisible();
     await page.getByRole('button', { name: /^Done$/i }).click();
     await expect(page.getByRole('button', { name: /^Start Autopilot$/i })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
+  test.beforeEach(async ({ page }) => {
+    const res = await page.request.post('/api/auth/dev-skip', {
+      data: { name: 'Golden Test Auditor' },
+    });
+    expect(res.ok()).toBeTruthy();
+  });
+
+  test('09 — Hides prior API accusations (confirmed & false) by default, toggleable in ⋮ menu', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    // Fresh load with default localStorage -> Hide API Accusations is ON
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+    await expect(page.getByText('0/6 confirmed', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Goal Complete/i)).toHaveCount(0);
+
+    // Fraud Leads tab should NOT show stale API Confirmed badges
+    await page.getByRole('button', { name: /Fraud Leads/i }).click();
+    await expect(page.getByText(/^Confirmed$/)).toHaveCount(0);
+
+    // Dossiers page hides prior confirmed + false accusations and shows clean current-session state
+    await page.goto('/practice/dossier');
+    await expect(page.getByRole('heading', { name: /Filed Dossiers/i })).toBeVisible();
+    await expect(page.getByText(/No accusations filed in this session/i)).toBeVisible();
+    await expect(page.getByText(/Showing current session results only/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /False Accusations/i })).toHaveCount(0);
+
+    // Open ⋮ menu -> verify Hide API Accusations is ON, then toggle OFF
+    await page.getByRole('button', { name: /Tools and developer menu/i }).click();
+    const hideToggle = page.getByRole('menuitemcheckbox', { name: /Hide API Accusations/i });
+    await expect(hideToggle).toBeVisible();
+    await expect(hideToggle).toHaveAttribute('aria-checked', 'true');
+    await hideToggle.click();
+
+    // Immediately shows all prior API accusations (confirmed + false) everywhere
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    await expect(page.getByText(/CASE 01/i)).toBeVisible();
+    await expect(page.getByRole('link', { name: /2 false accusations/i })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('10 — Developer Option: Block All API Requests blocks outbound API calls with 423 & shows header pill', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+
+    // Open ⋮ menu and turn Block All API Requests ON
+    await page.getByRole('button', { name: /Tools and developer menu/i }).click();
+    const blockToggle = page.getByRole('menuitemcheckbox', { name: /Block All API Requests/i });
+    await expect(blockToggle).toBeVisible();
+    await expect(blockToggle).toHaveAttribute('aria-checked', 'false');
+    await blockToggle.click();
+
+    // Header pill appears immediately
+    await expect(page.getByRole('button', { name: /API Blocked/i })).toBeVisible();
+
+    // Verify backend actually blocks an uncached PBC request with HTTP 423 Locked
+    const pbcRes = await page.request.post('/api/datasets/practice/pbc', {
+      data: { transaction_ids: ['GJ-2025-9999999'] },
+    });
+    expect(pbcRes.status()).toBe(423);
+    expect(await pbcRes.text()).toContain('Block All API Requests');
+
+    // Toggle back OFF via the header pill so backend state is clean
+    await page.getByRole('button', { name: /API Blocked/i }).click();
+    await expect(page.getByRole('button', { name: /API Blocked/i })).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

@@ -6,11 +6,13 @@ import {
   Command,
   Cpu,
   Database,
+  EyeOff,
   LogOut,
   Monitor,
   MoreVertical,
   Play,
   ShieldCheck,
+  ShieldOff,
   SlidersHorizontal,
 } from 'lucide-react';
 import { api, setAuthToken, setUnauthorizedHandler } from './api';
@@ -38,6 +40,7 @@ import {
   type StepNum,
 } from './router';
 import type {
+  Accusation,
   AccusationProposal,
   AuditorUser,
   AuthConfig,
@@ -57,6 +60,8 @@ const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
 };
 
 const AUTONOMY_STORAGE_KEY = 'forensicpulse_autonomy_settings';
+const HIDE_API_ACCUSATIONS_KEY = 'forensicpulse_hide_api_accusations';
+const BLOCK_API_REQUESTS_KEY = 'forensicpulse_block_api_requests';
 
 const STEPS: { num: StepNum; label: string }[] = [
   { num: 1, label: 'Leads' },
@@ -142,6 +147,7 @@ export const App: React.FC = () => {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [apiAccusations, setApiAccusations] = useState<Accusation[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
   const [nextPull, setNextPull] = useState<NextRecommendedPull | null>(null);
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
@@ -153,6 +159,87 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [guidedDemoOpen, setGuidedDemoOpen] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
+  const [hideApiAccusations, setHideApiAccusations] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(HIDE_API_ACCUSATIONS_KEY);
+      if (raw !== null) return raw !== 'false';
+    } catch {
+      // ignore storage errors
+    }
+    return true;
+  });
+
+  const toggleHideApiAccusations = useCallback(() => {
+    setHideApiAccusations((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(HIDE_API_ACCUSATIONS_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const [blockApiRequests, setBlockApiRequests] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BLOCK_API_REQUESTS_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleBlockApiRequests = useCallback(async () => {
+    const next = !blockApiRequests;
+    setBlockApiRequests(next);
+    try {
+      localStorage.setItem(BLOCK_API_REQUESTS_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const res = await api.setBlockApiRequests(next);
+      setBlockApiRequests(Boolean(res.block_api_requests));
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, [blockApiRequests]);
+
+  const sessionAccKey = `forensicpulse_session_accusations_${dataset}`;
+  const [sessionAccusationIds, setSessionAccusationIds] = useState<string[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(`forensicpulse_session_accusations_${dataset}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(sessionAccKey);
+      setSessionAccusationIds(saved ? JSON.parse(saved) : []);
+    } catch {
+      setSessionAccusationIds([]);
+    }
+  }, [sessionAccKey]);
+
+  const recordSessionAccusation = useCallback(
+    (accusationId?: string) => {
+      if (!accusationId) return;
+      setSessionAccusationIds((prev) => {
+        if (prev.includes(accusationId)) return prev;
+        const next = [...prev, accusationId];
+        try {
+          sessionStorage.setItem(sessionAccKey, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    },
+    [sessionAccKey],
+  );
 
   useEffect(() => {
     document.documentElement.dataset.present = presentationMode ? 'true' : 'false';
@@ -290,23 +377,38 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
+      let savedBlocked = false;
+      try {
+        savedBlocked = localStorage.getItem(BLOCK_API_REQUESTS_KEY) === 'true';
+      } catch {
+        // ignore storage errors
+      }
+      if (savedBlocked) {
+        await api.setBlockApiRequests(true);
+      }
       const st = await api.getStatus();
       setStatus(st);
+      if (typeof st.block_api_requests === 'boolean') {
+        setBlockApiRequests(st.block_api_requests);
+      }
       if (!st.datasets[ds]?.ready) {
         setOverview(null);
         setLeads([]);
+        setApiAccusations([]);
         setCategories({});
         setNextPull(null);
         setStaffList([]);
         return;
       }
-      const [ov, ld, stf] = await Promise.all([
+      const [ov, ld, stf, accRes] = await Promise.all([
         api.getOverview(ds),
         api.getLeads(ds, { refresh: refreshLeads }),
         api.getStaff(ds),
+        api.getAccusations(ds).catch(() => ({ dataset: ds, accusations: [] })),
       ]);
       setOverview(ov);
       setLeads(ld.leads);
+      setApiAccusations(accRes.accusations || []);
       setCategories(ld.categories);
       setNextPull(ld.next_recommended_pull ?? null);
       setStaffList(stf.staff);
@@ -479,9 +581,46 @@ export const App: React.FC = () => {
 
   const dsStatus = status?.datasets[dataset];
   const meteredUnits = dsStatus?.usage?.metered_units ?? overview?.usage?.metered_units ?? 0;
+
+  const sessionAccSet = useMemo(() => new Set(sessionAccusationIds), [sessionAccusationIds]);
+
+  const effectiveLeads = useMemo<Lead[]>(() => {
+    if (!hideApiAccusations) return leads;
+    return leads.map((lead) => {
+      if (lead.resolution_status !== 'confirmed_culprit' && lead.resolution_status !== 'filed_standing') {
+        return lead;
+      }
+      const accId = lead.matched_accusation?.accusation_id;
+      if (accId && sessionAccSet.has(accId)) {
+        return lead;
+      }
+      const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
+      const fallbackStatus =
+        !hasDisclosure && lead.smoking_guns.length > 0
+          ? 'smoking_gun_ready'
+          : lead.cached_total_count > 0
+            ? 'pulled_needs_review'
+            : 'pending';
+      return {
+        ...lead,
+        resolution_status: fallbackStatus,
+        matched_accusation: null,
+      };
+    });
+  }, [leads, hideApiAccusations, sessionAccSet]);
+
+  const sessionAccusations = useMemo(
+    () => apiAccusations.filter((a) => sessionAccSet.has(a.accusation_id)),
+    [apiAccusations, sessionAccSet],
+  );
+
   // Strictly count accusations graded correct: true by the Audit Clue API
-  const confirmedCount = dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0;
-  const standingCount = dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0;
+  const confirmedCount = hideApiAccusations
+    ? sessionAccusations.filter((a) => a.correct === true).length
+    : (dsStatus?.accusations?.confirmed ?? overview?.accusations_summary?.confirmed ?? 0);
+  const standingCount = hideApiAccusations
+    ? sessionAccusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn)).length
+    : (dsStatus?.accusations?.standing ?? overview?.accusations_summary?.total ?? 0);
   const targetCulprits = dataset === 'practice' ? 6 : 20;
 
   const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
@@ -560,14 +699,32 @@ export const App: React.FC = () => {
 
           {/* Right: Goal Counter + Quiet Utility Drawers */}
           <div className="flex items-center gap-2">
+            {blockApiRequests && (
+              <InfoTooltip
+                align="right"
+                position="bottom"
+                content="Outbound Audit Clue API requests are strictly blocked on the backend (0 live requests can be sent). Click or open the ⋮ menu to re-enable."
+              >
+                <button
+                  type="button"
+                  onClick={toggleBlockApiRequests}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 transition hover:bg-rose-100"
+                >
+                  <ShieldOff className="h-3.5 w-3.5" />
+                  <span>API Blocked</span>
+                </button>
+              </InfoTooltip>
+            )}
             {(dsStatus?.usage || overview?.usage) && (
               <InfoTooltip
                 align="right"
                 position="bottom"
                 content={
-                  dataset === 'practice'
-                    ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
-                    : `${standingCount} of ${targetCulprits} standing accusations submitted to Final (ungraded until scoring). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC.`
+                  hideApiAccusations
+                    ? `Developer Mode: Hide API Accusations is ON — showing only accusations submitted in this session (${dataset === 'practice' ? `${confirmedCount}/${targetCulprits} confirmed` : `${standingCount}/${targetCulprits} filed`}). Metered units (${meteredUnits}) come live from Cortea /usage. Toggle off in ⋮ menu to view prior API runs.`
+                    : dataset === 'practice'
+                      ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
+                      : `${standingCount} of ${targetCulprits} standing accusations submitted to Final (ungraded until scoring). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC.`
                 }
               >
                 <a
@@ -718,6 +875,60 @@ export const App: React.FC = () => {
                     </span>
                   </button>
 
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={hideApiAccusations}
+                    onClick={toggleHideApiAccusations}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <EyeOff className="h-3.5 w-3.5 text-stone-700" />
+                      <div>
+                        <div className="font-medium text-stone-900">Hide API Accusations</div>
+                        <div className="text-[11px] text-stone-400">
+                          {hideApiAccusations ? 'Current session results only' : 'Showing all prior API runs'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        hideApiAccusations
+                          ? 'bg-stone-900 text-white'
+                          : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {hideApiAccusations ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={blockApiRequests}
+                    onClick={toggleBlockApiRequests}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <ShieldOff className={`h-3.5 w-3.5 ${blockApiRequests ? 'text-rose-700' : 'text-stone-700'}`} />
+                      <div>
+                        <div className="font-medium text-stone-900">Block All API Requests</div>
+                        <div className="text-[11px] text-stone-400">
+                          {blockApiRequests ? '0 outbound requests allowed' : 'Live API calls enabled'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        blockApiRequests
+                          ? 'bg-rose-700 text-white'
+                          : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {blockApiRequests ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
                   <div className="my-1.5 border-t border-stone-100" />
 
                   <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
@@ -861,7 +1072,7 @@ export const App: React.FC = () => {
               <Step1Leads
                 dataset={dataset}
                 overview={overview}
-                leads={leads}
+                leads={effectiveLeads}
                 categories={categories}
                 nextPull={nextPull}
                 clearedLeads={clearedLeads}
@@ -886,6 +1097,7 @@ export const App: React.FC = () => {
                 onRestoreCleared={handleRestoreCleared}
                 onRefresh={() => loadDataset(dataset, true)}
                 onDataChanged={() => loadDataset(dataset, false)}
+                onRecordSessionAccusation={recordSessionAccusation}
                 onEditProposalInDraft={handleEditProposalInDraft}
                 onOpenStats={() => setStatsOpen(true)}
                 onOpenDossiers={() => navigate(dossiersRoute)}
@@ -969,6 +1181,10 @@ export const App: React.FC = () => {
                 initialDocIds={pinnedDocIds}
                 assessments={assessments}
                 initialMode={dossierMode}
+                hideApiAccusations={hideApiAccusations}
+                sessionAccusationIds={sessionAccusationIds}
+                onToggleHideApiAccusations={toggleHideApiAccusations}
+                onRecordSessionAccusation={recordSessionAccusation}
                 onModeChange={handleDossierModeChange}
                 onInspectEntry={(id) => {
                   navigate(
@@ -1022,7 +1238,7 @@ export const App: React.FC = () => {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        leads={leads}
+        leads={effectiveLeads}
         staffList={staffList}
         presentationMode={presentationMode}
         onTogglePresentationMode={() => setPresentationMode((v) => !v)}
