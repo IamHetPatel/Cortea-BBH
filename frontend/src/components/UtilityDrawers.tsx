@@ -55,6 +55,8 @@ export const UtilityDrawers: React.FC<Props> = ({
   const [total, setTotal] = useState(0);
   const [items, setItems] = useState<LedgerEntry[]>([]);
   const [loadingLedger, setLoadingLedger] = useState(false);
+  const [ledgerError, setLedgerError] = useState<string | null>(null);
+  const ledgerSeqRef = useRef(0);
 
   // Records state
   const [recQuery, setRecQuery] = useState('');
@@ -71,15 +73,28 @@ export const UtilityDrawers: React.FC<Props> = ({
   const findRx = useMemo(() => buildSearchRegex(recordFind), [recordFind]);
 
   const searchLedger = (newOffset = 0) => {
+    const seq = ++ledgerSeqRef.current;
     setLoadingLedger(true);
+    setLedgerError(null);
     api
       .searchLedger(dataset, { q, source, sort, limit: 35, offset: newOffset })
       .then((res) => {
+        if (seq !== ledgerSeqRef.current) return;
         setItems(res.items);
         setTotal(res.total);
         setOffset(res.offset);
       })
-      .finally(() => setLoadingLedger(false));
+      .catch((e: any) => {
+        if (seq !== ledgerSeqRef.current) return;
+        // Never leave the previous dataset's rows on screen.
+        setItems([]);
+        setTotal(0);
+        setOffset(0);
+        setLedgerError(e.message);
+      })
+      .finally(() => {
+        if (seq === ledgerSeqRef.current) setLoadingLedger(false);
+      });
   };
 
   useEffect(() => {
@@ -91,19 +106,26 @@ export const UtilityDrawers: React.FC<Props> = ({
     return () => document.removeEventListener('keydown', onKey);
   }, [mode, onClose]);
 
+  // Source and sort apply as soon as they change; the text box applies on Search / Enter.
   useEffect(() => {
-    if (mode === 'ledger') {
-      searchLedger(0);
-    } else if (mode === 'records') {
-      let active = true;
-      setRecords([]);
-      api.getRecords(dataset).then((res) => {
+    if (mode === 'ledger') searchLedger(0);
+  }, [mode, dataset, source, sort]);
+
+  useEffect(() => {
+    if (mode !== 'records') return;
+    let active = true;
+    setRecords([]);
+    api
+      .getRecords(dataset)
+      .then((res) => {
         if (active) setRecords(res.records);
+      })
+      .catch((e: any) => {
+        if (active) setRecError(e.message);
       });
-      return () => {
-        active = false;
-      };
-    }
+    return () => {
+      active = false;
+    };
   }, [mode, dataset]);
 
   useEffect(() => {
@@ -173,6 +195,7 @@ export const UtilityDrawers: React.FC<Props> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close drawer"
             className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
           >
             <X className="h-4 w-4" />
@@ -298,6 +321,11 @@ export const UtilityDrawers: React.FC<Props> = ({
                   ))}
                 </tbody>
               </table>
+              {!loadingLedger && items.length === 0 && (
+                <div className={`py-10 text-center text-sm ${ledgerError ? 'text-rose-800' : 'text-stone-500'}`}>
+                  {ledgerError || 'No entries match this search.'}
+                </div>
+              )}
             </div>
           </div>
         ) : (

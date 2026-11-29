@@ -17,6 +17,7 @@ import type { DatasetName, EntryDetail, Lead } from '../types';
 interface Props {
   dataset: DatasetName;
   lead: Lead | null;
+  loadingLead?: boolean;
   directEntryId: string | null;
   onBack: () => void;
   onClearLead: (leadId: string, note: string) => void;
@@ -48,6 +49,7 @@ interface CandidateRow {
 export const Step2RequestPBC: React.FC<Props> = ({
   dataset,
   lead,
+  loadingLead,
   directEntryId,
   onBack,
   onClearLead,
@@ -74,6 +76,10 @@ export const Step2RequestPBC: React.FC<Props> = ({
 
   useEffect(() => {
     setShowOtherEntries(false);
+    setShowClearBox(false);
+    setClearNote('');
+    setRows([]);
+    setPrimaryDetail(null);
     if (candidateIds.length === 0) {
       setLoading(false);
       return;
@@ -172,6 +178,10 @@ export const Step2RequestPBC: React.FC<Props> = ({
       setRequesting(false);
     }
   };
+
+  if (!lead && !directEntryId && loadingLead) {
+    return <div className="py-20 text-center text-sm text-stone-500">Loading lead...</div>;
+  }
 
   if (!lead && !directEntryId) {
     return (
@@ -319,7 +329,7 @@ export const Step2RequestPBC: React.FC<Props> = ({
                   <span className="text-emerald-700">0 new units</span>
                 ) : (
                   <span className="font-mono text-amber-800">
-                    {newBillable.length} {newBillable.length === 1 ? 'unit' : 'units'} billed
+                    {newBillable.length} {newBillable.length === 1 ? 'unit' : 'units'} to be billed
                   </span>
                 )}
               </div>

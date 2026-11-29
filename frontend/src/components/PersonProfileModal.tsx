@@ -60,6 +60,7 @@ export const PersonProfileModal: React.FC<Props> = ({ dataset, personId, onClose
     setError(null);
     setPreviewDocId(null);
     setPreviewHtml(null);
+    setTab('overview');
     api
       .getPersonProfile(dataset, activePersonId)
       .then((res) => {

@@ -29,7 +29,13 @@ export function parseRoute(pathname: string, search: string): RouteState {
     .replace(/^\/+|\/+$/g, '')
     .split('/')
     .filter(Boolean)
-    .map((s) => decodeURIComponent(s));
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s; // a malformed %-sequence must not blank the whole app
+      }
+    });
 
   const params = new URLSearchParams(search);
 

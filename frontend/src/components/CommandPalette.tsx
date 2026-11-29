@@ -50,6 +50,7 @@ interface Props {
   onOpenSettings: () => void;
   onSelectLead: (lead: Lead) => void;
   onInspectEntry: (entryId: string, leadId?: string | null) => void;
+  onSelectStaff: (personId: string) => void;
 }
 
 /** Lightweight keyboard command palette (⌘K / Ctrl+K) adapted from Dev's editorial UI into Vouch. */
@@ -70,6 +71,7 @@ export const CommandPalette: React.FC<Props> = ({
   onOpenSettings,
   onSelectLead,
   onInspectEntry,
+  onSelectStaff,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -178,7 +180,7 @@ export const CommandPalette: React.FC<Props> = ({
       { id: 'step-3', label: '3. Inspect Evidence', hint: 'Source docs', icon: FileSearch, run: () => onNavigateStep(3) },
       { id: 'step-4', label: '4. Filed Dossiers', hint: 'Conclusion → Source', icon: FolderCheck, run: () => onNavigateStep(4, { dossierMode: 'dossier' }) },
       { id: 'drawer-dev', label: 'Pipeline & 5-Slot Proof Engine', hint: '20 DuckDB + Het S1–S5 + KG', icon: Cpu, run: () => onOpenDrawer('dev') },
-      { id: 'drawer-ledger', label: 'Ledger Explorer', hint: 'Search 1M+ rows', icon: Database, run: () => onOpenDrawer('ledger') },
+      { id: 'drawer-ledger', label: 'Ledger Explorer', hint: 'Search all entries', icon: Database, run: () => onOpenDrawer('ledger') },
       { id: 'drawer-records', label: 'Company Records', hint: 'Policies & disclosures', icon: BookOpen, run: () => onOpenDrawer('records') },
       { id: 'modal-stats', label: 'Ledger Statistics', hint: 'Trends & Benford', icon: BarChart3, run: onOpenStats },
       { id: 'modal-autonomy', label: 'Autonomy Settings', hint: 'Manual / Assisted / Auto', icon: SlidersHorizontal, run: onOpenSettings },
@@ -197,7 +199,7 @@ export const CommandPalette: React.FC<Props> = ({
   if (!open) return null;
 
   const openLead = (lead: Lead) => {
-    const cachedEntry = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+    const cachedEntry = lead.cached_entry_ids?.[0] || lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
     if (lead.cached_total_count > 0 && cachedEntry) {
       onInspectEntry(cachedEntry, lead.lead_id);
     } else {
@@ -210,12 +212,14 @@ export const CommandPalette: React.FC<Props> = ({
     ...matchingLeads.map((lead) => () => openLead(lead)),
     ...documentHits.map((hit) => () => onOpenDocument(hit, files!.query)),
     ...recordHits.map((hit) => () => onOpenRecord(hit, files!.query)),
+    ...matchingStaff.map((s) => () => onSelectStaff(s.person_id)),
     ...navActions.map((item) => item.run),
     onTogglePresentationMode,
   ];
   const documentStart = matchingLeads.length;
   const recordStart = documentStart + documentHits.length;
-  const navStart = recordStart + recordHits.length;
+  const staffStart = recordStart + recordHits.length;
+  const navStart = staffStart + matchingStaff.length;
   const presentationIndex = navStart + navActions.length;
   const selectedIndex = Math.min(activeIndex, rowActions.length - 1);
 
@@ -413,18 +417,15 @@ export const CommandPalette: React.FC<Props> = ({
                 Staff Directory
               </div>
               <div className="space-y-0.5">
-                {matchingStaff.map((s) => (
-                  <div
-                    key={s.person_id}
-                    className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-stone-700"
-                  >
+                {matchingStaff.map((s, i) => (
+                  <button key={s.person_id} {...rowProps(staffStart + i)} className={rowClass(staffStart + i)}>
                     <span className="flex items-center gap-2 min-w-0">
                       <User className="h-3.5 w-3.5 shrink-0 text-stone-400" />
                       <span className="truncate font-medium text-stone-900">{s.name}</span>
                       <span className="truncate text-[11px] text-stone-500">{s.title}</span>
                     </span>
                     <span className="shrink-0 font-mono text-[11px] text-stone-400">{s.person_id}</span>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>

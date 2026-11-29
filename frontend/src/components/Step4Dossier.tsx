@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -72,6 +72,20 @@ export const Step4Dossier: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{ document_id: string; filename: string; content_type?: string } | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  // Last machine-written reasoning: it names one person, so it is dropped when the person is changed.
+  const autoDraftRef = useRef<string | null>(null);
+
+  const previewType = (previewDoc?.content_type || '').toLowerCase();
+  const previewIsHtml = Boolean(previewDoc && (previewType.includes('html') || /\.html?$/i.test(previewDoc.filename)));
+  // PDFs and images render in a frame; CSV and other text would be downloaded by the browser instead.
+  const previewInFrame = Boolean(
+    previewDoc &&
+      (previewType.includes('pdf') ||
+        previewType.startsWith('image/') ||
+        /\.(pdf|png|jpe?g|webp)$/i.test(previewDoc.filename)),
+  );
   const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
   const [expandedDocs, setExpandedDocs] = useState<Record<string, boolean>>({});
   const [safetyCheck, setSafetyCheck] = useState<AccusationSafetyCheck | null>(null);
@@ -94,15 +108,18 @@ export const Step4Dossier: React.FC<Props> = ({
 
   useEffect(() => {
     setPreviewHtml(null);
-    if (!previewDoc) return;
-    const isHtml =
-      (previewDoc.content_type || '').toLowerCase().includes('html') || /\.html?$/i.test(previewDoc.filename);
-    if (!isHtml) return;
+    setPreviewText(null);
+    setPreviewFailed(false);
+    if (!previewDoc || previewInFrame) return;
     let active = true;
     fetch(api.documentRawUrl(dataset, previewDoc.document_id), { credentials: 'include' })
       .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((raw) => {
         if (!active) return;
+        if (!previewIsHtml) {
+          setPreviewText(raw);
+          return;
+        }
         const sanitized = raw.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '');
         const boostStyle =
           '<style>html{font-size:11.5pt !important;}body{padding:24px 28px !important;background:#ffffff !important;}</style>';
@@ -113,7 +130,7 @@ export const Step4Dossier: React.FC<Props> = ({
         );
       })
       .catch(() => {
-        if (active) setPreviewHtml(null);
+        if (active) setPreviewFailed(true);
       });
     return () => {
       active = false;
@@ -193,6 +210,7 @@ export const Step4Dossier: React.FC<Props> = ({
                 .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Normal job duties, no personal gain.'}`)
                 .join('\n');
           }
+          autoDraftRef.current = text;
           setReasoning((cur) => (cur.trim().length === 0 ? text : cur));
         })
         .catch(() => {})
@@ -283,6 +301,7 @@ export const Step4Dossier: React.FC<Props> = ({
             .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Normal job duties, no personal gain.'}`)
             .join('\n');
       }
+      autoDraftRef.current = text;
       setReasoning(text);
     } catch (e: any) {
       setFeedback({ ok: false, msg: e.message });
@@ -299,6 +318,7 @@ export const Step4Dossier: React.FC<Props> = ({
     try {
       const isAcc = safetyCheck?.engine_verification?.status === 'accusable';
       const res = await api.getEngineReasoning(dataset, hid, !isAcc);
+      autoDraftRef.current = res.reasoning;
       setReasoning(res.reasoning);
       if (res.entry_numbers.length > 0 && txList.length === 0) {
         setTxInput(res.entry_numbers.join(', '));
@@ -331,7 +351,7 @@ export const Step4Dossier: React.FC<Props> = ({
     : safetyError
       ? 'Safety check unavailable (retry below)'
       : !safetyCheck
-        ? 'Safety check passed'
+        ? 'Safety check (needs person and entries)'
         : gateFlagged
           ? overrideOk
             ? 'Safety check flagged · override reason given'
@@ -385,6 +405,12 @@ export const Step4Dossier: React.FC<Props> = ({
           runViewTransition(() => {
             setMode('dossier');
             onModeChange?.('dossier');
+            setSelectedPerson(null);
+            setTxInput('');
+            setDocInput('');
+            setReasoning('');
+            setFeedback(null);
+            setFiledStamp(null);
           }, motionEnabled);
         }, motionEnabled ? 700 : 0);
       }
@@ -406,7 +432,11 @@ export const Step4Dossier: React.FC<Props> = ({
     await executeSubmit();
   };
 
+  // Withdrawing takes two clicks, confirmed in place (no blocking popup).
+  const [confirmWithdrawId, setConfirmWithdrawId] = useState<string | null>(null);
+
   const handleWithdraw = async (id: string) => {
+    setConfirmWithdrawId(null);
     try {
       await api.withdrawAccusation(dataset, id);
       loadAccusations();
@@ -423,8 +453,10 @@ export const Step4Dossier: React.FC<Props> = ({
   }, [accusations, hideApiAccusations, sessionAccusationIds]);
   const hiddenApiCount = accusations.length - visibleAccusations.length;
 
-  const standingCases = visibleAccusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
-  const wrongCases = visibleAccusations.filter((a) => a.correct === false);
+  const standingCases = visibleAccusations.filter(
+    (a) => !a.withdrawn && (a.correct === true || (dataset === 'final' && a.correct !== false)),
+  );
+  const wrongCases = visibleAccusations.filter((a) => !a.withdrawn && a.correct === false);
   const withdrawnCases = visibleAccusations.filter((a) => Boolean(a.withdrawn));
   const totalFraudAmount = standingCases.reduce((sum, c) => sum + (c.total_amount || 0), 0);
 
@@ -432,7 +464,7 @@ export const Step4Dossier: React.FC<Props> = ({
     <div className="mx-auto max-w-5xl space-y-6">
       {/* Clean Header + Mode Switcher */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0 flex-1 basis-96">
           <h1 className="text-2xl font-semibold tracking-tight text-stone-900">
             {mode === 'dossier' ? 'Filed Dossiers' : 'Draft Verdict'}
           </h1>
@@ -454,7 +486,7 @@ export const Step4Dossier: React.FC<Props> = ({
                       onClick={() => setCaseFilter('false')}
                       className="font-medium text-rose-700 underline decoration-rose-300 underline-offset-2 hover:text-rose-900"
                     >
-                      {wrongCases.length} false {wrongCases.length === 1 ? 'positive' : 'positives'}
+                      {wrongCases.length} false {wrongCases.length === 1 ? 'accusation' : 'accusations'}
                     </button>
                   </>
                 )}
@@ -471,7 +503,7 @@ export const Step4Dossier: React.FC<Props> = ({
                   </>
                 )}
                 {' · '}
-                {fmtMoney(totalFraudAmount)} total — click any entry or document to verify the source.
+                {fmtMoney(totalFraudAmount)} {dataset === 'practice' ? 'confirmed' : 'standing'} total — click any entry or document to verify the source.
               </>
             ) : (
               'Cite the responsible person, ledger entries, and proving documents.'
@@ -510,7 +542,7 @@ export const Step4Dossier: React.FC<Props> = ({
       {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
       {mode === 'dossier' ? (
         <div key="dossier-view" className="space-y-4 animate-fp-tab-in">
-          {/* Top Classification Filter: All | Confirmed Scammers | False Positives */}
+          {/* Top Classification Filter: All | Confirmed Scammers | False Accusations */}
           {!loadingAcc && visibleAccusations.length > 0 && (
             <div
               role="tablist"
@@ -581,7 +613,7 @@ export const Step4Dossier: React.FC<Props> = ({
                       caseFilter === 'false' ? 'bg-rose-200' : 'bg-rose-500'
                     }`}
                   />
-                  <span>False Positives</span>
+                  <span>False Accusations</span>
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
                       caseFilter === 'false' ? 'text-rose-200' : 'text-stone-400'
@@ -719,18 +751,38 @@ export const Step4Dossier: React.FC<Props> = ({
                         {fmtMoney(acc.total_amount || 0)}
                       </div>
                       <div className="text-xs text-stone-500">
-                        {acc.transaction_ids?.length || 0} entries · {acc.cited_documents?.length || 0} docs
+                        {acc.transaction_ids?.length || 0} {acc.transaction_ids?.length === 1 ? 'entry' : 'entries'} ·{' '}
+                        {acc.cited_documents?.length || 0} {acc.cited_documents?.length === 1 ? 'doc' : 'docs'}
                       </div>
                     </div>
-                    {dataset === 'final' && !acc.withdrawn && (
-                      <button
-                        type="button"
-                        onClick={() => handleWithdraw(acc.accusation_id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-600 hover:border-rose-300 hover:text-rose-700"
-                      >
-                        <Trash2 className="h-3 w-3" /> Withdraw
-                      </button>
-                    )}
+                    {dataset === 'final' &&
+                      !acc.withdrawn &&
+                      (confirmWithdrawId === acc.accusation_id ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleWithdraw(acc.accusation_id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-800"
+                          >
+                            <Trash2 className="h-3 w-3" /> Confirm withdraw
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmWithdrawId(null)}
+                            className="text-xs text-stone-500 hover:text-stone-900"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmWithdrawId(acc.accusation_id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-600 hover:border-rose-300 hover:text-rose-700"
+                        >
+                          <Trash2 className="h-3 w-3" /> Withdraw
+                        </button>
+                      ))}
                   </div>
                 </div>
 
@@ -802,7 +854,7 @@ export const Step4Dossier: React.FC<Props> = ({
               {(caseFilter === 'all' || caseFilter === 'false') &&
                 (wrongCases.length === 0 && caseFilter === 'false' ? (
                   <div className="rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 p-10 text-center text-sm text-emerald-900">
-                    Zero false positives on {dataset}.
+                    No false accusations on {dataset}.
                   </div>
                 ) : (
                   wrongCases.length > 0 && (
@@ -859,7 +911,8 @@ export const Step4Dossier: React.FC<Props> = ({
                         {fmtMoney(w.total_amount || 0)}
                       </div>
                       <div className="text-xs text-stone-500">
-                        {w.transaction_ids?.length || 0} entries · {w.cited_documents?.length || 0} docs
+                        {w.transaction_ids?.length || 0} {w.transaction_ids?.length === 1 ? 'entry' : 'entries'} ·{' '}
+                        {w.cited_documents?.length || 0} {w.cited_documents?.length === 1 ? 'doc' : 'docs'}
                       </div>
                     </div>
                   </div>
@@ -975,7 +1028,7 @@ export const Step4Dossier: React.FC<Props> = ({
                       </span>
                     </div>
                     <span className="font-mono text-xs text-stone-500">
-                      {w.transaction_ids?.length || 0} entries
+                      {w.transaction_ids?.length || 0} {w.transaction_ids?.length === 1 ? 'entry' : 'entries'}
                     </span>
                   </div>
                   {w.reasoning && (
@@ -1017,7 +1070,10 @@ export const Step4Dossier: React.FC<Props> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setSelectedPerson(null)}
+                    onClick={() => {
+                      setSelectedPerson(null);
+                      setReasoning((cur) => (cur === autoDraftRef.current ? '' : cur));
+                    }}
                     className="text-stone-500 hover:text-stone-900"
                   >
                     Change
@@ -1388,12 +1444,20 @@ export const Step4Dossier: React.FC<Props> = ({
                   sandbox="allow-same-origin"
                   className="flex-1 bg-white"
                 />
-              ) : (
+              ) : previewInFrame ? (
                 <iframe
                   title={previewDoc.filename}
                   src={api.documentRawUrl(dataset, previewDoc.document_id)}
                   className="flex-1 bg-white"
                 />
+              ) : previewText !== null ? (
+                <pre className="flex-1 overflow-auto bg-white p-5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-stone-800">
+                  {previewText}
+                </pre>
+              ) : (
+                <div className="flex flex-1 items-center justify-center text-sm text-stone-500">
+                  {previewFailed ? 'Could not load this document.' : 'Loading document...'}
+                </div>
               )}
             </div>
           </div>,

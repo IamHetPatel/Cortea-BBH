@@ -170,6 +170,8 @@ export interface Lead {
   cached_rec_count: number;
   uncached_rec_cost: number;
   cached_total_count: number;
+  /** Entries of this lead whose documents are already held, recommended ones first. */
+  cached_entry_ids?: string[];
   smoking_guns: { code: string; label: string }[];
   corroborating_detectors?: string[];
   resolution_status?: LeadResolutionStatus;

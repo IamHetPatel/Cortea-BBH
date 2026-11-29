@@ -23,6 +23,7 @@ import { DevPipelineDrawer } from './components/DevPipelineDrawer';
 import { InfoTooltip } from './components/InfoTooltip';
 import { useMotion } from './components/MotionContext';
 import { OdometerCounter } from './components/OdometerCounter';
+import { PersonProfileModal } from './components/PersonProfileModal';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
 import { Step2RequestPBC } from './components/Step2RequestPBC';
@@ -78,19 +79,20 @@ export const App: React.FC = () => {
   const [route, setRoute] = useState<RouteState>(() =>
     parseRoute(window.location.pathname, window.location.search),
   );
-  const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
-    () => {
-      const initial = parseRoute(window.location.pathname, window.location.search);
-      return initial.inspectEntryId || (initial.dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
-    },
-  );
+  const [lastInspectByDataset, setLastInspectByDataset] = useState<Partial<Record<DatasetName, string>>>(() => {
+    const initial = parseRoute(window.location.pathname, window.location.search);
+    return initial.inspectEntryId ? { [initial.dataset]: initial.inspectEntryId } : {};
+  });
+  const rememberInspected = useCallback((ds: DatasetName, entryId: string) => {
+    setLastInspectByDataset((prev) => (prev[ds] === entryId ? prev : { ...prev, [ds]: entryId }));
+  }, []);
 
   const navigate = useCallback(
     (nextOrUpdater: RouteState | ((prev: RouteState) => RouteState), opts?: { replace?: boolean }) => {
       setRoute((prev) => {
         const next = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
         if (next.inspectEntryId) {
-          setLastInspectEntryId(next.inspectEntryId);
+          rememberInspected(next.dataset, next.inspectEntryId);
         }
         const targetUrl = buildUrl(next);
         const currentUrl = window.location.pathname + window.location.search;
@@ -104,7 +106,7 @@ export const App: React.FC = () => {
         return next;
       });
     },
-    [],
+    [rememberInspected],
   );
 
   useEffect(() => {
@@ -117,7 +119,7 @@ export const App: React.FC = () => {
     const onPopState = () => {
       const parsed = parseRoute(window.location.pathname, window.location.search);
       if (parsed.inspectEntryId) {
-        setLastInspectEntryId(parsed.inspectEntryId);
+        rememberInspected(parsed.dataset, parsed.inspectEntryId);
       }
       setRoute(parsed);
     };
@@ -136,13 +138,9 @@ export const App: React.FC = () => {
   const directEntryId = route.directEntryId;
   const inspectEntryId =
     route.inspectEntryId ||
-    lastInspectEntryId ||
+    lastInspectByDataset[dataset] ||
     (dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
   const dossierMode = route.dossierMode;
-
-  useEffect(() => {
-    setLastInspectEntryId(dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
-  }, [dataset]);
 
   const [authLoading, setAuthLoading] = useState(true);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
@@ -161,6 +159,7 @@ export const App: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteProfileId, setPaletteProfileId] = useState<string | null>(null);
   const [presentationMode, setPresentationMode] = useState(false);
   const { motionEnabled, toggleMotion } = useMotion();
   const [hideApiAccusations, setHideApiAccusations] = useState<boolean>(() => {
@@ -205,6 +204,13 @@ export const App: React.FC = () => {
       const res = await api.setBlockApiRequests(next);
       setBlockApiRequests(Boolean(res.block_api_requests));
     } catch (e: any) {
+      // The backend did not change, so the switch must not claim it did.
+      setBlockApiRequests(!next);
+      try {
+        localStorage.setItem(BLOCK_API_REQUESTS_KEY, String(!next));
+      } catch {
+        // ignore storage errors
+      }
       setError(e.message);
     }
   }, [blockApiRequests]);
@@ -415,6 +421,10 @@ export const App: React.FC = () => {
   const [viewedDocIds, setViewedDocIds] = useState<string[]>([]);
 
   useEffect(() => {
+    // Entry ids, pins and suspect marks belong to one dataset; never carry them into the other.
+    setCitedTxIds([]);
+    setPinnedDocIds([]);
+    setAssessments({});
     setInspectedBatchEntryIds([]);
     setUnseenNewDocIds([]);
     setUnseenNewEntryIds([]);
@@ -467,7 +477,15 @@ export const App: React.FC = () => {
     }
   };
 
+  const datasetRef = useRef(dataset);
+  datasetRef.current = dataset;
+  const loadSeqRef = useRef(0);
+
   const loadDataset = useCallback(async (ds: DatasetName, refreshLeads = false) => {
+    // A late callback or a slow response for the other dataset must not overwrite what is on screen.
+    if (ds !== datasetRef.current) return;
+    const seq = ++loadSeqRef.current;
+    const isStale = () => seq !== loadSeqRef.current || ds !== datasetRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -481,6 +499,7 @@ export const App: React.FC = () => {
         await api.setBlockApiRequests(true);
       }
       const st = await api.getStatus();
+      if (isStale()) return;
       setStatus(st);
       if (typeof st.block_api_requests === 'boolean') {
         setBlockApiRequests(st.block_api_requests);
@@ -500,6 +519,7 @@ export const App: React.FC = () => {
         api.getStaff(ds),
         api.getAccusations(ds).catch(() => ({ dataset: ds, accusations: [] })),
       ]);
+      if (isStale()) return;
       setOverview(ov);
       setLeads(ld.leads);
       setApiAccusations(accRes.accusations || []);
@@ -507,14 +527,20 @@ export const App: React.FC = () => {
       setNextPull(ld.next_recommended_pull ?? null);
       setStaffList(stf.staff);
     } catch (e: any) {
-      setError(e.message);
+      if (!isStale()) setError(e.message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (!auditor) return;
+    setOverview(null);
+    setLeads([]);
+    setApiAccusations([]);
+    setCategories({});
+    setNextPull(null);
+    setStaffList([]);
     loadDataset(dataset);
   }, [auditor, dataset, loadDataset]);
 
@@ -586,7 +612,7 @@ export const App: React.FC = () => {
   };
 
   const handleInspectCachedLead = (lead: Lead) => {
-    const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+    const primary = lead.cached_entry_ids?.[0] || lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
     resetCaseDraft();
     if (primary) {
       if (hideApiAccusations && dataset === 'practice') {
@@ -901,7 +927,7 @@ export const App: React.FC = () => {
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50 animate-fp-menu-drop"
+                  className="absolute right-0 mt-2 w-72 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50 animate-fp-menu-drop"
                 >
                   <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
                     Workspace Tools
@@ -1295,7 +1321,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {!dsStatus?.ready && !loading ? (
+        {!status && !error ? (
+          <div className="py-20 text-center text-sm text-stone-500">Loading workspace...</div>
+        ) : status && !dsStatus?.ready && !loading ? (
           <div className="mx-auto mt-14 max-w-md rounded-xl border border-stone-200 bg-white p-8 text-center">
             <CloudDownload className="mx-auto h-8 w-8 text-stone-400" />
             <h2 className="mt-3 text-lg font-semibold text-stone-900">
@@ -1313,7 +1341,7 @@ export const App: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div key={`${dataset}-${step}-${dossierMode}`} className="animate-fp-stage-in">
+          <div key={`${dataset}-${step}`} className="animate-fp-stage-in">
             {step === 1 && (
               <Step1Leads
                 dataset={dataset}
@@ -1357,6 +1385,7 @@ export const App: React.FC = () => {
               <Step2RequestPBC
                 dataset={dataset}
                 lead={activeLead}
+                loadingLead={Boolean(route.leadId) && !activeLead && (loading || !status)}
                 directEntryId={directEntryId}
                 onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
                 onClearLead={handleClearLead}
@@ -1418,13 +1447,16 @@ export const App: React.FC = () => {
                     find: docId === prev.docId ? prev.find : null,
                   }))
                 }
-                onSwitchEntry={(id) =>
+                onSwitchEntry={(id, docId) =>
                   navigate(
                     makeStepRoute(3, {
                       inspectEntryId: id,
-                      docId: null,
+                      docId: docId ?? null,
                     }),
                   )
+                }
+                onRequestEntry={(id) =>
+                  navigate(makeStepRoute(2, { leadId: null, directEntryId: id }))
                 }
                 onBackToLeads={() => navigate(homeRoute)}
                 onBackToStep2={() =>
@@ -1533,6 +1565,7 @@ export const App: React.FC = () => {
         onOpenStats={() => setStatsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectLead={handleSelectLead}
+        onSelectStaff={setPaletteProfileId}
         onInspectEntry={(id, leadId) => {
           if (hideApplies) recordSessionRequestedTxs([id]);
           navigate(
@@ -1543,6 +1576,16 @@ export const App: React.FC = () => {
               drawer: null,
             }),
           );
+        }}
+      />
+
+      <PersonProfileModal
+        dataset={dataset}
+        personId={paletteProfileId}
+        onClose={() => setPaletteProfileId(null)}
+        onInspectEntry={(id, docId) => {
+          if (hideApplies) recordSessionRequestedTxs([id]);
+          navigate(makeStepRoute(3, { leadId: null, inspectEntryId: id, docId: docId ?? null, drawer: null }));
         }}
       />
     </div>

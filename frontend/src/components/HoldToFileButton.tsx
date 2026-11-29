@@ -16,7 +16,7 @@ interface Props {
 /**
  * Feature 5a: 800ms press-and-hold submit button with SVG stroke-dashoffset ring.
  * Releasing early cancels with a quick ring reset.
- * Keyboard users can hold Enter (800ms) or activate via Space/click when motion is OFF.
+ * Keyboard users can hold Enter or Space (800ms), or activate normally when motion is OFF.
  * When motionEnabled is OFF, acts as a standard immediate submit button.
  */
 export const HoldToFileButton: React.FC<Props> = ({ disabled, submitting, label, onConfirm }) => {
@@ -87,17 +87,19 @@ export const HoldToFileButton: React.FC<Props> = ({ disabled, submitting, label,
       onPointerUp={cancelHold}
       onPointerLeave={cancelHold}
       onPointerCancel={cancelHold}
+      onBlur={cancelHold}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && !e.repeat) {
+        // Filing is hard to undo: both activation keys need the full hold (a tap must never file).
+        if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          startHold();
-        } else if (e.key === ' ') {
-          e.preventDefault();
-          if (!disabled && !submitting) onConfirm();
+          if (!e.repeat) startHold();
         }
       }}
       onKeyUp={(e) => {
-        if (e.key === 'Enter') cancelHold();
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          cancelHold();
+        }
       }}
       aria-label={`Hold to ${label}`}
       className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40 select-none"

@@ -51,7 +51,7 @@ export function expandShorthand(text: string): string {
     .replace(/\bavg\b/gi, 'average')
     .replace(/\bmin\b/gi, 'minimum')
     .replace(/\bmax\b/gi, 'maximum')
-    .replace(/(\d+(?:\.\d+)?)d\b/g, '$1 days')
+    .replace(/(\d+(?:\.\d+)?)d\b/g, (_m, n) => (n === '1' ? '1 day' : `${n} days`))
     .replace(/\/mo\b/gi, ' per month')
     .replace(/\bwks\b/gi, 'weeks')
     .replace(/\bslips\b/gi, 'payslips')

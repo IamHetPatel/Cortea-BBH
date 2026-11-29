@@ -433,6 +433,7 @@ def list_leads(
                 "cached_rec_count": len(cached_rec),
                 "uncached_rec_cost": len(uncached_rec),
                 "cached_total_count": len(cached_any),
+                "cached_entry_ids": list(dict.fromkeys(cached_rec + cached_any)),
                 "smoking_guns": lead_sgs,
                 "engine_proof": proof,
                 # proof entries whose documents are held: "Inspect proof" opens one of these, 0 units

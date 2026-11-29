@@ -55,7 +55,8 @@ const fmtMoney = (n: number) =>
 
 const fmtInt = (n: number) => new Intl.NumberFormat('en-US').format(n || 0);
 
-function getScammerChancePct(lead: Lead): number {
+/** Unrounded, so the list order matches the server's "Top pick" order; round only for display. */
+function getLeadPriority(lead: Lead): number {
   if (lead.resolution_status === 'confirmed_culprit' || lead.resolution_status === 'filed_standing') return 100;
   if (lead.engine_proof?.status === 'accusable') return 99;
   if (lead.engine_proof?.status === 'vetoed') return 5;
@@ -63,7 +64,7 @@ function getScammerChancePct(lead: Lead): number {
     return Math.min(35, Math.max(10, Math.round((lead.score || 40) * 0.35)));
   }
   const raw = lead.voi_score ?? lead.score ?? 50;
-  return Math.min(98, Math.max(12, Math.round(raw)));
+  return Math.min(98, Math.max(12, raw));
 }
 
 function getEffectiveBucket(lead: Lead, isUserCleared: boolean): 'review' | 'fraud' | 'cleared' {
@@ -136,12 +137,9 @@ export const Step1Leads: React.FC<Props> = ({
       })
       .sort((a, b) => {
         if (statusTab === 'review') {
-          const ca = getScammerChancePct(a);
-          const cb = getScammerChancePct(b);
-          if (cb !== ca) return cb - ca;
-          const ua = a.uncached_rec_cost ?? 1;
-          const ub = b.uncached_rec_cost ?? 1;
-          if (ua !== ub) return ua - ub;
+          const pa = getLeadPriority(a);
+          const pb = getLeadPriority(b);
+          if (pb !== pa) return pb - pa;
         }
         if (statusTab === 'fraud') {
           const ra = a.resolution_status === 'smoking_gun_ready' ? 1 : 0;
@@ -153,6 +151,12 @@ export const Step1Leads: React.FC<Props> = ({
   }, [leads, clearedLeads, statusTab, selectedCategory, search]);
 
   const allTargetsConfirmed = dataset === 'practice' && confirmedCount >= targetCulprits;
+
+  // Only these fraud-bucket leads are actually linked to an API-confirmed accusation
+  const confirmedLeadCount = useMemo(
+    () => leads.filter((l) => l.resolution_status === 'confirmed_culprit' && !clearedLeads[l.lead_id]).length,
+    [leads, clearedLeads],
+  );
 
   // Distinct API-confirmed accusations linked in the Fraud Leads bucket
   const confirmedAccusationCount = useMemo(() => {
@@ -283,11 +287,15 @@ export const Step1Leads: React.FC<Props> = ({
 
       {/* Scannable Editorial Lead List */}
       <div className="rounded-xl border border-stone-200 bg-white">
-        {statusTab === 'fraud' && counts.fraud > 0 && confirmedAccusationCount > 0 && counts.fraud !== confirmedAccusationCount && (
+        {statusTab === 'fraud' && confirmedLeadCount > 0 && counts.fraud !== confirmedAccusationCount && (
           <div className="border-b border-stone-100 bg-stone-50/70 px-4 py-2 text-xs text-stone-600 rounded-t-xl">
-            Showing <strong className="font-medium text-stone-800">{counts.fraud} fraud leads</strong> linked across{' '}
-            <strong className="font-medium text-emerald-800">{confirmedAccusationCount} API-confirmed accusations</strong>{' '}
-            (a single culprit can generate multiple leads, e.g. two ghost employees under one person).
+            Showing <strong className="font-medium text-stone-800">{counts.fraud} fraud leads</strong>:{' '}
+            {confirmedLeadCount} linked across{' '}
+            <strong className="font-medium text-emerald-800">
+              {confirmedAccusationCount} API-confirmed {confirmedAccusationCount === 1 ? 'accusation' : 'accusations'}
+            </strong>
+            {counts.fraud > confirmedLeadCount && `, ${counts.fraud - confirmedLeadCount} not confirmed`} (a single
+            culprit can generate multiple leads, e.g. two ghost employees under one person).
           </div>
         )}
         {loading && leads.length === 0 ? (
@@ -321,6 +329,7 @@ export const Step1Leads: React.FC<Props> = ({
                 lead.matched_accusation?.correct === true;
               const isFiledStanding = lead.resolution_status === 'filed_standing';
               const isSmokingGun =
+                !isCleared &&
                 !isConfirmed &&
                 !isFiledStanding &&
                 !hasDisclosure &&
@@ -330,7 +339,7 @@ export const Step1Leads: React.FC<Props> = ({
               const isTopRecommended =
                 nextPull?.lead_id === lead.lead_id && !isCleared && !isConfirmed && !isFiledStanding;
 
-              const isProven = Boolean(lead.proof_complete) && !isConfirmed && !isFiledStanding;
+              const isProven = Boolean(lead.proof_complete) && !isCleared && !isConfirmed && !isFiledStanding;
               const proofPerson = lead.engine_proof?.status === 'accusable' ? lead.engine_proof.person : null;
               const proofIsAboutSomeoneElse =
                 Boolean(proofPerson?.id?.startsWith('p-')) &&
@@ -438,14 +447,14 @@ export const Step1Leads: React.FC<Props> = ({
                         <span
                           title="Ranking score: how much one document request here is expected to tell us (highest first, to spend the fewest units). It is not a probability."
                           className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                            getScammerChancePct(lead) >= 85
+                            Math.round(getLeadPriority(lead)) >= 85
                               ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
-                              : getScammerChancePct(lead) >= 65
+                              : Math.round(getLeadPriority(lead)) >= 65
                                 ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
                                 : 'bg-stone-100 text-stone-600'
                           }`}
                         >
-                          priority {getScammerChancePct(lead)}
+                          priority {Math.round(getLeadPriority(lead))}
                         </span>
                       )}
                       <span className="hidden w-24 text-right font-mono text-xs font-medium text-stone-700 tabular-nums sm:inline">
@@ -595,7 +604,7 @@ export const Step1Leads: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      {!isCleared && !isConfirmed && (
+                      {!isCleared && !isConfirmed && !isFiledStanding && (
                         <div className="flex items-center justify-between pt-1">
                           <button
                             type="button"

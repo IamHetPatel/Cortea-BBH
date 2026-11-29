@@ -244,6 +244,20 @@ export const AutopilotCard: React.FC<Props> = ({
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [traceLog, setTraceLog] = useState<TraceLogItem[]>([]);
   const stopRef = useRef(false);
+  const runningRef = useRef(false);
+  // Latest cleared ids + request counter, so an older response can never overwrite a newer one.
+  const clearedRef = useRef(clearedLeadIds);
+  clearedRef.current = clearedLeadIds;
+  const proposalSeqRef = useRef(0);
+  const [proposalError, setProposalError] = useState(false);
+
+  // Leaving the page removes the Stop button, so it must stop the loop: otherwise it keeps spending units.
+  useEffect(
+    () => () => {
+      stopRef.current = true;
+    },
+    [],
+  );
 
   const clearedKey = clearedLeadIds.join(',');
 
@@ -253,25 +267,30 @@ export const AutopilotCard: React.FC<Props> = ({
       : `The API says every culprit on ${dataset} is already accounted for. Open Filed Dossiers to review what was filed.`;
 
   const refreshProposal = useCallback(async () => {
+    const seq = ++proposalSeqRef.current;
     setLoadingProposal(true);
     try {
-      const res = await api.getAutopilotProposal(dataset, clearedLeadIds);
+      const res = await api.getAutopilotProposal(dataset, clearedRef.current);
+      if (seq !== proposalSeqRef.current) return;
+      setProposalError(false);
       setProposalData(res);
       // Never re-offer a dismissed proposal or a person already filed from this card.
       const firstUnseen = res.pending_accusations.find(
         (p) => !dismissedRef.current.has(proposalKey(p)) && !filedSuspectsRef.current.has(p.suspect.person_id),
       );
       // Only fill an empty slot; never swap out the proposal the user is currently reading.
-      if (firstUnseen) {
+      // While the loop runs, keep its Stop button on screen.
+      if (firstUnseen && !runningRef.current) {
         setActiveProposal((prev) => prev ?? firstUnseen);
       }
     } catch {
-      // ignore background proposal fetch error
+      if (seq === proposalSeqRef.current) setProposalError(true);
     } finally {
-      setLoadingProposal(false);
+      if (seq === proposalSeqRef.current) setLoadingProposal(false);
     }
-  }, [dataset, clearedKey]);
+  }, [dataset]);
 
+  // Reset only when the dataset changes. Clearing a lead must not wipe the step log or feedback.
   useEffect(() => {
     dismissedRef.current = new Set();
     filedSuspectsRef.current = new Set();
@@ -279,8 +298,12 @@ export const AutopilotCard: React.FC<Props> = ({
     setActiveProposal(null);
     setTraceLog([]);
     setFeedback(null);
+  }, [dataset]);
+
+  useEffect(() => {
+    setActiveProposal((prev) => (prev?.lead_id && clearedRef.current.includes(prev.lead_id) ? null : prev));
     refreshProposal();
-  }, [dataset, clearedKey]);
+  }, [dataset, clearedKey, refreshProposal]);
 
   const appendLog = (step: AutopilotStepResponse) => {
     setTraceLog((prev) => [
@@ -345,6 +368,7 @@ export const AutopilotCard: React.FC<Props> = ({
   const handleStartLoop = async () => {
     if (runningLoop) return;
     stopRef.current = false;
+    runningRef.current = true;
     setRunningLoop(true);
     setUnitsSpentInRun(0);
     setFeedback(null);
@@ -418,6 +442,7 @@ export const AutopilotCard: React.FC<Props> = ({
         setFeedback({ ok: false, msg: describeError(e) });
       }
     } finally {
+      runningRef.current = false;
       setRunningLoop(false);
       await refreshProposal();
     }
@@ -580,7 +605,9 @@ export const AutopilotCard: React.FC<Props> = ({
                 {fmtMoney(activeProposal.total_amount)}
               </div>
               <div className="text-xs text-stone-500">
-                {activeProposal.transaction_ids.length} entries · {activeProposal.cited_documents.length} docs
+                {activeProposal.transaction_ids.length}{' '}
+                {activeProposal.transaction_ids.length === 1 ? 'entry' : 'entries'} ·{' '}
+                {activeProposal.cited_documents.length} {activeProposal.cited_documents.length === 1 ? 'doc' : 'docs'}
               </div>
             </div>
           </div>
@@ -775,6 +802,13 @@ export const AutopilotCard: React.FC<Props> = ({
                 )}
               </div>
             </>
+          ) : proposalError ? (
+            <div className="text-xs text-rose-800">
+              Could not load the next document proposal.{' '}
+              <button type="button" onClick={refreshProposal} className="font-medium underline underline-offset-2">
+                Retry
+              </button>
+            </div>
           ) : (
             <div className="text-xs text-stone-500">All pending leads have been reviewed or cleared.</div>
           )}

@@ -262,14 +262,14 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-4 fp-card-interactive">
                   <div className="flex items-center justify-between text-sm text-stone-500">
-                    <span>Time span covered</span>
+                    <span>Posting dates</span>
                     <Calendar className="h-4 w-4 text-stone-400" />
                   </div>
                   <div className="mt-1.5 font-mono text-3xl font-semibold text-stone-900 tabular-nums">
                     {stats.core.active_posting_days} days
                   </div>
                   <div className="mt-1 text-sm text-stone-500">
-                    {stats.core.min_date} through {stats.core.max_date} ({stats.core.distinct_document_numbers.toLocaleString()} document numbers)
+                    Days with postings, {stats.core.min_date} through {stats.core.max_date} ({stats.core.distinct_document_numbers.toLocaleString()} document numbers)
                   </div>
                 </div>
               </section>

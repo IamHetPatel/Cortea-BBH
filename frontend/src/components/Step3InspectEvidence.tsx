@@ -60,7 +60,8 @@ interface Props {
   onAddCitedTx: (txId: string) => void;
   onUpdateAssessment: (personId: string, patch: PersonAssessment) => void;
   onSelectDoc?: (docId: string) => void;
-  onSwitchEntry: (entryId: string) => void;
+  onSwitchEntry: (entryId: string, docId?: string | null) => void;
+  onRequestEntry: (entryId: string) => void;
   onBackToLeads: () => void;
   onBackToStep2: () => void;
   onClearLead: (leadId: string, note: string) => void;
@@ -93,6 +94,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   onUpdateAssessment,
   onSelectDoc,
   onSwitchEntry,
+  onRequestEntry,
   onBackToLeads,
   onBackToStep2,
   onClearLead,
@@ -124,6 +126,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   useEffect(() => {
     setRawHtmlDoc(null);
     setActiveHitIdx(0);
+    setAiError(null);
     if (!selectedDoc) return;
     const ct = (selectedDoc.content_type || '').toLowerCase();
     const isHtml = ct.includes('html') || /\.html?$/i.test(selectedDoc.filename);
@@ -667,6 +670,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   }
 
   const verdict = detail.evidence_verdict;
+  const entryBelongsToLead = Boolean(
+    activeLead &&
+      [...activeLead.all_transaction_ids, ...activeLead.recommended_pbc_ids].includes(detail.entry.entry_id),
+  );
   const strongSuspectCount = (detail.person_attributions || []).filter(
     (a) => a.classification === 'strong_suspect' || a.classification === 'suspect',
   ).length;
@@ -752,7 +759,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
             Request another
           </button>
 
-          {verdict?.status === 'likely_not_fraud' && activeLead ? (
+          {verdict?.status === 'likely_not_fraud' && activeLead && entryBelongsToLead ? (
             <button
               type="button"
               onClick={() => onClearLead(activeLead.lead_id, verdict.summary)}
@@ -1160,7 +1167,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                               </div>
                             ) : (
                               <div className="text-[11px] text-stone-400">
-                                {doc.content_type.split('/').pop()}
+                                {(doc.filename.split('.').pop() || '').toUpperCase()} file
                               </div>
                             )}
                           </div>
@@ -1340,10 +1347,14 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                             <button
                               key={rel.entry_id}
                               type="button"
-                              onClick={() => {
-                                onAddCitedTx(rel.entry_id);
-                                if (rel.pbc_cached) onSwitchEntry(rel.entry_id);
-                              }}
+                              onClick={() =>
+                                rel.pbc_cached ? onSwitchEntry(rel.entry_id) : onRequestEntry(rel.entry_id)
+                              }
+                              title={
+                                rel.pbc_cached
+                                  ? 'Already retrieved: open documents'
+                                  : 'Not retrieved yet: opens the Request Gate (nothing is billed until you confirm)'
+                              }
                               className="rounded border border-stone-200 bg-stone-50 px-1.5 py-0.5 font-mono text-[11px] text-stone-700 hover:border-stone-400"
                             >
                               {rel.entry_id}
@@ -1688,11 +1699,11 @@ export const Step3InspectEvidence: React.FC<Props> = ({
         personId={profilePersonId}
         onClose={() => setProfilePersonId(null)}
         onInspectEntry={(eid, did) => {
-          if (eid !== detail.entry.entry_id) {
-            onSwitchEntry(eid);
-          } else if (did) {
-            const found = detail.documents.find((d) => d.document_id === did);
-            if (found) handleSelectDocument(found);
+          const found = did ? detail.documents.find((d) => d.document_id === did) : undefined;
+          if (found) {
+            handleSelectDocument(found);
+          } else if (eid !== detail.entry.entry_id) {
+            onSwitchEntry(eid, did);
           }
         }}
       />

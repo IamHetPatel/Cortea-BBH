@@ -148,7 +148,7 @@ test.describe('Vouch Golden UI & Navigation Suite', () => {
     await expect(page.getByRole('heading', { name: /Filed Dossiers/i })).toBeVisible();
     await expect(page.getByText(/CASE 01/i)).toBeVisible();
     await expect(page.getByText(/Confirmed/i).first()).toBeVisible();
-    await expect(page.getByRole('link', { name: /2 false accusations/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /2 false accusations/i })).toBeVisible();
 
     await captureGolden(page, '05-dossier-filed');
 
@@ -336,7 +336,7 @@ test.describe('Developer Option: Hide API Accusations & Units', () => {
     // Immediately shows all prior API accusations (confirmed + false) and non-zero live API unit count
     await expect(page.getByRole('link', { name: /6\/6 confirmed · [1-9]\d* units/i })).toBeVisible();
     await expect(page.getByText(/CASE 01/i)).toBeVisible();
-    await expect(page.getByRole('button', { name: /2 false positives/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /2 false accusations/i })).toBeVisible();
 
     expect(errors).toEqual([]);
   });
