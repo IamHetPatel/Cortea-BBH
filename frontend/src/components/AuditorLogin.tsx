@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api, generatePkcePair } from '../api';
 import type { AuditorUser, AuthConfig, OAuthAuthorizeResponse, VonageChannel } from '../types';
+import { VouchIcon } from './VouchIcon';
 
 interface AuditorLoginProps {
   authConfig: AuthConfig | null;
@@ -159,7 +160,7 @@ export const AuditorLogin: React.FC<AuditorLoginProps> = ({ authConfig, onAuthen
     try {
       const res = await api.auth.devSkip({
         name: name.trim() || 'Dev Auditor',
-        email: email.trim() || 'dev.auditor@forensicpulse.local',
+        email: email.trim() || 'dev.auditor@vouch.local',
       });
       onAuthenticated(res.user, res.access_token);
     } catch (err: any) {
@@ -178,9 +179,12 @@ export const AuditorLogin: React.FC<AuditorLoginProps> = ({ authConfig, onAuthen
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
             <span>Vonage OAuth · Central Auditor Gate</span>
           </div>
-          <h1 className="mt-4 text-2xl font-semibold tracking-tight text-stone-900">
-            ForensicPulse
-          </h1>
+          <div className="mt-4 flex items-center justify-center gap-2.5">
+            <VouchIcon className="h-9 w-9 shrink-0 shadow-2xs" />
+            <h1 className="font-editorial text-3xl font-medium tracking-tight text-stone-900">
+              Vouch
+            </h1>
+          </div>
           <p className="mt-1.5 text-sm leading-relaxed text-stone-500">
             Authenticate as an <span className="font-medium text-stone-800">Auditor</span> via Vonage
             Verify v2 to access engagement ledgers, PBC records, and case dossiers.

@@ -1,4 +1,4 @@
-"""ForensicPulse FastAPI Backend — Interactive Audit Investigation Workbench API."""
+"""Vouch FastAPI Backend — Interactive Audit Investigation Workbench API."""
 from __future__ import annotations
 
 # Bootstrap Aikido Zen BEFORE importing HTTP/SQL/FastAPI modules so runtime protection covers every sink.
@@ -27,10 +27,10 @@ from backend.forensic_engine import ForensicEngine
 from backend.pbc_client import AuditClueClient, PBCClientError
 from backend.voi_ranker import apply_adaptive_voi_ranking
 
-log = logging.getLogger("forensicpulse")
+log = logging.getLogger("vouch")
 
 app = FastAPI(
-    title="ForensicPulse — Audit Clue Investigation Workbench",
+    title="Vouch — Audit Clue Investigation Workbench",
     version="1.2.0",
     description="High-precision forensic audit workbench combining DuckDB VoI triage, deterministic 5-slot proof engine, ClickHouse chDB OLAP, Vonage OAuth 2.0, and Aikido Zen firewall.",
 )
@@ -154,7 +154,7 @@ class BlockApiBody(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "service": "ForensicPulse",
+        "service": "Vouch",
         "version": "1.2.0",
         "partners": {
             "clickhouse": clickhouse_analytics.get_clickhouse_status(),
@@ -198,7 +198,7 @@ def get_status() -> dict[str, Any]:
             "accusations": acc_summary,
         }
     return {
-        "team": "ForensicPulse",
+        "team": "Vouch",
         "api_base": settings.audit_clue_base_url,
         "token_configured": bool(settings.audit_clue_token),
         "block_api_requests": bool(settings.block_api_requests),

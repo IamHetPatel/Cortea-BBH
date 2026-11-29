@@ -19,7 +19,7 @@ interface CompactProps {
   status?: string;
 }
 
-/** Compact 5-segment proof meter inspired by the editorial design system, matched to ForensicPulse stone tones. */
+/** Compact 5-segment proof meter inspired by the editorial design system, matched to Vouch stone tones. */
 export const ProofSlotsCompact: React.FC<CompactProps> = ({ slots, vetoes, status }) => {
   const filled = SLOT_KEYS.filter((k) => slots[k]).length;
   const isAccusable = status === 'accusable' || (filled === 5 && vetoes === 0);

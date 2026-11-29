@@ -1,4 +1,4 @@
-"""End-to-end verification suite and 1M-row DuckDB scale benchmark for ForensicPulse."""
+"""End-to-end verification suite and 1M-row DuckDB scale benchmark for Vouch."""
 from __future__ import annotations
 
 import time
@@ -33,7 +33,7 @@ def test_health_and_status() -> None:
     st = client.get("/api/status")
     assert st.status_code == 200
     data = st.json()
-    assert data["team"] == "ForensicPulse"
+    assert data["team"] == "Vouch"
     assert data["datasets"]["practice"]["ready"] is True
 
 

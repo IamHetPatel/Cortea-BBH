@@ -34,8 +34,8 @@ class VonageVerifyError(Exception):
 
 def _sanitize_brand(raw: str) -> str:
     # Vonage Verify v2 brand: max 18 chars and no / { } : $
-    cleaned = re.sub(r"[/{}:$]+", "", (raw or "ForensicPulse").strip())
-    return (cleaned or "ForensicPulse")[:18]
+    cleaned = re.sub(r"[/{}:$]+", "", (raw or "Vouch").strip())
+    return (cleaned or "Vouch")[:18]
 
 
 def _digits_only_e164(phone_e164: str) -> str:

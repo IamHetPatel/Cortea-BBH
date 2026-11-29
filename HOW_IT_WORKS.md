@@ -1,4 +1,4 @@
-# How ForensicPulse works, in plain words
+# How Vouch works, in plain words
 
 **What it does:** it reads a company's books, points at the few people who most likely cooked them, asks for as few supporting documents as possible, and accuses someone only when those documents prove it.
 

@@ -99,19 +99,19 @@ export function buildUrl(route: RouteState): string {
 
 export function getDocumentTitle(route: RouteState): string {
   const dsLabel = route.dataset === 'final' ? 'Final' : 'Practice';
-  if (route.drawer === 'ledger') return `Ledger Explorer · ${dsLabel} · ForensicPulse`;
-  if (route.drawer === 'records') return `Company Records · ${dsLabel} · ForensicPulse`;
-  if (route.drawer === 'dev') return `Dev Pipeline · ${dsLabel} · ForensicPulse`;
-  if (route.statsOpen) return `Ledger Statistics · ${dsLabel} · ForensicPulse`;
+  if (route.drawer === 'ledger') return `Ledger Explorer · ${dsLabel} · Vouch`;
+  if (route.drawer === 'records') return `Company Records · ${dsLabel} · Vouch`;
+  if (route.drawer === 'dev') return `Dev Pipeline · ${dsLabel} · Vouch`;
+  if (route.statsOpen) return `Ledger Statistics · ${dsLabel} · Vouch`;
   switch (route.step) {
     case 1:
-      return `Leads · ${dsLabel} · ForensicPulse`;
+      return `Leads · ${dsLabel} · Vouch`;
     case 2:
-      return `Request Documents · ${dsLabel} · ForensicPulse`;
+      return `Request Documents · ${dsLabel} · Vouch`;
     case 3:
-      return `Inspect ${route.inspectEntryId || 'Evidence'} · ${dsLabel} · ForensicPulse`;
+      return `Inspect ${route.inspectEntryId || 'Evidence'} · ${dsLabel} · Vouch`;
     case 4:
-      return `${route.dossierMode === 'draft' ? 'Draft Verdict' : 'Audit Dossiers'} · ${dsLabel} · ForensicPulse`;
+      return `${route.dossierMode === 'draft' ? 'Draft Verdict' : 'Audit Dossiers'} · ${dsLabel} · Vouch`;
   }
 }
 

@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 
-const MOTION_STORAGE_KEY = 'forensicpulse_motion_enabled';
+const MOTION_STORAGE_KEY = 'vouch_motion_enabled';
 
 interface MotionContextValue {
   motionEnabled: boolean;

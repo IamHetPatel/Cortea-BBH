@@ -1,4 +1,4 @@
-# ForensicPulse — Forensic Investigation Playbook & Fraud Detection Methodology
+# Vouch — Forensic Investigation Playbook & Fraud Detection Methodology
 
 This document explains **exactly how we discovered and proved each fraud** in the Cortea *Audit Clue* Practice dataset (`Anron Manufacturing, Inc.`, 107,930 ledger lines / 45,165 entries) — including our **research framework**, the **0-cost SQL ledger fingerprints**, the **1-unit PBC smoking-gun proofs**, the **innocent look-alike traps** we uncovered, and how the exact same playbook generalizes to the unseen **1M-row Final dataset**.
 
@@ -181,7 +181,7 @@ When the **Final** dataset releases:
 3. **Follow the 1-Unit Surgical Rule**:
    - Pick the top-ranked cluster in **Triage & Leads**.
    - Click **Inspect** → **Fetch Surgical PBC Bundle (1 unit)**.
-   - Let **ForensicPulse** automatically run all 6 cross-document Smoking-Gun checks (`payroll_account_match`, `employee_home_address_match`, `payee_address_mismatch`, `receipt_overstatement`, `employee_owns_entity`, `manual_payment_account_override`) and the **Guilty-vs-Innocent Trap Analyzer**.
+   - Let **Vouch** automatically run all 6 cross-document Smoking-Gun checks (`payroll_account_match`, `employee_home_address_match`, `payee_address_mismatch`, `receipt_overstatement`, `employee_owns_entity`, `manual_payment_account_override`) and the **Guilty-vs-Innocent Trap Analyzer**.
 4. **Verify Personal Gain → Auto-Draft → Submit**:
    - Use the **Entity Link Graph** to uncover accomplices or second schemes sharing the same bank account/address.
    - Use **Case Builder → Auto-Draft from Smoking Guns** to compile complete `transaction_ids` + `document_ids` + citation-backed reasoning, and use **Presentation Mode (Conclusion → Source)** for the live judge demo.

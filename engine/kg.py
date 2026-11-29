@@ -116,7 +116,7 @@ CONFIG: Dict[str, Any] = {
     "account_max_len": 40,            # ... and is short; ledger (GL) account names are excluded by lookup
     "address_needs_digit": True,      # "Federal revenue services" in an address field is not an address
     "name_must_start_upper": True,    # "name as keyed on the payment" in a holder field is not a name
-    # fuzzy address match (Fellegi-Sunter style, ported from the ForensicPulse prototype): inferred edges only
+    # fuzzy address match (Fellegi-Sunter style, ported from the Vouch prototype): inferred edges only
     "fuzzy_address": True,
     "fuzzy_weights": {"street_number": (5.0, -4.0), "city": (3.5, -2.0), "street_name": (3.0, -1.5)},
     "fuzzy_city_min_ratio": 0.85,

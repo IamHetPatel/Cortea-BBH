@@ -152,7 +152,7 @@ class OAuthResendRequest(BaseModel):
 
 class DevSkipRequest(BaseModel):
     name: str = Field(default="Dev Auditor", min_length=2, max_length=120)
-    email: str = Field(default="dev.auditor@forensicpulse.local", max_length=180)
+    email: str = Field(default="dev.auditor@vouch.local", max_length=180)
 
 
 class AuthService:
@@ -525,7 +525,7 @@ class AuthService:
         token, user = self._mint_auditor_token(
             sub="auditor:dev-local",
             name=body.name.strip() or "Dev Auditor",
-            email=body.email.strip() or "dev.auditor@forensicpulse.local",
+            email=body.email.strip() or "dev.auditor@vouch.local",
             phone="dev-bypass",
             amr=["dev_skip"],
         )
@@ -654,7 +654,7 @@ def require_auditor(request: Request) -> AuditorUser:
         raise HTTPException(
             status_code=401,
             detail="Auditor authentication required. Please sign in via Vonage OAuth.",
-            headers={"WWW-Authenticate": 'Bearer realm="ForensicPulse", scope="auditor"'},
+            headers={"WWW-Authenticate": 'Bearer realm="Vouch", scope="auditor"'},
         )
     user = auth_service.verify_access_token(token)
     request.state.auditor = user

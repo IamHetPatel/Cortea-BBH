@@ -1,4 +1,4 @@
-"""Empirical A/B verification suite testing whether the 5 SOTA upgrades measurably improve ForensicPulse."""
+"""Empirical A/B verification suite testing whether the 5 SOTA upgrades measurably improve Vouch."""
 from __future__ import annotations
 
 import shutil

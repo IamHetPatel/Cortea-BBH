@@ -1,4 +1,4 @@
-"""Core configuration for ForensicPulse Audit Clue workbench."""
+"""Core configuration for Vouch Audit Clue workbench."""
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     vonage_private_key: str = ""
     vonage_api_key: str = ""
     vonage_api_secret: str = ""
-    vonage_brand: str = "ForensicPulse"
+    vonage_brand: str = "Vouch"
     vonage_code_length: int = 6
     vonage_email_from: str = ""
     vonage_whatsapp_from: str = ""
