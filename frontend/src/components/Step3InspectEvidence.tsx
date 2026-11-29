@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -21,6 +22,7 @@ import {
 import { api } from '../api';
 import { applyHtmlHighlights, buildHighlightedTextLines } from '../docHighlight';
 import type { DatasetName, EntryDetail, EvidenceCheck, Lead, PBCDocument, StaffMember } from '../types';
+import { PersonProfileModal } from './PersonProfileModal';
 import { ProofSlotsCompact, ProofSlotsInteractive } from './ProofSlotsBar';
 
 export interface PersonAssessment {
@@ -39,6 +41,13 @@ interface Props {
   staffList: StaffMember[];
   pinnedDocIds: string[];
   citedTxIds: string[];
+  batchEntryIds?: string[];
+  unseenNewDocIds?: string[];
+  unseenNewEntryIds?: string[];
+  viewedDocIds?: string[];
+  onMarkDocsUnseenNew?: (docIds: string[], entryIds: string[]) => void;
+  onMarkDocViewed?: (docId: string) => void;
+  onMarkEntryViewed?: (entryId: string) => void;
   assessments: Record<string, PersonAssessment>;
   onTogglePinDoc: (docId: string) => void;
   onAddCitedTx: (txId: string) => void;
@@ -62,6 +71,13 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   staffList,
   pinnedDocIds,
   citedTxIds,
+  batchEntryIds = [],
+  unseenNewDocIds = [],
+  unseenNewEntryIds = [],
+  viewedDocIds = [],
+  onMarkDocsUnseenNew,
+  onMarkDocViewed,
+  onMarkEntryViewed,
   assessments,
   onTogglePinDoc,
   onAddCitedTx,
@@ -83,6 +99,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const [hoveredCheckDocId, setHoveredCheckDocId] = useState<string | null>(null);
   const [showLines, setShowLines] = useState(false);
   const [showEnginePanel, setShowEnginePanel] = useState(false);
+  const [profilePersonId, setProfilePersonId] = useState<string | null>(null);
   const [analyzingDoc, setAnalyzingDoc] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [rawHtmlDoc, setRawHtmlDoc] = useState<string | null>(null);
@@ -241,6 +258,39 @@ export const Step3InspectEvidence: React.FC<Props> = ({
     return m;
   }, [staffList]);
 
+  const unseenNewDocSet = useMemo(() => new Set(unseenNewDocIds), [unseenNewDocIds]);
+  const unseenNewEntrySet = useMemo(() => new Set(unseenNewEntryIds), [unseenNewEntryIds]);
+  const viewedDocSet = useMemo(() => new Set(viewedDocIds), [viewedDocIds]);
+  const selectedDocIdRef = useRef<string | null>(null);
+  selectedDocIdRef.current = selectedDoc?.document_id ?? null;
+
+  const docSignalScore = (d: PBCDocument) => {
+    const flags = d.red_flags?.length || 0;
+    const hls = d.highlights?.length || 0;
+    return flags * 10 + hls;
+  };
+
+  const handleSelectDocument = useCallback(
+    (doc: PBCDocument) => {
+      const prevId = selectedDocIdRef.current;
+      if (prevId && prevId !== doc.document_id) {
+        onMarkDocViewed?.(prevId);
+      }
+      setSelectedDoc(doc);
+      onSelectDoc?.(doc.document_id);
+    },
+    [onMarkDocViewed, onSelectDoc],
+  );
+
+  // When leaving this entry (unmount or switching entry), mark the currently open doc as viewed
+  useEffect(() => {
+    return () => {
+      if (selectedDocIdRef.current) {
+        onMarkDocViewed?.(selectedDocIdRef.current);
+      }
+    };
+  }, [entryId, onMarkDocViewed]);
+
   useEffect(() => {
     if (!entryId) {
       setDetail(null);
@@ -257,7 +307,27 @@ export const Step3InspectEvidence: React.FC<Props> = ({
         if (!active) return;
         setDetail(res);
         onAddCitedTx(res.entry.entry_id);
-        const sorted = [...res.documents].sort((a, b) => (b.red_flags?.length || 0) - (a.red_flags?.length || 0));
+
+        // If this entry was just opened/fetched from Step 2, ensure its unviewed docs are marked New
+        const entryIsNewlyFetched = unseenNewEntrySet.has(entryId);
+        const effectiveNewIds = new Set(unseenNewDocIds);
+        if (entryIsNewlyFetched) {
+          const freshUnviewed = res.documents
+            .filter((d) => !viewedDocSet.has(d.document_id) && !effectiveNewIds.has(d.document_id))
+            .map((d) => d.document_id);
+          if (freshUnviewed.length > 0) {
+            freshUnviewed.forEach((id) => effectiveNewIds.add(id));
+            onMarkDocsUnseenNew?.(freshUnviewed, []);
+          }
+          onMarkEntryViewed?.(entryId);
+        }
+
+        const sorted = [...res.documents].sort((a, b) => {
+          const aNew = effectiveNewIds.has(a.document_id) ? 1 : 0;
+          const bNew = effectiveNewIds.has(b.document_id) ? 1 : 0;
+          if (bNew !== aNew) return bNew - aNew;
+          return docSignalScore(b) - docSignalScore(a);
+        });
         const fromUrl = selectedDocId ? res.documents.find((d) => d.document_id === selectedDocId) : null;
         setSelectedDoc(fromUrl || sorted[0] || null);
       })
@@ -335,8 +405,18 @@ export const Step3InspectEvidence: React.FC<Props> = ({
 
   const sortedDocuments = useMemo(() => {
     if (!detail) return [];
-    return [...detail.documents].sort((a, b) => (b.red_flags?.length || 0) - (a.red_flags?.length || 0));
-  }, [detail]);
+    return [...detail.documents].sort((a, b) => {
+      const aNew = unseenNewDocSet.has(a.document_id) ? 1 : 0;
+      const bNew = unseenNewDocSet.has(b.document_id) ? 1 : 0;
+      if (bNew !== aNew) return bNew - aNew;
+      return docSignalScore(b) - docSignalScore(a);
+    });
+  }, [detail, unseenNewDocSet]);
+
+  const newDocsInEntry = useMemo(
+    () => sortedDocuments.filter((d) => unseenNewDocSet.has(d.document_id)),
+    [sortedDocuments, unseenNewDocSet],
+  );
 
   const renderViewer = (doc: PBCDocument) => {
     const rawUrl = api.documentRawUrl(dataset, doc.document_id);
@@ -591,6 +671,38 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Compact Entry Switcher when 2–3 entries were selected & loaded together */}
+      {batchEntryIds.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-xs">
+          <span className="mr-1 font-medium text-stone-500">Loaded entries ({batchEntryIds.length}):</span>
+          {batchEntryIds.map((eid) => {
+            const isCurrent = eid === detail.entry.entry_id;
+            const isNewEntry = unseenNewEntrySet.has(eid);
+            return (
+              <button
+                key={eid}
+                type="button"
+                onClick={() => {
+                  if (!isCurrent) onSwitchEntry(eid);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium transition ${
+                  isCurrent
+                    ? 'border-stone-900 bg-stone-900 text-white'
+                    : 'border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-400 hover:bg-white'
+                }`}
+              >
+                <span>{eid}</span>
+                {isNewEntry && !isCurrent && (
+                  <span className="rounded bg-emerald-600 px-1 py-0.2 font-sans text-[9px] font-semibold uppercase tracking-wide text-white">
+                    New
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Slim Glass-Box Verdict Strip with Interactive Check Pills (Zero Card Grid Clutter!) */}
       {verdict && verdict.status !== 'no_documents' && (
@@ -864,9 +976,24 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                 </div>
               ) : (
                 <div className="max-h-[610px] divide-y divide-stone-100 overflow-y-auto">
+                  {newDocsInEntry.length > 0 && (
+                    <div className="flex items-center justify-between bg-emerald-50/70 px-3.5 py-1.5 text-[11px] text-emerald-900">
+                      <span className="font-medium">
+                        {newDocsInEntry.length} new {newDocsInEntry.length === 1 ? 'document' : 'documents'} unviewed
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => newDocsInEntry.forEach((d) => onMarkDocViewed?.(d.document_id))}
+                        className="font-medium text-emerald-800 underline decoration-emerald-400 underline-offset-2 hover:text-emerald-950"
+                      >
+                        Mark all seen
+                      </button>
+                    </div>
+                  )}
                   {sortedDocuments.map((doc) => {
                     const active = selectedDoc?.document_id === doc.document_id;
                     const pinned = pinnedDocIds.includes(doc.document_id);
+                    const isNewDoc = unseenNewDocSet.has(doc.document_id);
                     const flagged = doc.red_flags.length > 0;
                     const docHls = doc.highlights || [];
                     const hasFraudHl = docHls.some((h) => h.severity === 'fraud');
@@ -883,22 +1010,36 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                     return (
                       <div
                         key={doc.document_id}
-                        onClick={() => {
-                          setSelectedDoc(doc);
-                          onSelectDoc?.(doc.document_id);
-                        }}
+                        onClick={() => handleSelectDocument(doc)}
                         className={`flex cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 transition ${
-                          active ? 'bg-stone-100' : 'hover:bg-stone-50'
+                          active ? 'bg-stone-100' : isNewDoc ? 'bg-emerald-50/35 hover:bg-emerald-50/60' : 'hover:bg-stone-50'
                         }`}
                       >
                         <div className="flex min-w-0 items-start gap-2.5">
                           <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
                           <div className="min-w-0">
-                            <div className="truncate font-mono text-xs font-medium text-stone-900">
-                              {doc.filename}
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-mono text-xs font-medium text-stone-900">
+                                {doc.filename}
+                              </span>
+                              {isNewDoc && (
+                                <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.2 font-sans text-[9px] font-semibold uppercase tracking-wide text-white">
+                                  New
+                                </span>
+                              )}
+                              {doc.cross_referenced && (
+                                <span
+                                  title={doc.cross_ref_reason || 'Cross-referenced from another case document'}
+                                  className="shrink-0 rounded border border-stone-300 bg-stone-100 px-1.5 py-0.2 font-sans text-[9px] font-semibold uppercase tracking-wide text-stone-700"
+                                >
+                                  Linked
+                                </span>
+                              )}
                             </div>
                             {flagged ? (
                               <div className="truncate text-[11px] text-rose-700">{doc.red_flags[0].label}</div>
+                            ) : doc.cross_referenced && doc.cross_ref_reason ? (
+                              <div className="truncate text-[11px] text-stone-600">{doc.cross_ref_reason}</div>
                             ) : docHls.length > 0 ? (
                               <div
                                 className={`truncate text-[11px] ${
@@ -942,7 +1083,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
             ) : (
               <div className="max-h-[610px] overflow-y-auto p-3.5 space-y-3">
                 <div className="text-xs text-stone-500">
-                  Separate knowing suspects from innocent clerks doing their job.
+                  Separate knowing suspects from innocent clerks. Click any person for their full profile.
                 </div>
 
                 {involvedPeople.map((p) => {
@@ -957,10 +1098,16 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                       key={p.person_id}
                       className="rounded-lg border border-stone-200 bg-stone-50/50 p-3 space-y-2"
                     >
-                      <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setProfilePersonId(p.person_id)}
+                        className="group flex w-full items-start justify-between gap-2 text-left"
+                      >
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-semibold text-stone-900">{p.name}</span>
+                            <span className="text-xs font-semibold text-stone-900 underline decoration-stone-300 decoration-dotted underline-offset-2 group-hover:decoration-stone-900">
+                              {p.name}
+                            </span>
                             {attr && (
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -981,7 +1128,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                             <span className="font-mono">{p.person_id}</span> · {p.roleHint}
                           </div>
                         </div>
-                      </div>
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-stone-600 transition group-hover:border-stone-900 group-hover:text-stone-900">
+                          Profile <ArrowUpRight className="h-3 w-3" />
+                        </span>
+                      </button>
 
                       {attr && (attr.benefit.length > 0 || attr.knowledge.length > 0) && (
                         <div className="space-y-1 border-t border-stone-200/70 pt-2 text-[11px] leading-relaxed text-stone-600">
@@ -1110,11 +1260,24 @@ export const Step3InspectEvidence: React.FC<Props> = ({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3">
                   <div className="min-w-0">
-                    <div className="truncate font-mono text-sm font-semibold text-stone-900">
-                      {selectedDoc.filename}
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-mono text-sm font-semibold text-stone-900">
+                        {selectedDoc.filename}
+                      </span>
+                      {unseenNewDocSet.has(selectedDoc.document_id) && (
+                        <span className="shrink-0 rounded bg-emerald-700 px-1.5 py-0.5 font-sans text-[10px] font-semibold uppercase tracking-wide text-white">
+                          New
+                        </span>
+                      )}
+                      {selectedDoc.cross_referenced && (
+                        <span className="shrink-0 rounded border border-stone-300 bg-stone-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold uppercase tracking-wide text-stone-700">
+                          Linked
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono text-xs text-stone-400">
                       {selectedDoc.document_id}
+                      {selectedDoc.cross_ref_reason && ` · ${selectedDoc.cross_ref_reason}`}
                       {selectedDoc.parsed?.ocr_used && ' · OCR'}
                     </div>
                   </div>
@@ -1340,6 +1503,20 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           </div>
         </section>
       </div>
+
+      <PersonProfileModal
+        dataset={dataset}
+        personId={profilePersonId}
+        onClose={() => setProfilePersonId(null)}
+        onInspectEntry={(eid, did) => {
+          if (eid !== detail.entry.entry_id) {
+            onSwitchEntry(eid);
+          } else if (did) {
+            const found = detail.documents.find((d) => d.document_id === did);
+            if (found) handleSelectDocument(found);
+          }
+        }}
+      />
     </div>
   );
 };

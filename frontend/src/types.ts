@@ -679,6 +679,8 @@ export interface PBCDocument {
   transaction_ids: string[];
   red_flags: RedFlag[];
   highlights?: DocumentHighlight[];
+  cross_referenced?: boolean;
+  cross_ref_reason?: string;
   accounts?: string[];
   person_ids?: string[];
   entry_ids?: string[];
@@ -827,6 +829,55 @@ export interface StaffMember {
   approval_limit: string;
   access_rights: string[];
   disclosures: { supplier: string; nature: string; filed_on: string }[];
+}
+
+export interface PersonProfile {
+  dataset: DatasetName;
+  staff: StaffMember & {
+    manager_name: string | null;
+    manager_title: string | null;
+    direct_reports: { person_id: string; name: string; title: string; department: string }[];
+  };
+  extracted_profile: {
+    home_address: string | null;
+    payroll_accounts: string[];
+    personnel_doc_id: string | null;
+    personnel_filename: string | null;
+  };
+  delegations: {
+    direction: 'received' | 'granted';
+    from: string;
+    from_id: string;
+    to: string;
+    to_id: string;
+    valid_from: string;
+    valid_to: string;
+    scope: string;
+  }[];
+  accounts: string[];
+  entries: {
+    entry_id: string;
+    posting_date: string;
+    source: string;
+    doc_num: string;
+    memo: string;
+    total_debit: number;
+    preparer: string;
+    approver: string;
+    roles: string[];
+    pbc_cached: boolean;
+  }[];
+  documents: {
+    document_id: string;
+    filename: string;
+    content_type: string;
+    transaction_ids: string[];
+    red_flags: RedFlag[];
+    accounts: string[];
+    is_personnel_file: boolean;
+    text_preview: string;
+  }[];
+  engine_context?: EngineEntryContext;
 }
 
 export interface Accusation {

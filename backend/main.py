@@ -9,6 +9,7 @@ security_zen.bootstrap_zen()
 import gzip
 import logging
 import mimetypes
+import re
 import shutil
 import time
 import uuid
@@ -673,6 +674,64 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         memo=detail["entry"].get("memo", ""),
     )
 
+    # Pull in any cross-referenced cached documents mentioned by smoking guns, verdict checks, or the 5-slot engine
+    # (e.g., the personnel file whose home address matches a payee bank account's address) so the auditor can open them directly.
+    cached_by_id = {d["document_id"]: d for d in all_cached}
+    existing_doc_ids = {ad["document_id"] for ad in analyzed_docs}
+    cross_refs: dict[str, str] = {}
+
+    def _note_ref(did: str | None, reason: str) -> None:
+        if did and did in cached_by_id and did not in existing_doc_ids and did not in cross_refs:
+            cross_refs[did] = reason
+
+    for sg in smoking_guns:
+        _note_ref(sg.get("document_id"), sg.get("label") or "Referenced by smoking gun")
+        lp = sg.get("linked_person")
+        if isinstance(lp, dict):
+            _note_ref(lp.get("source_doc"), f"Linked personnel record ({lp.get('name') or lp.get('person_id')})")
+            lp_pid = lp.get("person_id")
+            if lp_pid:
+                for cd in all_cached:
+                    if cd["filename"].startswith(f"personnel_file-{lp_pid}"):
+                        _note_ref(cd["document_id"], f"Personnel file for {lp.get('name') or lp_pid}")
+
+    for chk in (evidence_verdict or {}).get("checks") or []:
+        _note_ref(chk.get("document_id"), chk.get("label") or "Referenced by verdict check")
+
+    if engine_context and engine_context.get("ready"):
+        for hyp in engine_context.get("hypotheses") or []:
+            if hyp.get("status") == "dropped":
+                continue
+            for slot_key, sdet in (hyp.get("slot_details") or {}).items():
+                for item in sdet.get("items") or []:
+                    _note_ref(item.get("document_id"), f"Proof {slot_key}: {sdet.get('label') or item.get('kind')}")
+            for veto in hyp.get("veto_details") or []:
+                _note_ref(veto.get("document_id"), f"Exculpatory veto: {veto.get('kind')}")
+        for col in engine_context.get("kg_collisions") or []:
+            for did in col.get("documents") or []:
+                _note_ref(did, f"Shared entity collision ({(col.get('key') or {}).get('label') or col.get('kind')})")
+
+    for ref_did, ref_reason in cross_refs.items():
+        cd = cached_by_id[ref_did]
+        info = analyzer.analyze_document(cd)
+        analyzed_docs.append(
+            {
+                "document_id": cd["document_id"],
+                "filename": cd["filename"],
+                "content_type": cd["content_type"],
+                "bytes": cd.get("bytes"),
+                "transaction_ids": cd.get("transaction_ids", []),
+                "red_flags": info["red_flags"],
+                "accounts": info["accounts"],
+                "person_ids": info["person_ids"],
+                "entry_ids": info["entry_ids"],
+                "parsed": cd.get("parsed"),
+                "cross_referenced": True,
+                "cross_ref_reason": ref_reason,
+            }
+        )
+        existing_doc_ids.add(ref_did)
+
     highlights_by_doc = analyzer.compute_document_highlights(
         detail,
         analyzed_docs,
@@ -940,6 +999,185 @@ def list_staff(dataset: str, q: str = "") -> dict[str, Any]:
             or ql in s["department"].lower()
         ]
     return {"dataset": ds, "total": len(staff), "staff": staff}
+
+
+@protected.get("/api/datasets/{dataset}/staff/{person_id}")
+def get_person_profile(dataset: str, person_id: str) -> dict[str, Any]:
+    """Return a complete zero-unit forensic profile for a single person across ledger, records, and cached PBC docs."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+
+    directory = store.get_staff_directory()
+    by_pid = {s["person_id"]: s for s in directory}
+    person = by_pid.get(person_id)
+    if not person:
+        raise HTTPException(status_code=404, detail=f"Person '{person_id}' not found in staff directory.")
+
+    manager = by_pid.get(person.get("manager_id") or "")
+    direct_reports = [
+        {
+            "person_id": s["person_id"],
+            "name": s["name"],
+            "title": s["title"],
+            "department": s["department"],
+        }
+        for s in directory
+        if s.get("manager_id") == person_id
+    ]
+
+    # Delegations involving this person (either as delegator or delegatee)
+    deleg_rows = store.fetchall(
+        """
+        SELECT from_raw, from_id, to_raw, to_id, valid_from, valid_to, scope
+        FROM delegations
+        WHERE from_id = ? OR to_id = ?
+        ORDER BY valid_from DESC
+        """,
+        [person_id, person_id],
+    )
+    delegations = [
+        {
+            "direction": "received" if r[3] == person_id else "granted",
+            "from": r[0],
+            "from_id": r[1],
+            "to": r[2],
+            "to_id": r[3],
+            "valid_from": r[4],
+            "valid_to": r[5],
+            "scope": r[6],
+        }
+        for r in deleg_rows
+    ]
+
+    # Ledger entries prepared, approved, or mentioning this person's employee_no / name
+    client = _get_client(ds)
+    cached_tx = client.get_cached_tx_ids()
+    emp_no = person.get("employee_no") or ""
+    emp_like = f"%{emp_no}%" if emp_no else "__NO_MATCH__"
+    name_like = f"%{person['name']}%"
+    entry_rows = store.fetchall(
+        """
+        SELECT entry_id, posting_date::VARCHAR, source, doc_num, memo,
+               ROUND(total_debit, 2), preparer, preparer_id, approver, approver_id
+        FROM entries
+        WHERE preparer_id = ?
+           OR approver_id = ?
+           OR memo ILIKE ?
+           OR memo ILIKE ?
+        ORDER BY total_debit DESC, posting_date DESC
+        LIMIT 60
+        """,
+        [person_id, person_id, emp_like, name_like],
+    )
+    entries = []
+    for r in entry_rows:
+        roles = []
+        if r[7] == person_id:
+            roles.append("Preparer")
+        if r[9] == person_id:
+            roles.append("Approver")
+        if r[7] == person_id and r[9] == person_id:
+            roles = ["Self-approved"]
+        if not roles:
+            roles.append("Mentioned")
+        entries.append(
+            {
+                "entry_id": r[0],
+                "posting_date": r[1],
+                "source": r[2],
+                "doc_num": r[3],
+                "memo": r[4],
+                "total_debit": r[5],
+                "preparer": r[6],
+                "approver": r[8],
+                "roles": roles,
+                "pbc_cached": r[0] in cached_tx,
+            }
+        )
+
+    # All cached PBC documents referencing this person (personnel file, person_id, name, or attached to their entries)
+    analyzer = EvidenceAnalyzer(store, client)
+    all_cached = client.get_all_cached_documents()
+    person_entry_set = {e["entry_id"] for e in entries}
+    name_low = person["name"].lower()
+
+    extracted_profile: dict[str, Any] = {
+        "home_address": None,
+        "payroll_accounts": [],
+        "personnel_doc_id": None,
+        "personnel_filename": None,
+    }
+    linked_docs: list[dict[str, Any]] = []
+    linked_accounts: set[str] = set()
+
+    for d in all_cached:
+        fn = d.get("filename", "")
+        txt = (d.get("parsed") or {}).get("text", "") or ""
+        txs = d.get("transaction_ids") or []
+        is_personnel = fn.startswith(f"personnel_file-{person_id}")
+        mentions_person = (
+            is_personnel
+            or person_id in txt
+            or (len(name_low) >= 5 and name_low in txt.lower())
+            or any(tx in person_entry_set for tx in txs)
+        )
+        if not mentions_person:
+            continue
+
+        info = analyzer.analyze_document(d)
+        for acct in info["accounts"]:
+            linked_accounts.add(acct)
+
+        if is_personnel:
+            extracted_profile["personnel_doc_id"] = d["document_id"]
+            extracted_profile["personnel_filename"] = fn
+            m_addr = re.search(r"Home address\s*(?:\|\s*|\n\s*)([^\n|]+)", txt)
+            if m_addr:
+                extracted_profile["home_address"] = m_addr.group(1).strip()
+            if info["accounts"]:
+                extracted_profile["payroll_accounts"] = sorted(set(extracted_profile["payroll_accounts"] + info["accounts"]))
+
+        linked_docs.append(
+            {
+                "document_id": d["document_id"],
+                "filename": fn,
+                "content_type": d.get("content_type", ""),
+                "transaction_ids": txs,
+                "red_flags": info["red_flags"],
+                "accounts": info["accounts"],
+                "is_personnel_file": is_personnel,
+                "text_preview": info["text_preview"],
+            }
+        )
+
+    linked_docs.sort(
+        key=lambda x: (
+            0 if x["is_personnel_file"] else 1,
+            -len(x["red_flags"]),
+            x["filename"],
+        )
+    )
+
+    # 5-Slot Proof Engine hypotheses & KG collisions involving this person
+    engine_ctx = het_engine.get_engine_for_entry(ds, "", person_ids=[person_id], memo=person["name"])
+
+    return {
+        "dataset": ds,
+        "staff": {
+            **person,
+            "manager_name": manager["name"] if manager else None,
+            "manager_title": manager["title"] if manager else None,
+            "direct_reports": direct_reports,
+        },
+        "extracted_profile": extracted_profile,
+        "delegations": delegations,
+        "accounts": sorted(linked_accounts),
+        "entries": entries,
+        "documents": linked_docs,
+        "engine_context": engine_ctx,
+    }
 
 
 # ------------------------------------------------------------------

@@ -411,4 +411,79 @@ test.describe('Developer Option: Hide API Accusations & Units', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('12 — Manual Step 2 load shows New unread doc badges, clears on view & shows multi-entry switcher', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    // Go to Step 2 for a cached multi-entry lead (no API units spent)
+    await page.goto('/practice/inspect/GJ-2025-0010262');
+    await expect(page.getByRole('heading', { name: /GJ-2025-0010262/i })).toBeVisible();
+    await page.getByRole('button', { name: /Request another/i }).click();
+    await expect(page).toHaveURL(/\/practice\/request/);
+
+    // Open Documents -> Step 3 marks newly opened docs as "New" with unread count bar
+    const openBtn = page.getByRole('button', { name: /Open Documents/i });
+    await expect(openBtn).toBeVisible();
+    await openBtn.click();
+
+    await expect(page).toHaveURL(/\/practice\/inspect\//);
+    const unviewedBanner = page.getByText(/\d+ new documents? unviewed/i);
+    await expect(unviewedBanner).toBeVisible();
+    const initialBannerText = (await unviewedBanner.textContent()) || '';
+    const initialNewCount = Number(initialBannerText.match(/(\d+)/)?.[1] || 0);
+    expect(initialNewCount).toBeGreaterThan(0);
+
+    ensureReviewDir();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(REVIEW_DIR, '12-new-doc-badges.png'), fullPage: false });
+
+    // Click Mark all seen -> unread New banner clears cleanly
+    await page.getByRole('button', { name: /Mark all seen/i }).click();
+    await expect(unviewedBanner).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('13 — Cross-referenced Linked docs appear in rail & clicking person opens full-screen Person Profile', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/inspect/GJ-2025-0010262');
+    await expect(page.getByRole('heading', { name: /GJ-2025-0010262/i })).toBeVisible();
+
+    // Cross-referenced personnel_file-p-00105.html is listed right in the Documents rail with a Linked badge
+    const personnelRow = page.getByText(/personnel_file-p-00105/i).first();
+    await expect(personnelRow).toBeVisible();
+    await personnelRow.click();
+    const frame = page.frameLocator('iframe[title]').first();
+    await expect(frame.locator('mark.fp-hl-mark').first()).toBeVisible();
+
+    // Switch to People & Entry tab and click Nora S. Keston -> full-screen Person Profile dialog opens
+    await page.getByRole('button', { name: /People & Entry/i }).click();
+    const noraBtn = page.getByRole('complementary').getByRole('button', { name: /Nora S\. Keston/i }).first();
+    await expect(noraBtn).toBeVisible();
+    await noraBtn.click();
+
+    const dialog = page.getByRole('dialog', { name: /Person profile: Nora S\. Keston/i });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/Approval Limit/i)).toBeVisible();
+    await expect(dialog.getByText(/Home Address/i)).toBeVisible();
+    await expect(dialog.getByText(/2613 Station Street/i)).toBeVisible();
+
+    ensureReviewDir();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(REVIEW_DIR, '13-person-profile-modal.png'), fullPage: false });
+
+    // Switch to Held Documents tab inside the dialog and verify inline preview renders
+    await dialog.getByRole('button', { name: /Held Documents/i }).click();
+    await expect(dialog.getByText(/personnel_file-p-00105/i).first()).toBeVisible();
+
+    await dialog.getByRole('button', { name: /Close person profile/i }).click();
+    await expect(dialog).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
 });

@@ -20,7 +20,11 @@ interface Props {
   directEntryId: string | null;
   onBack: () => void;
   onClearLead: (leadId: string, note: string) => void;
-  onProceedToInspect: (entryId: string, allSelectedIds: string[]) => void;
+  onProceedToInspect: (
+    entryId: string,
+    allSelectedIds: string[],
+    fetchedInfo?: { fetchedEntryIds: string[]; newDocIds: string[] },
+  ) => void;
   onPBCFetched: () => void;
   onRecordSessionRequest?: (txIds: string[]) => void;
   onOpenRecords: () => void;
@@ -139,16 +143,29 @@ export const Step2RequestPBC: React.FC<Props> = ({
     }
     setError(null);
     if (newBillable.length === 0) {
+      const primaryTarget = selectedIds.length > 1 ? selectedIds[selectedIds.length - 1] : selectedIds[0];
       onRecordSessionRequest?.(selectedIds);
-      onProceedToInspect(selectedIds[0], selectedIds);
+      onProceedToInspect(primaryTarget, selectedIds, {
+        fetchedEntryIds: [primaryTarget],
+        newDocIds: [],
+      });
       return;
     }
     setRequesting(true);
     try {
-      await api.fetchPBC(dataset, selectedIds);
+      const res = await api.fetchPBC(dataset, selectedIds);
+      const fetchedEntries = res.fetched_from_api?.length ? res.fetched_from_api : newBillable;
+      const fetchedSet = new Set(fetchedEntries);
+      const newDocIds = (res.documents || [])
+        .filter((d) => !d.transaction_ids?.length || d.transaction_ids.some((tx) => fetchedSet.has(tx)))
+        .map((d) => d.document_id);
+      const primaryTarget = fetchedEntries[0] || newBillable[0] || selectedIds[0];
       onRecordSessionRequest?.(selectedIds);
       onPBCFetched();
-      onProceedToInspect(selectedIds[0], selectedIds);
+      onProceedToInspect(primaryTarget, selectedIds, {
+        fetchedEntryIds: fetchedEntries,
+        newDocIds,
+      });
     } catch (e: any) {
       setError(e.message);
     } finally {

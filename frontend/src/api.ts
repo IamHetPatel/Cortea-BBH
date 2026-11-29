@@ -381,6 +381,11 @@ export const api = {
       `/api/datasets/${ds}/staff${q ? `?q=${encodeURIComponent(q)}` : ''}`,
     ),
 
+  getPersonProfile: (ds: DatasetName, personId: string) =>
+    apiFetch<import('./types').PersonProfile>(
+      `/api/datasets/${ds}/staff/${encodeURIComponent(personId)}`,
+    ),
+
   getGlassBox: (ds: DatasetName) => apiFetch<any>(`/api/datasets/${ds}/glassbox`),
 
   getAccusations: (ds: DatasetName) =>
