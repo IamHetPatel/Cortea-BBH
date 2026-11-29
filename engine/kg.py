@@ -470,7 +470,8 @@ class Builder:
             if e is None:
                 continue
             nid = self.entry_node(number)
-            assert nid is not None
+            if nid is None:
+                raise AssertionError
             for column, etype in (("preparer_id", "prepared"), ("approver_id", "approved")):
                 if e[column]:
                     self.g.add_edge(self.person_node(e[column]), nid, etype, "free", number, None,
