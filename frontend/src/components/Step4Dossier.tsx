@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
+import { DustbinDropZone } from './DustbinDropZone';
 import { HoldToFileButton } from './HoldToFileButton';
 import { InfoTooltip } from './InfoTooltip';
 import { runViewTransition, useMotion } from './MotionContext';
@@ -1129,6 +1130,7 @@ export const Step4Dossier: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <DustbinDropZone dataset={dataset} mode={mode} standingCases={standingCases} selectedPerson={selectedPerson} safetyCheck={safetyCheck} allValid={allValid} submitting={submitting} feedback={feedback} onConfirmExistingSubmit={executeSubmit} />
     </div>
   );
 };

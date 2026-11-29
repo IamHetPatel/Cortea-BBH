@@ -1,0 +1,179 @@
+/* =====================================================================
+   Dustbin of Doom — Additive Presentation Styles (bin.css)
+   Strict GPU-only properties: transform, opacity, clip-path, stroke-dashoffset.
+   No hardcoded hex; inherits Tailwind / design tokens via currentColor.
+   ===================================================================== */
+
+@keyframes binWobble {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-3.5deg); }
+  75% { transform: rotate(3.5deg); }
+}
+
+@keyframes binLidSlam {
+  0% { transform: rotate(-42deg); }
+  55% { transform: rotate(4deg); }
+  78% { transform: rotate(-8deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes binShakeNo {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  20% { transform: translateX(-7px) rotate(-4deg); }
+  45% { transform: translateX(7px) rotate(4deg); }
+  70% { transform: translateX(-5px) rotate(-2deg); }
+  88% { transform: translateX(4px) rotate(2deg); }
+}
+
+@keyframes binBurp {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.12, 0.92); }
+  65% { transform: scale(0.96, 1.06); }
+  100% { transform: scale(1); }
+}
+
+@keyframes binPuff {
+  0% {
+    opacity: 0.75;
+    transform: translate(0, 0) scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--puff-x, 0px), var(--puff-y, -26px)) scale(1.35);
+  }
+}
+
+@keyframes binFlyOrbit {
+  0%, 72% {
+    opacity: 0;
+    transform: translate(0px, 0px) scale(0.8);
+  }
+  78% {
+    opacity: 0.75;
+    transform: translate(-10px, -12px) scale(1);
+  }
+  85% {
+    opacity: 0.85;
+    transform: translate(12px, -18px) scale(1);
+  }
+  92% {
+    opacity: 0.7;
+    transform: translate(6px, -6px) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-4px, -14px) scale(0.8);
+  }
+}
+
+@keyframes binCrumpleArc {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    clip-path: inset(0% round 10px);
+  }
+  45% {
+    opacity: 1;
+    transform: translate(24px, -34px) scale(0.55) rotate(140deg);
+    clip-path: circle(44% at 50% 50%);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(40px, 16px) scale(0.22) rotate(320deg);
+    clip-path: circle(36% at 50% 50%);
+  }
+}
+
+@keyframes binSpitBack {
+  0% {
+    opacity: 0;
+    transform: translate(32px, 14px) scale(0.35) rotate(-180deg);
+    clip-path: circle(38% at 50% 50%);
+  }
+  55% {
+    opacity: 1;
+    transform: translate(-8px, -12px) scale(1.03) rotate(8deg);
+    clip-path: inset(0% round 10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1) rotate(0deg);
+    clip-path: inset(0% round 10px);
+  }
+}
+
+@keyframes binStampLand {
+  0% {
+    opacity: 0;
+    transform: scale(1.32) rotate(-4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-2deg);
+  }
+}
+
+.bin-handle {
+  touch-action: none;
+  user-select: none;
+}
+
+.bin-wobble {
+  animation: binWobble 420ms ease-in-out infinite;
+}
+
+.bin-lid {
+  transform-origin: 8px 11px;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bin-lid--open {
+  transform: rotate(-42deg) translateY(-2px);
+}
+
+.bin-lid--slam {
+  animation: binLidSlam 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bin-shake {
+  animation: binShakeNo 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bin-burp {
+  animation: binBurp 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bin-puff {
+  animation: binPuff 620ms ease-out both;
+}
+
+.bin-fly {
+  animation: binFlyOrbit 11s ease-in-out infinite;
+}
+
+.bin-crumple {
+  animation: binCrumpleArc 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bin-spit {
+  animation: binSpitBack 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bin-stamp {
+  animation: binStampLand 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bin-wobble,
+  .bin-lid--slam,
+  .bin-shake,
+  .bin-burp,
+  .bin-puff,
+  .bin-fly,
+  .bin-crumple,
+  .bin-spit,
+  .bin-stamp {
+    animation: none !important;
+    transition: opacity 150ms ease !important;
+  }
+}
