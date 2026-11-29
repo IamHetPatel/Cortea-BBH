@@ -39,6 +39,7 @@ interface Props {
   leads: Lead[];
   onOpenSettings: () => void;
   onDataChanged: () => Promise<void> | void;
+  onRecordSessionAccusation?: (accusationId?: string) => void;
   onClearLeadSilent: (leadId: string, note: string) => void;
   onInspectEntry: (entryId: string, leadId?: string | null) => void;
   onOpenRequestGate: (lead: Lead) => void;
@@ -181,6 +182,7 @@ export const AutopilotCard: React.FC<Props> = ({
   leads,
   onOpenSettings,
   onDataChanged,
+  onRecordSessionAccusation,
   onClearLeadSilent,
   onInspectEntry,
   onOpenRequestGate,
@@ -331,6 +333,9 @@ export const AutopilotCard: React.FC<Props> = ({
         }
 
         if (res.outcome === 'auto_accused') {
+          if (res.accusation_result?.accusation_id) {
+            onRecordSessionAccusation?.(res.accusation_result.accusation_id);
+          }
           setFeedback({
             ok: true,
             msg: `Autopilot filed accusation for ${res.proposal?.suspect.name || res.entity_name}.`,
@@ -360,6 +365,9 @@ export const AutopilotCard: React.FC<Props> = ({
         document_ids: prop.document_ids,
         reasoning: prop.draft_reasoning,
       });
+      if (res.accusation_id) {
+        onRecordSessionAccusation?.(res.accusation_id);
+      }
       setFeedback({
         ok: res.correct !== false,
         msg:

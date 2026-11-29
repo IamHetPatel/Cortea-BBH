@@ -25,6 +25,10 @@ interface Props {
   initialDocIds: string[];
   assessments: Record<string, PersonAssessment>;
   initialMode: 'dossier' | 'draft';
+  hideApiAccusations: boolean;
+  sessionAccusationIds: string[];
+  onToggleHideApiAccusations: () => void;
+  onRecordSessionAccusation: (accusationId?: string) => void;
   onModeChange?: (mode: 'dossier' | 'draft') => void;
   onInspectEntry: (entryId: string) => void;
   onAccusationsChanged: () => void;
@@ -41,6 +45,10 @@ export const Step4Dossier: React.FC<Props> = ({
   initialDocIds,
   assessments,
   initialMode,
+  hideApiAccusations,
+  sessionAccusationIds,
+  onToggleHideApiAccusations,
+  onRecordSessionAccusation,
   onModeChange,
   onInspectEntry,
   onAccusationsChanged,
@@ -246,6 +254,9 @@ export const Step4Dossier: React.FC<Props> = ({
         document_ids: docList,
         reasoning: reasoning.trim(),
       });
+      if (res.accusation_id) {
+        onRecordSessionAccusation(res.accusation_id);
+      }
       setFeedback({
         ok: res.correct !== false,
         msg: res.message || `Accusation submitted (${res.accusation_id}).`,
@@ -272,9 +283,16 @@ export const Step4Dossier: React.FC<Props> = ({
     }
   };
 
-  const standingCases = accusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
-  const wrongCases = accusations.filter((a) => a.correct === false);
-  const withdrawnCases = accusations.filter((a) => Boolean(a.withdrawn));
+  const visibleAccusations = useMemo(() => {
+    if (!hideApiAccusations) return accusations;
+    const allowed = new Set(sessionAccusationIds);
+    return accusations.filter((a) => allowed.has(a.accusation_id));
+  }, [accusations, hideApiAccusations, sessionAccusationIds]);
+  const hiddenApiCount = accusations.length - visibleAccusations.length;
+
+  const standingCases = visibleAccusations.filter((a) => a.correct === true || (dataset === 'final' && !a.withdrawn));
+  const wrongCases = visibleAccusations.filter((a) => a.correct === false);
+  const withdrawnCases = visibleAccusations.filter((a) => Boolean(a.withdrawn));
   const totalFraudAmount = standingCases.reduce((sum, c) => sum + (c.total_amount || 0), 0);
 
   return (
@@ -353,11 +371,34 @@ export const Step4Dossier: React.FC<Props> = ({
       {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
       {mode === 'dossier' ? (
         <div className="space-y-4">
+          {hideApiAccusations && hiddenApiCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
+              <span>
+                Showing current session results only —{' '}
+                <strong className="font-medium text-stone-800">
+                  {hiddenApiCount} prior API {hiddenApiCount === 1 ? 'accusation' : 'accusations'}
+                </strong>{' '}
+                hidden (Developer Mode).
+              </span>
+              <button
+                type="button"
+                onClick={onToggleHideApiAccusations}
+                className="font-medium text-stone-900 underline decoration-stone-300 underline-offset-2 hover:decoration-stone-900"
+              >
+                Show all API accusations
+              </button>
+            </div>
+          )}
+
           {loadingAcc ? (
             <div className="py-12 text-center text-sm text-stone-500">Loading dossiers...</div>
           ) : standingCases.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-300 bg-white p-12 text-center">
-              <p className="text-sm font-medium text-stone-700">No filed dossiers on {dataset} yet.</p>
+              <p className="text-sm font-medium text-stone-700">
+                {hideApiAccusations && hiddenApiCount > 0
+                  ? `No accusations filed in this session on ${dataset} yet.`
+                  : `No filed dossiers on ${dataset} yet.`}
+              </p>
               <button
                 type="button"
                 onClick={() => {

@@ -30,6 +30,13 @@ async function captureGolden(page: Page, name: string) {
 }
 
 test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
+  test.beforeEach(async ({ page }) => {
+    // Existing golden suite verifies the populated Practice API dossiers, badges & false-accusations view.
+    await page.addInitScript(() => {
+      localStorage.setItem('forensicpulse_hide_api_accusations', 'false');
+    });
+  });
+
   test('01 — Leads Queue: clean goal header, tabs, inline expansion, no modal clutter', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 
@@ -218,6 +225,7 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByRole('menuitem', { name: /Ledger Explorer/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /Company Records/i })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: /Pipeline Inspector/i })).toBeVisible();
+    await expect(page.getByRole('menuitemcheckbox', { name: /Hide API Accusations/i })).toBeVisible();
     await captureGolden(page, '07a-tools-menu');
 
     // Open Dev Pipeline Inspector
@@ -272,6 +280,43 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
     await expect(page.getByText(/Require ≥2 independent document types/i)).toBeVisible();
     await page.getByRole('button', { name: /^Done$/i }).click();
     await expect(page.getByRole('button', { name: /^Start Autopilot$/i })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
+  test('09 — Hides prior API accusations (confirmed & false) by default, toggleable in ⋮ menu', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+
+    // Fresh load with default localStorage -> Hide API Accusations is ON
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+    await expect(page.getByText('0/6 confirmed', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Goal Complete/i)).toHaveCount(0);
+
+    // Fraud Leads tab should NOT show stale API Confirmed badges
+    await page.getByRole('button', { name: /Fraud Leads/i }).click();
+    await expect(page.getByText(/^Confirmed$/)).toHaveCount(0);
+
+    // Dossiers page hides prior confirmed + false accusations and shows clean current-session state
+    await page.goto('/practice/dossier');
+    await expect(page.getByRole('heading', { name: /Filed Dossiers/i })).toBeVisible();
+    await expect(page.getByText(/No accusations filed in this session/i)).toBeVisible();
+    await expect(page.getByText(/Showing current session results only/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: /False Accusations/i })).toHaveCount(0);
+
+    // Open ⋮ menu -> verify Hide API Accusations is ON, then toggle OFF
+    await page.getByRole('button', { name: /Tools and developer menu/i }).click();
+    const hideToggle = page.getByRole('menuitemcheckbox', { name: /Hide API Accusations/i });
+    await expect(hideToggle).toBeVisible();
+    await expect(hideToggle).toHaveAttribute('aria-checked', 'true');
+    await hideToggle.click();
+
+    // Immediately shows all prior API accusations (confirmed + false) everywhere
+    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    await expect(page.getByText(/CASE 01/i)).toBeVisible();
+    await expect(page.getByRole('link', { name: /2 false accusations/i })).toBeVisible();
 
     expect(errors).toEqual([]);
   });

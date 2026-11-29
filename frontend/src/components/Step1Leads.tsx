@@ -42,6 +42,7 @@ interface Props {
   onRestoreCleared: (leadId: string) => void;
   onRefresh: () => void;
   onDataChanged: () => Promise<void> | void;
+  onRecordSessionAccusation?: (accusationId?: string) => void;
   onEditProposalInDraft: (proposal: AccusationProposal) => void;
   onOpenStats: () => void;
   onOpenDossiers: () => void;
@@ -84,6 +85,7 @@ export const Step1Leads: React.FC<Props> = ({
   onRestoreCleared,
   onRefresh,
   onDataChanged,
+  onRecordSessionAccusation,
   onEditProposalInDraft,
   onOpenStats,
   onOpenDossiers,
@@ -193,6 +195,7 @@ export const Step1Leads: React.FC<Props> = ({
         leads={leads}
         onOpenSettings={onOpenSettings}
         onDataChanged={onDataChanged}
+        onRecordSessionAccusation={onRecordSessionAccusation}
         onClearLeadSilent={onClearLeadSilent}
         onInspectEntry={onInspectEntry}
         onOpenRequestGate={onSelectLead}
