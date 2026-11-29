@@ -468,8 +468,8 @@ def _candidates(con: sqlite3.Connection, w: _World, hyp: evidence.Replay, cited:
     person = hyp.person_id
     if person not in w.person_rows:
         w.person_rows[person] = _top_per_type(
-            (tuple(r) for r in con.execute(f"SELECT {_ENTRY_COLS} FROM entry WHERE preparer_id = ?1 OR "
-                                           f"approver_id = ?1 OR employee_id = ?1", (person,))),
+            (tuple(r) for r in con.execute(f"SELECT {_ENTRY_COLS} FROM entry WHERE preparer_id = ? OR "
+                                           f"approver_id = ? OR employee_id = ?", (person, person, person))),
             lambda r: r[5] == person)
     rows = {r[0]: r for r in w.person_rows[person]}
     if hyp.party:

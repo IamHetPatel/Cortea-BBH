@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ForensicPulse</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800;900&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #09090b;
+      --ink: #fafaf9;
+      --muted: #a8a29e;
+      --border: rgba(250, 250, 249, 0.14);
+      --pill-bg: rgba(16, 185, 129, 0.12);
+      --pill-bd: rgba(52, 211, 153, 0.35);
+      --pill-ink: #34d399;
+      --cta-bg: #fafaf9;
+      --cta-ink: #09090b;
+      --orb-1: rgba(16, 185, 129, 0.24);
+      --orb-2: rgba(245, 158, 11, 0.18);
+      --orb-3: rgba(56, 189, 248, 0.12);
+    }
+
+    html[data-theme="light"] {
+      --bg: #fafaf9;
+      --ink: #1c1917;
+      --muted: #57534e;
+      --border: rgba(28, 25, 23, 0.14);
+      --pill-bg: rgba(16, 185, 129, 0.11);
+      --pill-bd: rgba(4, 120, 87, 0.28);
+      --pill-ink: #047857;
+      --cta-bg: #1c1917;
+      --cta-ink: #fafaf9;
+      --orb-1: rgba(16, 185, 129, 0.20);
+      --orb-2: rgba(245, 158, 11, 0.16);
+      --orb-3: rgba(120, 113, 108, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 300ms ease, color 300ms ease;
+    }
+
+    /* Continuous breathing aurora orbs */
+    .aurora {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .orb {
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(90px);
+      will-change: transform;
+    }
+
+    .orb-1 {
+      width: 52vw;
+      height: 52vw;
+      top: -18vw;
+      left: -10vw;
+      background: radial-gradient(circle, var(--orb-1), transparent 65%);
+      animation: drift1 14s ease-in-out infinite alternate;
+    }
+
+    .orb-2 {
+      width: 46vw;
+      height: 46vw;
+      bottom: -16vw;
+      right: -8vw;
+      background: radial-gradient(circle, var(--orb-2), transparent 65%);
+      animation: drift2 17s ease-in-out infinite alternate;
+    }
+
+    .orb-3 {
+      width: 34vw;
+      height: 34vw;
+      top: 32vh;
+      left: 58vw;
+      background: radial-gradient(circle, var(--orb-3), transparent 65%);
+      animation: drift3 20s ease-in-out infinite alternate;
+    }
+
+    @keyframes drift1 {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(8vw, 6vh) scale(1.14); }
+    }
+    @keyframes drift2 {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(-7vw, -8vh) scale(1.18); }
+    }
+    @keyframes drift3 {
+      0% { transform: translate(0, 0) scale(0.95); }
+      100% { transform: translate(-12vw, 6vh) scale(1.12); }
+    }
+
+    /* Continuous forensic network canvas */
+    #network {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    /* Center title stage */
+    .stage {
+      position: relative;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 32px;
+      gap: 24px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      border: 1px solid var(--pill-bd);
+      background: var(--pill-bg);
+      backdrop-filter: blur(12px);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--pill-ink);
+      animation: floatGentle 5s ease-in-out infinite;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--pill-ink);
+      animation: pulse 2s ease-out infinite;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.75); }
+      75% { box-shadow: 0 0 0 10px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+
+    @keyframes floatGentle {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-4px); }
+    }
+
+    /* Animated shimmer title */
+    h1 {
+      font-size: clamp(58px, 9.5vw, 132px);
+      font-weight: 900;
+      letter-spacing: -0.045em;
+      line-height: 0.96;
+      background: linear-gradient(
+        110deg,
+        var(--ink) 0%,
+        var(--ink) 34%,
+        #059669 50%,
+        #d97706 62%,
+        var(--ink) 78%,
+        var(--ink) 100%
+      );
+      background-size: 260% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: titleShimmer 6.5s ease-in-out infinite;
+      user-select: none;
+    }
+
+    @keyframes titleShimmer {
+      0% { background-position: 100% 50%; }
+      50% { background-position: 0% 50%; }
+      100% { background-position: 100% 50%; }
+    }
+
+    .tagline {
+      font-size: clamp(18px, 2.3vw, 28px);
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      color: var(--muted);
+      max-width: 720px;
+    }
+
+    .tagline strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Animated glowing launch button */
+    .launch-wrap {
+      margin-top: 12px;
+      position: relative;
+    }
+
+    .launch-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 32px;
+      border-radius: 999px;
+      background: var(--cta-bg);
+      color: var(--cta-ink);
+      text-decoration: none;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease;
+    }
+
+    .launch-btn:hover {
+      transform: translateY(-3px) scale(1.03);
+      box-shadow: 0 20px 50px rgba(16, 185, 129, 0.28), 0 0 0 1px var(--pill-bd);
+    }
+
+    .arrow {
+      display: inline-block;
+      animation: arrowNudge 1.8s ease-in-out infinite;
+    }
+
+    @keyframes arrowNudge {
+      0%, 100% { transform: translateX(0); }
+      50% { transform: translateX(5px); }
+    }
+
+    /* Subtle corner controls */
+    .corner {
+      position: fixed;
+      right: 24px;
+      bottom: 20px;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .theme-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      backdrop-filter: blur(8px);
+      transition: color 150ms ease, border-color 150ms ease;
+    }
+
+    .theme-btn:hover {
+      color: var(--ink);
+      border-color: var(--pill-bd);
+    }
+  </style>
+</head>
+<body>
+  <div class="aurora">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <canvas id="network"></canvas>
+
+  <main class="stage">
+    <div class="badge">
+      <span class="dot"></span>
+      <span>Cortea · Audit Clue</span>
+    </div>
+
+    <h1>ForensicPulse</h1>
+
+    <p class="tagline">
+      <strong>Find the People.</strong> Prove It. Ask for Less.
+    </p>
+
+    <div class="launch-wrap">
+      <a class="launch-btn" id="launchBtn" href="http://127.0.0.1:8010/practice/leads">
+        <span>Start Live Demo</span>
+        <span class="arrow" aria-hidden="true">→</span>
+      </a>
+    </div>
+  </main>
+
+  <div class="corner">
+    <button id="themeToggle" class="theme-btn" type="button">Light · D</button>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const toggle = document.getElementById('themeToggle');
+      const launch = document.getElementById('launchBtn');
+
+      function syncThemeLabel() {
+        toggle.textContent = root.getAttribute('data-theme') === 'dark' ? 'Light · D' : 'Dark · D';
+      }
+
+      toggle.addEventListener('click', () => {
+        root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+        syncThemeLabel();
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'd' || e.key === 'D') toggle.click();
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          window.location.href = launch.href;
+        }
+      });
+
+      // Continuous animated forensic evidence graph on canvas
+      const canvas = document.getElementById('network');
+      const ctx = canvas.getContext('2d');
+      let w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const mouse = { x: -9999, y: -9999 };
+
+      function resize() {
+        w = window.innerWidth;
+        h = window.innerHeight;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        canvas.style.width = w + 'px';
+        canvas.style.height = h + 'px';
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener('resize', resize);
+      window.addEventListener('mousemove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
+      window.addEventListener('mouseleave', () => { mouse.x = -9999; mouse.y = -9999; });
+      resize();
+
+      const NODE_COUNT = 46;
+      const nodes = Array.from({ length: NODE_COUNT }, (_, i) => ({
+        x: Math.random() * w,
+        y: Math.random() * h,
+        vx: (Math.random() - 0.5) * 0.45,
+        vy: (Math.random() - 0.5) * 0.45,
+        r: Math.random() * 2 + 1.4,
+        accent: i % 5 === 0 ? 'emerald' : (i % 7 === 0 ? 'amber' : 'neutral'),
+      }));
+
+      // Travelling data-flow pulses along active edges
+      const pulses = [];
+      let tick = 0;
+
+      function frame() {
+        tick++;
+        const isDark = root.getAttribute('data-theme') === 'dark';
+        ctx.clearRect(0, 0, w, h);
+
+        for (const n of nodes) {
+          n.x += n.vx;
+          n.y += n.vy;
+          if (n.x < -20) n.x = w + 20;
+          if (n.x > w + 20) n.x = -20;
+          if (n.y < -20) n.y = h + 20;
+          if (n.y > h + 20) n.y = -20;
+
+          const dx = n.x - mouse.x;
+          const dy = n.y - mouse.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 140 && dist > 1) {
+            n.x += (dx / dist) * 0.6;
+            n.y += (dy / dist) * 0.6;
+          }
+        }
+
+        const maxDist = 175;
+        const activeEdges = [];
+        for (let i = 0; i < nodes.length; i++) {
+          for (let j = i + 1; j < nodes.length; j++) {
+            const a = nodes[i], b = nodes[j];
+            const d = Math.hypot(a.x - b.x, a.y - b.y);
+            if (d < maxDist) {
+              const alpha = (1 - d / maxDist) * (isDark ? 0.22 : 0.26);
+              ctx.strokeStyle = isDark
+                ? `rgba(214, 211, 209, ${alpha})`
+                : `rgba(87, 83, 78, ${alpha})`;
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.moveTo(a.x, a.y);
+              ctx.lineTo(b.x, b.y);
+              ctx.stroke();
+              if (activeEdges.length < 40) activeEdges.push([a, b]);
+            }
+          }
+        }
+
+        // Spawn continuous glowing pulses
+        if (tick % 14 === 0 && activeEdges.length > 0 && pulses.length < 18) {
+          const [a, b] = activeEdges[Math.floor(Math.random() * activeEdges.length)];
+          pulses.push({
+            a, b, t: 0,
+            speed: 0.012 + Math.random() * 0.012,
+            color: Math.random() > 0.35
+              ? (isDark ? '#34d399' : '#059669')
+              : (isDark ? '#fbbf24' : '#d97706'),
+          });
+        }
+
+        for (let i = pulses.length - 1; i >= 0; i--) {
+          const p = pulses[i];
+          p.t += p.speed;
+          if (p.t >= 1) { pulses.splice(i, 1); continue; }
+          const px = p.a.x + (p.b.x - p.a.x) * p.t;
+          const py = p.a.y + (p.b.y - p.a.y) * p.t;
+          ctx.beginPath();
+          ctx.fillStyle = p.color;
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 10;
+          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+
+        // Draw nodes
+        for (const n of nodes) {
+          ctx.beginPath();
+          if (n.accent === 'emerald') {
+            ctx.fillStyle = isDark ? 'rgba(52, 211, 153, 0.85)' : 'rgba(4, 120, 87, 0.75)';
+          } else if (n.accent === 'amber') {
+            ctx.fillStyle = isDark ? 'rgba(251, 191, 36, 0.8)' : 'rgba(180, 83, 9, 0.7)';
+          } else {
+            ctx.fillStyle = isDark ? 'rgba(231, 229, 228, 0.45)' : 'rgba(68, 64, 60, 0.35)';
+          }
+          ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      syncThemeLabel();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
