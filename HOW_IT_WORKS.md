@@ -32,6 +32,14 @@ The **⋮ menu** (top right) holds the expert tools: ledger explorer, company re
 
 A lead from the scanner is a **question**. A ticked proof checker case is an **answer**.
 
+**How the next document request is chosen** (the auto-loader and the "next document" proposal):
+1. **Close a case first.** If a case already shows the act (S1) and a contradiction (S3) but not that the money
+   reached the person (S2), request that person's own payroll entry. It returns their personnel file (home address,
+   payroll account, household), which is compared with the account, address or owner the money went to. A match
+   completes the case; no match leaves it open, and that person is not checked again.
+2. **Otherwise open a new lead**, one entry per suspect, strongest first.
+3. The loop pauses when a request completes a case, so a person reviews it and files.
+
 ---
 
 ## The five proof boxes
