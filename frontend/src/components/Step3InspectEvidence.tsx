@@ -142,7 +142,11 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   }, [staffList]);
 
   useEffect(() => {
-    if (!entryId) return;
+    if (!entryId) {
+      setDetail(null);
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     setError(null);

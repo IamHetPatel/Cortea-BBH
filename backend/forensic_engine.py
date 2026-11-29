@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,60 @@ class ForensicEngine:
         }
         self._load_lookups()
         self._parse_policy_thresholds()
+        self._dates = self._infer_date_window()
+
+    def _infer_date_window(self) -> dict[str, str]:
+        """Infer fiscal close, post-close, baseline months, and Q4 bounds dynamically from the ledger."""
+        row = self.con.execute("SELECT MIN(posting_date), MAX(posting_date) FROM entries").fetchone()
+        if not row or not row[0] or not row[1]:
+            return {
+                "min_date": "2025-01-01",
+                "max_date": "2026-01-31",
+                "baseline_start_ym": "2025-01",
+                "baseline_end_ym": "2025-11",
+                "close_ym": "2025-12",
+                "post_close_ym": "2026-01",
+                "post_close_start": "2026-01-01",
+                "period_end_start": "2025-12-15",
+                "period_end_end": "2025-12-31",
+                "late_close_start": "2025-12-20",
+                "q4_start": "2025-10-01",
+            }
+        min_d: date = row[0] if isinstance(row[0], date) else date.fromisoformat(str(row[0])[:10])
+        max_d: date = row[1] if isinstance(row[1], date) else date.fromisoformat(str(row[1])[:10])
+        span_months = (max_d.year - min_d.year) * 12 + (max_d.month - min_d.month) + 1
+        if span_months >= 13:
+            # 13+ month ledger: final month is the post-close window (e.g. Jan 2026), preceding month is fiscal close (Dec 2025)
+            post_close_start = max_d.replace(day=1)
+            close_end = post_close_start - timedelta(days=1)
+        else:
+            close_end = max_d
+            post_close_start = max_d + timedelta(days=1)
+
+        close_first = close_end.replace(day=1)
+        baseline_end = close_first - timedelta(days=1)
+        period_end_start = close_end - timedelta(days=16)
+        late_close_start = close_end - timedelta(days=11)
+        # Q4 starts 2 months prior to close_first (e.g., Dec -> Oct 1)
+        q4_year, q4_month = close_first.year, close_first.month - 2
+        if q4_month <= 0:
+            q4_year -= 1
+            q4_month += 12
+        q4_start = date(q4_year, q4_month, 1)
+
+        return {
+            "min_date": min_d.isoformat(),
+            "max_date": max_d.isoformat(),
+            "baseline_start_ym": min_d.strftime("%Y-%m"),
+            "baseline_end_ym": baseline_end.strftime("%Y-%m"),
+            "close_ym": close_end.strftime("%Y-%m"),
+            "post_close_ym": post_close_start.strftime("%Y-%m"),
+            "post_close_start": post_close_start.isoformat(),
+            "period_end_start": period_end_start.isoformat(),
+            "period_end_end": close_end.isoformat(),
+            "late_close_start": late_close_start.isoformat(),
+            "q4_start": q4_start.isoformat(),
+        }
 
     def _parse_policy_thresholds(self) -> None:
         """Dynamically parse policy thresholds from records/policy/POL-*.html and authority_matrix."""
@@ -1054,11 +1109,20 @@ class ForensicEngine:
         return leads
 
     # ------------------------------------------------------------------
-    # 4. Split Purchases / Structuring Just Below Approval Thresholds ($5k, $10k, $25k, $50k)
+    # 4. Split Purchases / Structuring Just Below Dynamic Approval Thresholds
     # ------------------------------------------------------------------
     def _detect_split_purchases(self) -> list[dict[str, Any]]:
+        parsed_tiers = list(self._policy_thresholds.get("authority_tiers") or [])  # type: ignore[arg-type]
+        goods_lim = float(self._policy_thresholds.get("goods_auto_match_limit", 25000.0))
+        tiers = sorted({float(t) for t in parsed_tiers if 1000.0 <= float(t) <= 100000.0} | {goods_lim})
+        if not tiers:
+            tiers = [5000.0, 10000.0, 25000.0, 50000.0]
+        when_clauses = "\n                        ".join(
+            f"WHEN amount BETWEEN {round(t * 0.85, 2)} AND {round(t - 0.01, 2)} THEN {int(round(t))}"
+            for t in tiers[:6]
+        )
         rows = self.con.execute(
-            """
+            f"""
             WITH ap AS (
                 SELECT
                     entry_id,
@@ -1073,10 +1137,7 @@ class ForensicEngine:
             near_thresh AS (
                 SELECT *,
                     CASE
-                        WHEN amount BETWEEN 4200 AND 4999.99 THEN 5000
-                        WHEN amount BETWEEN 8500 AND 9999.99 THEN 10000
-                        WHEN amount BETWEEN 22000 AND 24999.99 THEN 25000
-                        WHEN amount BETWEEN 44000 AND 49999.99 THEN 50000
+                        {when_clauses}
                         ELSE 0
                     END AS threshold
                 FROM ap
@@ -1540,8 +1601,9 @@ class ForensicEngine:
     # 8. Period-End Revenue Stuffing & Post-Close Reversals (Dec -> Jan Credit Notes)
     # ------------------------------------------------------------------
     def _detect_period_end_revenue_reversals(self) -> list[dict[str, Any]]:
+        dw = self._dates
         rows = self.con.execute(
-            """
+            f"""
             WITH sales_lines AS (
                 SELECT
                     entry_id,
@@ -1550,7 +1612,7 @@ class ForensicEngine:
                     memo,
                     TRIM(REGEXP_EXTRACT(memo, '^(.*?)\\s+(?:inv|credit note|CN)\\s+', 1)) AS customer_raw,
                     REGEXP_EXTRACT(memo, 'SR\\s+(\\d+)', 1) AS sales_rep_no,
-                    SUM(CASE WHEN account_clean LIKE 'SERVICE REVENUE%' THEN credit - debit ELSE 0 END) AS net_rev,
+                    SUM(CASE WHEN account_clean LIKE '%REVENUE%' THEN credit - debit ELSE 0 END) AS net_rev,
                     ANY_VALUE(preparer) AS preparer,
                     ANY_VALUE(approver) AS approver
                 FROM ledger
@@ -1559,11 +1621,11 @@ class ForensicEngine:
             ),
             jan_cn AS (
                 SELECT * FROM sales_lines
-                WHERE net_rev < -100 AND posting_date >= DATE '2026-01-01'
+                WHERE net_rev < -100 AND posting_date >= DATE '{dw['post_close_start']}'
             ),
             dec_sales AS (
                 SELECT * FROM sales_lines
-                WHERE net_rev > 100 AND posting_date BETWEEN DATE '2025-12-15' AND DATE '2025-12-31'
+                WHERE net_rev > 100 AND posting_date BETWEEN DATE '{dw['period_end_start']}' AND DATE '{dw['period_end_end']}'
             )
             SELECT
                 COALESCE(NULLIF(j.sales_rep_no, ''), d.sales_rep_no, 'UNKNOWN') AS rep_no,
@@ -1600,7 +1662,7 @@ class ForensicEngine:
                     "score": min(96, 84 + cn_cnt * 2),
                     "materiality": float(rev_amt or 0),
                     "description": (
-                        f"{cn_cnt} January 2026 credit note(s) totaling ${rev_amt:,.2f} reversed late-December 2025 sales "
+                        f"{cn_cnt} post-close ({dw['post_close_ym']}) credit note(s) totaling ${rev_amt:,.2f} reversed period-end ({dw['close_ym']}) sales "
                         f"associated with {name} (#{rep_no}, {staff.get('title', 'Sales')}). Customers: {', '.join(c for c in custs[:5] if c)}. "
                         f"Classic cutoff / channel stuffing / premature billing scheme (check POL-REV & billing hold release logs!)."
                     ),
@@ -1617,14 +1679,15 @@ class ForensicEngine:
     # 9. Unshipped Revenue / Late-December Sales Spike by Sales Rep
     # ------------------------------------------------------------------
     def _detect_unshipped_or_spike_revenue(self) -> list[dict[str, Any]]:
+        dw = self._dates
         rows = self.con.execute(
-            """
+            f"""
             WITH rep_month AS (
                 SELECT
                     REGEXP_EXTRACT(memo, 'SR\\s+(\\d+)', 1) AS rep_no,
                     STRFTIME(posting_date, '%Y-%m') AS ym,
                     COUNT(DISTINCT entry_id) AS inv_cnt,
-                    ROUND(SUM(CASE WHEN account_clean LIKE 'SERVICE REVENUE%' THEN credit - debit ELSE 0 END), 2) AS net_rev
+                    ROUND(SUM(CASE WHEN account_clean LIKE '%REVENUE%' THEN credit - debit ELSE 0 END), 2) AS net_rev
                 FROM ledger
                 WHERE source = 'Sales' AND memo LIKE '%SR %'
                 GROUP BY rep_no, ym
@@ -1632,9 +1695,9 @@ class ForensicEngine:
             rep_base AS (
                 SELECT
                     rep_no,
-                    AVG(CASE WHEN ym BETWEEN '2025-01' AND '2025-11' THEN net_rev END) AS avg_m1_11,
-                    SUM(CASE WHEN ym = '2025-12' THEN net_rev ELSE 0 END) AS dec_rev,
-                    SUM(CASE WHEN ym = '2026-01' THEN net_rev ELSE 0 END) AS jan_rev
+                    AVG(CASE WHEN ym BETWEEN '{dw['baseline_start_ym']}' AND '{dw['baseline_end_ym']}' THEN net_rev END) AS avg_m1_11,
+                    SUM(CASE WHEN ym = '{dw['close_ym']}' THEN net_rev ELSE 0 END) AS dec_rev,
+                    SUM(CASE WHEN ym = '{dw['post_close_ym']}' THEN net_rev ELSE 0 END) AS jan_rev
                 FROM rep_month
                 GROUP BY rep_no
             )
@@ -1656,13 +1719,13 @@ class ForensicEngine:
             staff = self._staff_by_empno.get(rep_no, {})
             name = staff.get("name", f"Sales Rep #{rep_no}")
             pid = staff.get("person_id", "")
-            # Grab top Dec 2025 sales entries for this rep
+            # Grab top period-end sales entries for this rep
             top_dec = [
                 r[0]
                 for r in self.con.execute(
-                    """
+                    f"""
                     SELECT entry_id FROM entries
-                    WHERE source = 'Sales' AND memo LIKE ? AND posting_date BETWEEN DATE '2025-12-15' AND DATE '2025-12-31'
+                    WHERE source = 'Sales' AND memo LIKE ? AND posting_date BETWEEN DATE '{dw['period_end_start']}' AND DATE '{dw['period_end_end']}'
                     ORDER BY total_debit DESC LIMIT 20
                     """,
                     [f"%SR {rep_no}%"],
@@ -1672,14 +1735,14 @@ class ForensicEngine:
                 {
                     "lead_id": _lead_id("dec_revenue_spike", rep_no),
                     "category": "period_end_revenue",
-                    "title": f"December sales spike ({ratio}x normal): {name} (${dec_r:,.2f} vs ${avg_r:,.2f}/mo avg)",
+                    "title": f"Period-end ({dw['close_ym']}) sales spike ({ratio}x normal): {name} (${dec_r:,.2f} vs ${avg_r:,.2f}/mo avg)",
                     "severity": "high",
                     "score": min(92, int(74 + ratio * 6)),
                     "materiality": round(dec_r - avg_r, 2),
                     "description": (
-                        f"Sales rep {name} (#{rep_no}, {staff.get('title', '')}) booked ${dec_r:,.2f} in Dec 2025 "
-                        f"({ratio}x Jan–Nov average of ${avg_r:,.2f}/mo; Jan 2026 net revenue: ${jan_r:,.2f}). "
-                        f"Inspect late-Dec invoices for premature shipment release / bill-and-hold / fake sales."
+                        f"Sales rep {name} (#{rep_no}, {staff.get('title', '')}) booked ${dec_r:,.2f} in {dw['close_ym']} "
+                        f"({ratio}x prior baseline average of ${avg_r:,.2f}/mo; post-close {dw['post_close_ym']} net revenue: ${jan_r:,.2f}). "
+                        f"Inspect period-end invoices for premature shipment release / bill-and-hold / fake sales."
                     ),
                     "involved_entities": {"person_id": pid, "employee_no": rep_no, "name": name},
                     "declared_disclosure": self._disclosures_by_person.get(pid),
@@ -2491,26 +2554,27 @@ class ForensicEngine:
             if not tight_covenants:
                 continue
 
-            # Measure late-Q4 capitalization & late-Dec manual revenue that could have pushed EBITDA over the line
+            # Measure late-Q4 capitalization & period-end manual revenue that could have pushed EBITDA over the line
+            dw = self._dates
             capex_row = self.con.execute(
-                """
+                f"""
                 SELECT COUNT(*), ROUND(COALESCE(SUM(debit), 0), 2), LIST(entry_id ORDER BY debit DESC)
                 FROM ledger
                 WHERE account_clean LIKE 'FIXED ASSET%'
                   AND debit > 0
-                  AND posting_date >= DATE '2025-10-01'
+                  AND posting_date >= DATE '{dw['q4_start']}'
                   AND memo NOT ILIKE 'Opening balances%'
                   AND (source = 'General' OR memo ILIKE '%reclass%' OR memo ILIKE '%repair%' OR memo ILIKE '%maint%' OR memo ILIKE '%capital%')
                 """
             ).fetchone()
             late_rev_row = self.con.execute(
-                """
+                f"""
                 SELECT COUNT(DISTINCT entry_id), ROUND(COALESCE(SUM(credit - debit), 0), 2),
                        LIST(DISTINCT entry_id)
                 FROM ledger
                 WHERE source = 'Sales'
                   AND account_clean LIKE '%REVENUE%'
-                  AND posting_date BETWEEN DATE '2025-12-20' AND DATE '2025-12-31'
+                  AND posting_date BETWEEN DATE '{dw['late_close_start']}' AND DATE '{dw['period_end_end']}'
                   AND preparer != 'SYSTEM'
                 """
             ).fetchone()
