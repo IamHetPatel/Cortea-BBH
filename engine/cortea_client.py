@@ -4,7 +4,7 @@ Usage: python3 engine/cortea_client.py --live practice GJ-2025-0000006 [more ids
 One entry per request so each response maps documents to exactly one entry.
 Never re-requests an entry already in the cache (each ID costs 1 unit every time).
 """
-import hashlib, json, os, pathlib, sys, time, urllib.request, urllib.error
+import hashlib, json, os, pathlib, re, sys, time, urllib.request, urllib.error
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BASE = "https://audit-clue.exe.xyz"
@@ -58,21 +58,19 @@ def cache_dir(dataset):
 
 def pbc(dataset, entry):
     """Request one entry's documents. Returns the cached response if we hold it."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", str(entry)):
+        raise ValueError(f"not an entry number: {entry!r}")     # an entry number names the cache file below
     d = cache_dir(dataset)
     f = d / f"{entry}.json"
-    base_dir = (ROOT / "data").resolve()
-    f_resolved = f.resolve()
-    try:
-        f_resolved.relative_to(base_dir)
-    except ValueError:
-        raise Exception("Invalid file path")
-    if f_resolved.exists():
-        return json.loads(f_resolved.read_text()), False
+    if f.resolve().parent != d.resolve():
+        raise ValueError(f"cache path leaves its folder: {f}")
+    if f.exists():
+        return json.loads(f.read_text()), False
     key = hashlib.sha256(f"{dataset}|{entry}".encode()).hexdigest()
     status, resp, _ = _call("POST", f"/api/{dataset}/pbc", {"transaction_ids": [entry]},
                             {"Idempotency-Key": key})
     resp["_http_status"] = status
-    f_resolved.write_text(json.dumps(resp, indent=1))
+    f.write_text(json.dumps(resp, indent=1))
     for doc in resp.get("documents", []):
         out = d / "docs" / f"{doc['document_id']}__{doc['filename'].replace('/', '_')}"
         if not out.exists():

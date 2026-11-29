@@ -130,6 +130,7 @@ ROLES_HEADING = "Other people on these entries"
 VERDICT_TEXT = {"did_their_job": "did their job", "cleared": "cleared", "open": "still open"}
 # =====================================================================================
 
+_SAFE_CACHE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # cache file names: content hashes
 Transport = Callable[[str, dict], dict]        # (model, request body) -> response JSON
 
 
@@ -155,7 +156,6 @@ def api_key() -> str:
 
 def http_transport(model: str, body: dict) -> dict:
     """POST one generateContent request; retry on 429, 5xx and network errors."""
-    import re
     if not re.fullmatch(r"[A-Za-z0-9._-]+", model) or model in (".", ".."):
         raise LLMError("Invalid model name")
     url = f"{CONFIG['api_base']}/models/{model}:generateContent"
@@ -230,17 +230,18 @@ def _cache_read(path: pathlib.Path) -> dict:
 
 
 def _cache_write(path: pathlib.Path, data: dict) -> None:
-    """Write a cache file atomically."""
-    base_dir = db.ROOT / "data"
-    base_real = os.path.realpath(base_dir)
-    target_real = os.path.realpath(path)
-    if os.path.commonpath([base_real, target_real]) != base_real:
-        raise Exception("Invalid file path")
+    """Write a cache file atomically.
+
+    The file must sit directly inside its cache folder under a plain name (the cache key is a content hash), so no
+    name can climb out of the folder. The folder itself is the caller's choice (data/<dataset>/llm_cache, or a test's
+    temporary folder).
+    """
+    if not _SAFE_CACHE_NAME.fullmatch(path.name):
+        raise LLMError(f"unsafe cache file name: {path.name!r}")
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(path.parent):
+        raise LLMError(f"cache path leaves its folder: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp_real = os.path.realpath(tmp)
-    if os.path.commonpath([base_real, tmp_real]) != base_real:
-        raise Exception("Invalid file path")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
 

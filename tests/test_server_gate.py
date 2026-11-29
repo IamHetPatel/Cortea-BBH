@@ -207,6 +207,27 @@ class ReceiptSecondReadingTest(unittest.TestCase):
         self.assertIsNone(self.analyzer([]).__class__._receipt_total(self.analyzer([]), doc, "TOTAL 272.09"))
         self.assertIsNone(self.analyzer([227.09])._receipt_total(doc, "TOTAL 272.09"))   # misread digit: not trusted
 
+
+class CachePathTest(unittest.TestCase):
+    """Aikido autofix (file inclusion), corrected: names are checked, the cache folder stays the caller's choice."""
+
+    def test_engine_client_refuses_entry_numbers_that_are_paths(self) -> None:
+        from engine import cortea_client
+
+        for bad in ("../../etc/passwd", "GJ/../x", "", "a" * 80):
+            with self.assertRaises(ValueError):
+                cortea_client.pbc("practice", bad)
+
+    def test_llm_cache_accepts_any_folder_but_no_path_in_the_name(self) -> None:
+        from engine import llm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            llm._cache_write(Path(tmp) / "ab12cd.json", {"ok": 1})            # a test's own folder works
+            self.assertTrue((Path(tmp) / "ab12cd.json").exists())
+            for bad in (".hidden", "a b.json"):
+                with self.assertRaises(llm.LLMError):
+                    llm._cache_write(Path(tmp) / bad, {"x": 1})
+
 class KillSwitchTest(unittest.TestCase):
     def test_ui_value_is_kept_across_restarts_and_env_forces_it_on(self) -> None:
         from backend.config import Settings
