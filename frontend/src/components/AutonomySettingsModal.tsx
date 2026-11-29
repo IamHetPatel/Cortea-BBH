@@ -63,11 +63,11 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
       <div
         role="dialog"
         aria-label="Autonomy Settings"
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-stone-200 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-stone-100 text-stone-800">
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -90,7 +90,7 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
         </div>
 
         {/* Body */}
-        <div className="space-y-4 p-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
           {/* 3 Autonomy Mode Cards */}
           <div className="space-y-2.5" role="radiogroup" aria-label="Autonomy level">
             {MODES.map((m) => {
@@ -182,7 +182,7 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-stone-100 bg-stone-50/50 px-5 py-3">
+        <div className="flex shrink-0 items-center justify-between border-t border-stone-100 bg-stone-50/50 px-5 py-3">
           <span className="text-xs text-stone-500">Saved locally · applies immediately</span>
           <button
             type="button"
