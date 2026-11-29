@@ -63,17 +63,25 @@ class DatasetStore:
         self.ledger_path = self._resolve_ledger_path()
         base = settings.audit_clue_base_url.rstrip("/")
         downloaded = []
-        with httpx.Client(timeout=180.0, follow_redirects=True) as client:
-            if not self.ledger_path.exists():
-                r = client.get(f"{base}/api/{self.dataset}/downloads/ledger")
-                r.raise_for_status()
-                self.ledger_path.write_bytes(r.content)
-                downloaded.append("ledger")
-            if not self.records_zip.exists() and not (self.records_dir / "index.csv").exists():
-                r = client.get(f"{base}/api/{self.dataset}/downloads/records")
-                r.raise_for_status()
-                self.records_zip.write_bytes(r.content)
-                downloaded.append("records")
+        needs_ledger = not self.ledger_path.exists()
+        needs_records = not self.records_zip.exists() and not (self.records_dir / "index.csv").exists()
+        if (needs_ledger or needs_records) and settings.block_api_requests:
+            raise RuntimeError(
+                "Blocked outbound Audit Clue API download: Developer Mode 'Block All API Requests' is ON. "
+                "Disable it in the ⋮ menu to download dataset files."
+            )
+        if needs_ledger or needs_records:
+            with httpx.Client(timeout=180.0, follow_redirects=True) as client:
+                if needs_ledger:
+                    r = client.get(f"{base}/api/{self.dataset}/downloads/ledger")
+                    r.raise_for_status()
+                    self.ledger_path.write_bytes(r.content)
+                    downloaded.append("ledger")
+                if needs_records:
+                    r = client.get(f"{base}/api/{self.dataset}/downloads/records")
+                    r.raise_for_status()
+                    self.records_zip.write_bytes(r.content)
+                    downloaded.append("records")
         if self.records_zip.exists() and not (self.records_dir / "index.csv").exists():
             self.records_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(self.records_zip, "r") as zf:

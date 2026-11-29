@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"
     data_dir: Path = ROOT_DIR / "data"
+    block_api_requests: bool = False
 
     def model_post_init(self, __context: object) -> None:
         if not self.audit_clue_token and self.cortea_token:

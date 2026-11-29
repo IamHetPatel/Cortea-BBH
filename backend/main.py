@@ -102,6 +102,10 @@ class AutopilotStepBody(BaseModel):
     exclude_lead_ids: list[str] = Field(default_factory=list)
 
 
+class BlockApiBody(BaseModel):
+    blocked: bool
+
+
 # ------------------------------------------------------------------
 # Core Status & Dataset Sync
 # ------------------------------------------------------------------
@@ -148,8 +152,16 @@ def get_status() -> dict[str, Any]:
         "team": "ForensicPulse",
         "api_base": settings.audit_clue_base_url,
         "token_configured": bool(settings.audit_clue_token),
+        "block_api_requests": bool(settings.block_api_requests),
         "datasets": datasets,
     }
+
+
+@app.post("/api/dev/block-api")
+def set_block_api_requests(body: BlockApiBody) -> dict[str, Any]:
+    """Toggle strict outbound Audit Clue API kill switch so zero requests can leave the backend."""
+    settings.block_api_requests = bool(body.blocked)
+    return {"block_api_requests": settings.block_api_requests}
 
 
 @app.post("/api/datasets/{dataset}/sync")

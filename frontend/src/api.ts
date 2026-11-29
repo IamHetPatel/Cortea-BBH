@@ -48,6 +48,12 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getStatus: () => apiFetch<SystemStatus>('/api/status'),
 
+  setBlockApiRequests: (blocked: boolean) =>
+    apiFetch<{ block_api_requests: boolean }>('/api/dev/block-api', {
+      method: 'POST',
+      body: JSON.stringify({ blocked }),
+    }),
+
   syncDataset: (ds: DatasetName, rebuild = false) =>
     apiFetch<{ sync: any; elapsed_seconds: number; overview: OverviewData }>(
       `/api/datasets/${ds}/sync?rebuild=${rebuild}`,

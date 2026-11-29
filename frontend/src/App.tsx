@@ -10,6 +10,7 @@ import {
   Monitor,
   MoreVertical,
   Play,
+  ShieldOff,
   SlidersHorizontal,
 } from 'lucide-react';
 import { api } from './api';
@@ -55,6 +56,7 @@ const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
 
 const AUTONOMY_STORAGE_KEY = 'forensicpulse_autonomy_settings';
 const HIDE_API_ACCUSATIONS_KEY = 'forensicpulse_hide_api_accusations';
+const BLOCK_API_REQUESTS_KEY = 'forensicpulse_block_api_requests';
 
 const STEPS: { num: StepNum; label: string }[] = [
   { num: 1, label: 'Leads' },
@@ -159,6 +161,30 @@ export const App: React.FC = () => {
       return next;
     });
   }, []);
+
+  const [blockApiRequests, setBlockApiRequests] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(BLOCK_API_REQUESTS_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleBlockApiRequests = useCallback(async () => {
+    const next = !blockApiRequests;
+    setBlockApiRequests(next);
+    try {
+      localStorage.setItem(BLOCK_API_REQUESTS_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const res = await api.setBlockApiRequests(next);
+      setBlockApiRequests(Boolean(res.block_api_requests));
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, [blockApiRequests]);
 
   const sessionAccKey = `forensicpulse_session_accusations_${dataset}`;
   const [sessionAccusationIds, setSessionAccusationIds] = useState<string[]>(() => {
@@ -282,8 +308,20 @@ export const App: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
+      let savedBlocked = false;
+      try {
+        savedBlocked = localStorage.getItem(BLOCK_API_REQUESTS_KEY) === 'true';
+      } catch {
+        // ignore storage errors
+      }
+      if (savedBlocked) {
+        await api.setBlockApiRequests(true);
+      }
       const st = await api.getStatus();
       setStatus(st);
+      if (typeof st.block_api_requests === 'boolean') {
+        setBlockApiRequests(st.block_api_requests);
+      }
       if (!st.datasets[ds]?.ready) {
         setOverview(null);
         setLeads([]);
@@ -579,6 +617,22 @@ export const App: React.FC = () => {
 
           {/* Right: Goal Counter + Quiet Utility Drawers */}
           <div className="flex items-center gap-2">
+            {blockApiRequests && (
+              <InfoTooltip
+                align="right"
+                position="bottom"
+                content="Outbound Audit Clue API requests are strictly blocked on the backend (0 live requests can be sent). Click or open the ⋮ menu to re-enable."
+              >
+                <button
+                  type="button"
+                  onClick={toggleBlockApiRequests}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 transition hover:bg-rose-100"
+                >
+                  <ShieldOff className="h-3.5 w-3.5" />
+                  <span>API Blocked</span>
+                </button>
+              </InfoTooltip>
+            )}
             {(dsStatus?.usage || overview?.usage) && (
               <InfoTooltip
                 align="right"
@@ -763,6 +817,33 @@ export const App: React.FC = () => {
                       }`}
                     >
                       {hideApiAccusations ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={blockApiRequests}
+                    onClick={toggleBlockApiRequests}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <ShieldOff className={`h-3.5 w-3.5 ${blockApiRequests ? 'text-rose-700' : 'text-stone-700'}`} />
+                      <div>
+                        <div className="font-medium text-stone-900">Block All API Requests</div>
+                        <div className="text-[11px] text-stone-400">
+                          {blockApiRequests ? '0 outbound requests allowed' : 'Live API calls enabled'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        blockApiRequests
+                          ? 'bg-rose-700 text-white'
+                          : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {blockApiRequests ? 'ON' : 'OFF'}
                     </span>
                   </button>
 

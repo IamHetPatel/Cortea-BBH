@@ -320,4 +320,36 @@ test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('10 — Developer Option: Block All API Requests blocks outbound API calls with 423 & shows header pill', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+
+    // Open ⋮ menu and turn Block All API Requests ON
+    await page.getByRole('button', { name: /Tools and developer menu/i }).click();
+    const blockToggle = page.getByRole('menuitemcheckbox', { name: /Block All API Requests/i });
+    await expect(blockToggle).toBeVisible();
+    await expect(blockToggle).toHaveAttribute('aria-checked', 'false');
+    await blockToggle.click();
+
+    // Header pill appears immediately
+    await expect(page.getByRole('button', { name: /API Blocked/i })).toBeVisible();
+
+    // Verify backend actually blocks an uncached PBC request with HTTP 423 Locked
+    const pbcRes = await page.request.post('/api/datasets/practice/pbc', {
+      data: { transaction_ids: ['GJ-2025-9999999'] },
+    });
+    expect(pbcRes.status()).toBe(423);
+    expect(await pbcRes.text()).toContain('Block All API Requests');
+
+    // Toggle back OFF via the header pill so backend state is clean
+    await page.getByRole('button', { name: /API Blocked/i }).click();
+    await expect(page.getByRole('button', { name: /API Blocked/i })).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
 });

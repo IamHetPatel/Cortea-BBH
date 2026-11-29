@@ -25,6 +25,7 @@ export interface SystemStatus {
   team: string;
   api_base: string;
   token_configured: boolean;
+  block_api_requests?: boolean;
   datasets: Record<DatasetName, DatasetStatus>;
 }
 
