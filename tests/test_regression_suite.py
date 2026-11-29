@@ -773,7 +773,9 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
         """Every document with suspicious or exculpatory evidence returns grounded line highlights."""
         r_fraud = self.http.get("/api/datasets/practice/entries/GJ-2025-0010262")
         self.assertEqual(r_fraud.status_code, 200)
-        fraud_docs = r_fraud.json()["documents"]
+        # only the entry's own paperwork: cross-referenced documents from other entries carry their own highlights,
+        # and on a machine that never fetched this entry they are all that comes back
+        fraud_docs = [d for d in r_fraud.json()["documents"] if not d.get("cross_referenced")]
         if fraud_docs:
             docs_with_fraud_hl = [
                 d for d in fraud_docs if any(h["severity"] == "fraud" for h in (d.get("highlights") or []))
@@ -791,7 +793,7 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
 
         r_clean = self.http.get("/api/datasets/practice/entries/GJ-2025-0032522")
         self.assertEqual(r_clean.status_code, 200)
-        clean_docs = r_clean.json()["documents"]
+        clean_docs = [d for d in r_clean.json()["documents"] if not d.get("cross_referenced")]
         if clean_docs:
             docs_with_cleared_hl = [
                 d for d in clean_docs if any(h["severity"] == "cleared" for h in (d.get("highlights") or []))

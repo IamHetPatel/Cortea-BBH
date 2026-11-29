@@ -593,7 +593,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
     )
 
     # Pull in any cross-referenced cached documents mentioned by smoking guns, verdict checks, or the 5-slot engine
-    # (e.g., personnel_file-p-00105 matching a payee bank account's home address) so the auditor can open them directly.
+    # (e.g., the personnel file whose home address matches a payee bank account's address) so the auditor can open them directly.
     cached_by_id = {d["document_id"]: d for d in all_cached}
     existing_doc_ids = {ad["document_id"] for ad in analyzed_docs}
     cross_refs: dict[str, str] = {}
