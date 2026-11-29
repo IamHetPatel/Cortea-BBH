@@ -120,6 +120,10 @@ CONFIG: Dict[str, float] = {
     # (2) wires to unlisted payees
     "wire_min_repeats": 2,         # payees paid fewer times are only written when self-approved;
                                    # also the self-approved count that makes the strong kind
+    "sole_preparer_min_wires": 5,  # a payee needs this many wires before "one person prepared all of them" counts
+    "sole_preparer_listed_max": 0.05,  # ... and it is unusual only when at most this share of LISTED payees with
+                                   # that many wires have a single preparer (measured on the free ledger each run).
+                                   # Then a wire processor who alone pays an unlisted payee is not "routine".
     # (4) expenses
     "cliff_min_population": 100,   # fewer claims than this: no cliff search
     "cliff_window": 0.05,          # windows are [T*(1-w), T) below and [T, T*(1+w)) above
@@ -465,6 +469,15 @@ def detect_unlisted_wires(ctx: Ctx) -> List[Lead]:
         if r["party_name"].strip().casefold() not in listed:
             by_payee[r["party_name"]].append(r)
     all_preparers = {p for k in WIRE_KINDS for p in ctx._prep[k]}
+    # Baseline from the free ledger: how often does one person prepare EVERY wire to a listed (real) payee?
+    min_sole = int(CONFIG["sole_preparer_min_wires"])
+    listed_preps: Dict[str, Counter] = defaultdict(Counter)
+    for r in ctx.rows(WIRE_KINDS, "party_name, preparer_id", "AND party_name IS NOT NULL"):
+        if r["party_name"].strip().casefold() in listed and r["preparer_id"]:
+            listed_preps[r["party_name"]][r["preparer_id"]] += 1
+    judged = [c for c in listed_preps.values() if sum(c.values()) >= min_sole]
+    sole_rate = (sum(1 for c in judged if len(c) == 1) / len(judged)) if len(judged) >= 10 else None
+    sole_is_unusual = sole_rate is not None and sole_rate <= CONFIG["sole_preparer_listed_max"]
     leads: List[Lead] = []
     one_off = 0
     for payee, rows in sorted(by_payee.items()):
@@ -495,11 +508,16 @@ def detect_unlisted_wires(ctx: Ctx) -> List[Lead]:
         if top and top_n / n >= CONFIG["dominant_share"] and len(all_preparers) > 1:
             share = max(ctx.preparer_share(k, top) for k in WIRE_KINDS)
             role_bound = any(ctx.preparer_is_processor(k, top) for k in WIRE_KINDS)
+            sole = top_n == n and n >= min_sole and sole_is_unusual
+            if sole:
+                role_bound = False   # processors share real payees' wires; nobody owns a listed payee alone
             kind = ROLE_BOUND_PREPARER if role_bound else "sole_preparer_unlisted_payee"
+            baseline = (f"; only {sole_rate:.0%} of {len(judged)} listed payees with {min_sole}+ wires have a single"
+                        f" preparer" if sole and sole_rate is not None else "")
             leads.append(_lead(name, top, target, kind, "free:unlisted_payee:sole_preparer",
                                f"alone prepared {top_n} of {n} wires ({money(total)}) to a payee in no supplier or "
                                f"customer list; prepares {share:.0%} of all wires"
-                               f"{' (routine role)' if role_bound else ''}; {who}",
+                               f"{' (routine role)' if role_bound else ''}{baseline}; {who}",
                                [r["entry_number"] for r in rows if r["preparer_id"] == top], n))
         else:
             leads.append(_lead(name, placeholder(payee), target, "unlisted_payee_wires", "free:unlisted_payee",
@@ -1054,6 +1072,17 @@ def run_detectors(con: sqlite3.Connection, only: Optional[Sequence[str]] = None,
 def write_leads(con: sqlite3.Connection, leads: Iterable[Lead]) -> Tuple[int, int]:
     """Store leads as hypotheses and free evidence rows; return (new rows, rows already there)."""
     new = old = 0
+    leads = list(leads)
+    # A pattern's group_key names one pattern. When a rule now classifies it differently (e.g. no longer "routine"),
+    # the new kind replaces the old free row instead of both counting.
+    kinds_now: Dict[Tuple[int, str], Set[str]] = defaultdict(set)
+    for lead in leads:
+        hyp = evidence.get_or_create_hypothesis(con, lead.person_id, lead.act, lead.party)
+        kinds_now[(hyp, lead.group_key)].add(lead.kind)
+    for (hyp, group), kinds in kinds_now.items():
+        marks = ",".join("?" * len(kinds))
+        con.execute(f"DELETE FROM evidence WHERE hypothesis_id = ? AND group_key = ? AND source = 'free'"
+                    f" AND slot = 'none' AND kind NOT IN ({marks})", (hyp, group, *sorted(kinds)))
     for lead in leads:
         hyp = evidence.get_or_create_hypothesis(con, lead.person_id, lead.act, lead.party)
         note = lead.note + (" | entries: " + ", ".join(lead.entries) if lead.entries else "")

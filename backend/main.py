@@ -1919,6 +1919,49 @@ def _lead_targets_accused(lead: dict[str, Any], people: set[str], txs: set[str])
     return any(str(tx).strip() in txs for tx in pool_tx)
 
 
+def _probe_document(store: Any, probe: dict[str, Any]) -> dict[str, Any]:
+    """A benefit probe in the shape of the next-document proposal (lead_id names the engine case, not a lead)."""
+    eid = probe["entry_id"]
+    det = store.get_entry_detail(eid) or {}
+    entry = det.get("entry") or {}
+    party = probe.get("party") or ""
+    return {
+        "lead_id": f"engine-case-{probe['hypothesis_id']}",
+        "entity_name": f"Benefit check: {probe['person_name']}" + (f" x {party}" if party else ""),
+        "category": "benefit_check",
+        "score": round(100 * float(probe.get("probability") or 0), 1),
+        "voi_score": 100.0,
+        "voi_reason": "Closes an open case: only the proof that the money reached this person is missing.",
+        "materiality": float(entry.get("total_debit") or 0),
+        "entry_id": eid,
+        "posting_date": entry.get("posting_date", ""),
+        "source": entry.get("source", ""),
+        "doc_num": entry.get("doc_num", ""),
+        "memo": entry.get("memo", ""),
+        "preparer": entry.get("preparer", ""),
+        "approver": entry.get("approver", ""),
+        "total_debit": float(entry.get("total_debit") or 0),
+        "lines": [
+            {
+                "account": l.get("account_clean") or l.get("account") or "",
+                "debit": round(float(l.get("debit") or 0), 2),
+                "credit": round(float(l.get("credit") or 0), 2),
+            }
+            for l in (det.get("lines") or [])[:8]
+        ],
+        "already_retrieved": False,
+        "cost_units": 1,
+        "has_disclosure": False,
+        "evidence_chain": [
+            {"step": "1. Open case", "detail": f"{probe['person_name']} ({probe['person_id']}), "
+                                               f"{probe.get('act')}{(' / ' + party) if party else ''}: act and "
+                                               f"contradiction on file (engine case #{probe['hypothesis_id']})."},
+            {"step": "2. Missing proof", "detail": "Nothing on file shows the money reached this person."},
+            {"step": "3. This request (1 unit)", "detail": probe["reason"]},
+        ],
+    }
+
+
 @protected.get("/api/datasets/{dataset}/autopilot/proposal")
 def get_autopilot_proposal(
     dataset: str,
@@ -2000,7 +2043,14 @@ def get_autopilot_proposal(
     )
 
     next_doc = None
-    if pending_leads:
+    # A case one benefit proof short of accusable comes before any new lead (0 API calls to find it).
+    try:
+        probes = het_engine.benefit_probe_candidates(ds, skip_people=accused_keys, cached_tx=cached_tx, limit=1)
+    except Exception:  # noqa: BLE001 - the engine is optional; the lead queue still works without it
+        probes = []
+    if probes:
+        next_doc = _probe_document(store, probes[0])
+    elif pending_leads:
         top = pending_leads[0]
         eid = (top.get("recommended_pbc_ids") or top.get("all_transaction_ids"))[0]
         already_retrieved = eid in cached_tx
@@ -2068,10 +2118,26 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     target_entry_id = body.entry_id
 
     # Never pick a lead about someone whose accusation already stands.
-    _, standing_keys_step, standing_txs_step = _accused_index(client)
+    every_keys_step, standing_keys_step, standing_txs_step = _accused_index(client)
 
     if body.lead_id:
         target_lead = next((l for l in leads if l["lead_id"] == body.lead_id), None)
+
+    # Benefit probe first: a case missing only "the money reached them" is closed by the person's own record.
+    probe: dict[str, Any] | None = None
+    if not target_lead:
+        try:
+            probes = het_engine.benefit_probe_candidates(
+                ds, skip_people=every_keys_step, cached_tx=client.get_cached_tx_ids(), limit=10
+            )
+        except Exception:  # noqa: BLE001
+            probes = []
+        if target_entry_id:
+            probe = next((p for p in probes if p["entry_id"] == target_entry_id), None)
+        elif probes:
+            probe = probes[0]
+            target_entry_id = probe["entry_id"]
+
     if not target_lead and not target_entry_id:
         pending = [
             l
@@ -2142,6 +2208,39 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     proposal = None
     accusation_result = None
     outcome = "needs_review"
+
+    if probe:
+        # The person's own payroll or claim is not the suspicious entry: its verdict says nothing about the case.
+        ready = None
+        try:
+            ready = het_engine.person_case_ready(ds, probe["person_id"])
+        except Exception:  # noqa: BLE001
+            ready = None
+        party = probe.get("party") or ""
+        msg = (
+            f"Benefit check on {probe['person_name']}: "
+            + (
+                f"case #{ready['id']} is now complete in the engine (all five proof boxes). Review it and file."
+                if ready
+                else "no link found between their own record and where the money went; the case stays open."
+            )
+        )
+        return {
+            "done": False,
+            "outcome": "needs_review",
+            "lead_id": None,
+            "entity_name": f"Benefit check: {probe['person_name']}" + (f" x {party}" if party else ""),
+            "category": "benefit_check",
+            "entry_id": target_entry_id,
+            "metered_units_spent": units_spent,
+            "documents_count": len(tx_docs),
+            "message": msg,
+            "verdict": verdict,
+            "proposal": None,
+            "accusation_result": None,
+            "engine_case_ready": bool(ready),
+            "benefit_probe": {**probe, "case_ready_id": ready["id"] if ready else None},
+        }
 
     if verdict.get("status") == "likely_not_fraud":
         outcome = "cleared_innocent"

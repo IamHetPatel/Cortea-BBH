@@ -348,6 +348,9 @@ export const AutopilotCard: React.FC<Props> = ({
       if (res.entry_id) {
         onRecordSessionRequest?.([res.entry_id]);
       }
+      if (res.benefit_probe && res.message) {
+        setFeedback({ ok: true, msg: res.message });
+      }
       if (res.outcome === 'proposal_ready' && res.proposal) {
         setActiveProposal(res.proposal);
       } else if (res.outcome === 'cleared_innocent' && res.lead_id && settings.autoClearLookalikes) {
@@ -398,7 +401,7 @@ export const AutopilotCard: React.FC<Props> = ({
         spent += paidNow;
         setUnitsSpentInRun(spent);
         appendLog(res);
-        if (res.outcome === 'proposal_ready' || res.outcome === 'auto_accused') {
+        if (res.outcome === 'proposal_ready' || res.outcome === 'auto_accused' || res.engine_case_ready) {
           paidWithoutProof = 0;
         } else if (paidNow > 0) {
           paidWithoutProof += 1;
@@ -415,6 +418,11 @@ export const AutopilotCard: React.FC<Props> = ({
         }
 
         await onDataChanged();
+
+        if (res.engine_case_ready) {
+          setFeedback({ ok: true, msg: `Paused: ${res.message || 'a benefit check completed a case.'}` });
+          break;
+        }
 
         if (res.outcome === 'proposal_ready' && res.proposal) {
           setActiveProposal(res.proposal);

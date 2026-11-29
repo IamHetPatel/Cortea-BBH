@@ -641,6 +641,17 @@ export interface AutopilotStepResponse {
   verdict?: EvidenceVerdict;
   proposal?: AccusationProposal | null;
   accusation_result?: any;
+  /** Set when this step was a benefit check (the person's own record) and it completed an engine case. */
+  engine_case_ready?: boolean;
+  benefit_probe?: {
+    hypothesis_id: number;
+    person_id: string;
+    person_name: string;
+    act: string;
+    party: string;
+    entry_id: string;
+    case_ready_id: number | null;
+  } | null;
 }
 
 export interface LedgerEntry {

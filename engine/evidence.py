@@ -67,7 +67,7 @@ WEIGHTS: Dict[str, float] = {
     "innocence_checked": 0, "citation": 0,
     # vetoes block, they do not subtract
     "veto_interest_declared": 0, "veto_duplicate_reversed": 0, "veto_delegation_covers": 0,
-    "veto_flag_not_shown": 0, "veto_documented_bank_change": 0,
+    "veto_flag_not_shown": 0, "veto_documented_bank_change": 0, "veto_paid_supplier_own_account": 0,
 }
 
 # Free-data kinds a person collects simply by doing their job (keying every invoice, approving every payment).

@@ -37,8 +37,19 @@ Weaker, test only after the above: Tomas L. Fairstead (small December cut-off, $
 others with expense claims bunched under $500; Victor H. Blackstead (tiny invoices he reversed himself).
 
 ## Likely innocent look-alikes (do not spend units unless new evidence appears)
-- **Braxcliff, Holiton, Raviton**: our scanner's top "goods bypass" picks, but paid on normal terms (Braxcliff median
-  32 days); the manual approvals are just invoices over the $10k limit.
+- ~~Braxcliff, Holiton, Raviton~~: **wrong, not look-alikes.** The first request on Braxcliff (GJ-2025-0351346)
+  showed a scheme by a person who never appears in the ledger's preparer/approver columns for these invoices (see
+  "Found with documents" below). Holiton and Raviton show the same ledger pattern and deserve one request each.
+
+## Found with documents
+- **Jonas G. Weswell p-00295** (Planning department manager, Final assembly plant; not a buyer). On Braxcliff
+  Composites: he onboarded the supplier (2023), requested PO-128517, accepted the goods himself with no stores log
+  and signed the receipt confirmation the approver relied on. Stores asked him at least six times "No delivery from
+  Braxcliff has been booked through stores this month. Where is it being received?"; he answered "Delivered direct to
+  site." He chased payment of INV-110990 ($215k). Braxcliff's remittance account ACCT-655895690780 is held at
+  7028 Chapel Lane, Port Sorrel, not the registered address 3489 Orchard Street, Wexcombe. Owner per registry:
+  Nora V. Hartwick (not on staff). Missing: whose account or address that is. One request on his own expense claim
+  (e.g. GJ-2025-0414474) returns his personnel file with home address and payroll account to compare.
 - **CFO Ashmore and controller Hartman**: they approve by amount ($50k-$250k controller, above that CFO). The CFO's
   only two small approvals sit inside the two capitalisation schemes, which suggests his name was used.
 - **Stock-count posters** (Petra, Fatima, Helen C. Fairbrook): a quarterly rota that books all nine sites; the target

@@ -13,3 +13,5 @@ frontend/dist/
 frontend/test-results/
 frontend/tests/golden-screenshots/
 .DS_Store
+/web/node_modules/
+/web/dist/

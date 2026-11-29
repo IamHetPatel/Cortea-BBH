@@ -392,6 +392,119 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
     return snap
 
 
+# Benefit probes: a case with the act (S1) and the contradiction (S3) on file but no proof that the money reached
+# the person (S2) is usually one request away from accusable: the person's own record (personnel file: home address,
+# payroll account, household) is what the payee's account, address or owner is compared with. Only for acts where
+# the benefit is money paid somewhere; accounting acts (capitalisation, cut-off) benefit through a bonus instead.
+BENEFIT_PROBE_ACTS = ("wire", "payroll", "payables", "expenses")
+OWN_RECORD_KIND = "personnel_file"                 # document kind that holds a person's own address and accounts
+OWN_RECORD_FALLBACK_TYPES = ("payroll", "expense_claim")  # entry types to request it from before any was learned
+
+
+def _own_record_types(con: sqlite3.Connection) -> list[str]:
+    """Entry types (memo_kind) whose requests returned the person's own record, most reliable first."""
+    rows = con.execute(
+        "SELECT e.memo_kind, COUNT(DISTINCT e.entry_number) n FROM entry e"
+        " JOIN entry_document ed ON ed.entry_number = e.entry_number"
+        " JOIN document d ON d.document_id = ed.document_id"
+        " WHERE d.kind = ? AND e.memo_kind IS NOT NULL GROUP BY 1 ORDER BY n DESC",
+        (OWN_RECORD_KIND,),
+    ).fetchall()
+    learned = [r[0] for r in rows]
+    return learned + [t for t in OWN_RECORD_FALLBACK_TYPES if t not in learned]
+
+
+def benefit_probe_candidates(
+    dataset: str,
+    skip_people: set[str] | None = None,
+    cached_tx: set[str] | None = None,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Open cases (best first) missing only the benefit link, with the person's own entry to request (0 API calls)."""
+    snap = _snapshot(dataset)
+    if not snap:
+        return []
+    skip = {str(x).strip().lower() for x in (skip_people or set()) if x}
+    cached = cached_tx or set()
+    con = _connect_ro(dataset)
+    try:
+        held = {
+            r[0]
+            for r in con.execute(
+                "SELECT DISTINCT f.value FROM document d JOIN doc_field f ON f.document_id = d.document_id"
+                " WHERE d.kind = ? AND lower(f.label) = 'person id'",
+                (OWN_RECORD_KIND,),
+            )
+        }
+        types = _own_record_types(con)
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for h in snap["hypotheses"]:  # ranked best first
+            person = h.get("person") or {}
+            pid = str(person.get("id") or "")
+            name = str(person.get("name") or "")
+            slots = h.get("slots") or {}
+            if not pid.startswith("p-") or pid in seen or pid in held:
+                continue
+            if h.get("act") not in BENEFIT_PROBE_ACTS or h.get("status") != "open" or h.get("vetoes"):
+                continue
+            if not (slots.get("S1") and slots.get("S3")) or slots.get("S2"):
+                continue
+            if pid.lower() in skip or name.lower() in skip:
+                continue
+            entry = None
+            for t in types:
+                for r in con.execute(
+                    "SELECT entry_number FROM entry WHERE employee_id = ? AND memo_kind = ?"
+                    " ORDER BY posting_date DESC LIMIT 40",
+                    (pid, t),
+                ):
+                    if r[0] not in cached:
+                        entry = (r[0], t)
+                        break
+                if entry:
+                    break
+            if not entry:
+                continue
+            seen.add(pid)
+            party = h.get("party") or ""
+            out.append(
+                {
+                    "hypothesis_id": h["id"],
+                    "person_id": pid,
+                    "person_name": name,
+                    "act": h.get("act"),
+                    "party": party,
+                    "probability": h.get("probability"),
+                    "score_db": h.get("score_db"),
+                    "entry_id": entry[0],
+                    "entry_type": entry[1],
+                    "reason": (
+                        f"{name}'s case{(' on ' + party) if party else ''} has the act and the contradiction on file "
+                        f"but no proof the money reached them. Their own {entry[1].replace('_', ' ')} entry returns "
+                        f"their personnel file (home address, payroll account, household) to compare with where "
+                        f"the money went: a match completes the case, no match keeps it open."
+                    ),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+    finally:
+        con.close()
+
+
+def person_case_ready(dataset: str, person_id: str) -> dict[str, Any] | None:
+    """The person's best accusable engine case, or None (read from the cached snapshot)."""
+    snap = _snapshot(dataset)
+    if not snap:
+        return None
+    for h in snap["by_person"].get(person_id, []):
+        if h.get("status") == "accusable":
+            return h
+    return None
+
+
 def get_engine_summary(dataset: str) -> dict[str, Any]:
     snap = _snapshot(dataset)
     if not snap:

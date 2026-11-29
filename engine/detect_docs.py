@@ -94,6 +94,10 @@ CONFIG: Dict[str, object] = {
     "rare_min_docs": 5,             # fewer documents of a kind carrying the label: not enough to judge
     "rare_max_person_share": 0.4,   # the label names a person in at most this share of them ...
     "rare_min_blank_share": 0.5,    # ... and is blank in at least this share
+    # Once a field was judged rare and produced act evidence, it stays rare unless it turns routine. The held
+    # documents are not a random sample: we request the suspicious entries, so every fetch that confirms a pattern
+    # (e.g. one clerk creating ghost employees) raises the share and would otherwise erase the pattern's later rows.
+    "rare_sticky": True,
     "routine_min_docs": 2,          # a label that names a person in >= routine_share of >= this many documents
     "routine_share": 0.8,           # is a routine field (never an S1 act, clears a role record)
     "bypass_words": ["override", "overridden", "overrode", "manual", "manually", "bypass", "bypassed",
@@ -127,6 +131,8 @@ CONFIG: Dict[str, object] = {
         {"name": "requested_and_accepted", "all": ["request", "accept"], "unless_other": "log",
          "s1_roles": ["accept"], "needs_log": True},
         {"name": "setup_payee_and_approved", "all": ["setup_payee", "approve"], "s1_roles": ["setup_payee"]},
+        # keying a beneficiary's bank details and preparing the payment to it are kept apart in any payment control
+        {"name": "setup_payee_and_prepared", "all": ["setup_payee", "prepare"], "s1_roles": ["setup_payee"]},
         {"name": "prepared_and_recorded_approval", "all": ["prepare", "record_approval"]},
         {"name": "onboarded_and_approved", "all": ["onboard", "approve"]},
         {"name": "onboarded_and_accepted", "all": ["onboard", "accept"]},
@@ -170,6 +176,9 @@ CONFIG: Dict[str, object] = {
     "claim_line_labels": ["claimed"],
     "receipt_total_labels": ["total", "total due"],
     "ship_date_labels": ["shipped on"],           # later than the posting date and in a later month
+    # invoiced_not_shipped_reversed: a goods sale with no shipment on file that the ledger later reverses
+    "order_type_labels": ["order type"],
+    "goods_order_values": ["goods"],
     "accept_labels": ["accepted by"],
     "log_labels": ["stores log entry", "logged by"],
     "log_exempt_labels": ["category", "order type"],   # a field saying nothing physical was delivered
@@ -180,6 +189,9 @@ CONFIG: Dict[str, object] = {
     "peer_share": 0.8,              # a document kind or field held by this share of the peers
     "systematic_min_evaluated": 4,  # a contradiction rule firing on more than systematic_share of at least
     "systematic_share": 0.5,        # this many entries is a format artefact: suppressed and printed
+    # rules that also need an independent ledger fact (a later reversal of the same amount) cannot fire on every
+    # entry because of a label mismatch; and the held entries were requested because they look suspicious
+    "systematic_exempt": ["invoiced_not_shipped_reversed"],
     "date_formats": ["%Y-%m-%d", "%d %b %Y", "%d %B %Y", "%B %d, %Y", "%b %d, %Y", "%Y/%m/%d"],
     # ---- rule E: vetoes
     "reversal_kind_words": ["adjust", "refund", "void", "revers", "credit_note"],   # in entry.memo_kind
@@ -198,6 +210,12 @@ CONFIG: Dict[str, object] = {
     "documented_late_pay_words": ["sever", "final pay", "settlement", "rehire", "re-hire", "notice pay", "garden leave"],
     "late_pay_grace_days": 35,      # one pay period after leaving is normal (final pay)
     "later_adjustment_labels": ["later adjustment", "later adjustments"],
+    # veto_paid_supplier_own_account: a manual payment that settles a real invoice into the supplier's own account
+    "own_account_holder_labels": ["account holder"],
+    "setup_source_labels": ["set up from"],
+    "master_source_words": ["supplier master", "vendor master", "customer master"],
+    "invoice_kinds": ["ap_invoice"],
+    "payment_kinds": ["wire"],              # entry.memo_kind of the manual payments this veto may clear
     "approval_label_words": ["approv"],           # an S1 field about approving
     "shown_labels": ["shown to the approver"],
     "flag_words": ["duplicate", "override", "overridden", "flag", "flagged", "warning", "exception",
@@ -258,13 +276,14 @@ KINDS: Dict[str, Tuple[float, str]] = {
     "ledger_amount_mismatch": (5, "S3"),
     "receipt_total_mismatch": (5, "S3"),
     "shipped_after_posting": (5, "S3"),
+    "invoiced_not_shipped_reversed": (5, "S3"),   # billed goods never shipped, sale reversed later
     "stores_log_empty": (5, "S3"),
     "quantity_mismatch": (3, "S3"),
     "missing_peer_record": (3, "S3"),
     "innocence_pending": (0, "none"),       # bookkeeping: which veto check is waiting for which document
 }
 VETO_KINDS = ("veto_interest_declared", "veto_duplicate_reversed", "veto_delegation_covers",
-              "veto_flag_not_shown", "veto_documented_bank_change")
+              "veto_flag_not_shown", "veto_documented_bank_change", "veto_paid_supplier_own_account")
 DOC_SLOTS = ("S1", "S2", "S3")
 # =====================================================================================
 
@@ -503,6 +522,7 @@ class Engine:
         self._entries: Dict[str, Optional[sqlite3.Row]] = {}
         self._act_party: Dict[str, Tuple[str, str]] = {}
         self.stats = self._field_stats()
+        self.ever_rare = self._ever_rare() if CONFIG.get("rare_sticky") else set()
         self.acts_on: Dict[str, Dict[str, List[Act]]] = collections.defaultdict(lambda: collections.defaultdict(list))
         self.s2_on: Dict[str, Dict[str, Tuple[int, str]]] = collections.defaultdict(dict)   # entry -> owner -> (hyp, what)
         self.facts: Dict[str, List[Fact]] = collections.defaultdict(list)
@@ -519,7 +539,7 @@ class Engine:
         if number not in self._entries:
             self._entries[number] = self.con.execute(
                 "SELECT entry_number, posting_date, amount, preparer_id, approver_id, employee_id, party_name,"
-                " party_id, ref, memo_kind FROM entry WHERE entry_number = ?", (number,)).fetchone()
+                " party_id, ref, memo_kind, memo FROM entry WHERE entry_number = ?", (number,)).fetchone()
         return self._entries[number]
 
     def act_party(self, number: str) -> Tuple[str, str]:
@@ -578,7 +598,16 @@ class Engine:
             return "unjudged"
         if person / n <= float(CONFIG["rare_max_person_share"]) and blank / n >= float(CONFIG["rare_min_blank_share"]):  # type: ignore[arg-type]
             return "rare"
+        if (kind, label) in self.ever_rare:
+            return "rare"      # judged rare before; the requested documents are a biased sample (rare_sticky)
         return "mixed"
+
+    def _ever_rare(self) -> Set[Tuple[str, str]]:
+        """(document kind, label) pairs that already produced rare-act evidence in an earlier run."""
+        rows = self.con.execute(
+            "SELECT DISTINCT d.kind, e.field_label FROM evidence e JOIN document d ON d.document_id = e.document_id"
+            " WHERE e.kind IN ('rare_actor', 'logged_act') AND e.field_label IS NOT NULL")
+        return {(r[0], canonical_label(r[1])) for r in rows}
 
     def is_actor_label(self, label: str) -> bool:
         return any(label.endswith(s) for s in cfg_list("actor_label_suffixes"))
@@ -1196,6 +1225,7 @@ class Engine:
                             f"receipt total {f.value} equals no claimed line ({', '.join(f'{v:.2f}' for v in lines)})"))
             self._claim_vs_receipts(entry, row, docs, unparsed)
             posted = to_date(row["posting_date"]) if row is not None else None
+            self._not_shipped_reversed(entry, row, docs, staged, evaluated)
             for d in docs:
                 for f in d.any(cfg_list("ship_date_labels")):
                     shipped = to_date(f.value)
@@ -1226,7 +1256,8 @@ class Engine:
         self._peers(staged, evaluated)
         for kind, facts in staged.items():
             entries = {f.entry for f in facts}
-            if evaluated[kind] >= int(CONFIG["systematic_min_evaluated"]) and \
+            exempt = kind in cfg_list("systematic_exempt")
+            if not exempt and evaluated[kind] >= int(CONFIG["systematic_min_evaluated"]) and \
                     len(entries) / evaluated[kind] > float(CONFIG["systematic_share"]):  # type: ignore[arg-type]
                 self.skip(f"D: {kind} SUPPRESSED, it fired on {len(entries)} of {evaluated[kind]} entries:"
                           f" a format difference, not a finding. Check the CONFIG labels")
@@ -1569,11 +1600,21 @@ class Engine:
         s1 = self._s1_rows(hid)
         checks = [("interest declared before the first entry", "veto_interest_declared",
                    self._veto_interest(person, party, entries)),
-                  ("duplicate voided, corrected or refunded", "veto_duplicate_reversed", self._veto_reversed(entries)),
+                  ("duplicate voided, corrected or refunded", "veto_duplicate_reversed",
+                   self._veto_reversed(entries, hid)),
                   ("delegation covers the approval", "veto_delegation_covers", self._veto_delegation(person, claimed, s1)),
                   ("red flag not shown to the approver", "veto_flag_not_shown", self._veto_not_shown(person, claimed)),
-                  ("documented bank change", "veto_documented_bank_change", self._veto_bank_change(entries, s1))]
+                  ("documented bank change", "veto_documented_bank_change", self._veto_bank_change(entries, s1)),
+                  ("real invoice paid into the supplier's own account", "veto_paid_supplier_own_account",
+                   self._veto_paid_own_account(entries, hid))]
         summary = "; ".join(f"{title}: {status} ({text})" for title, _kind, (status, text, _kw) in checks)
+        # vetoes are derived: one an earlier run wrote but whose check now runs clear no longer holds
+        for _t, kind, (status, _text, _kw) in checks:
+            if status in ("clear", "n/a"):
+                gone = self.con.execute("DELETE FROM evidence WHERE hypothesis_id = ? AND kind = ? AND slot = 'veto'",
+                                        (hid, kind)).rowcount
+                if gone:
+                    self.fired[f"stale_{kind}_removed"] += gone
         vetoed = [(kind, text, kw) for _t, kind, (status, text, kw) in checks if status == "veto"]
         missing = [f"{title}: {text}" for title, _k, (status, text, _kw) in checks if status == "missing"]
         for kind, text, kw in vetoed:
@@ -1638,9 +1679,18 @@ class Engine:
                                if len(known) < len(dates) else f"no readable first entry date for {party}"), {}
         return "clear", f"interest declared on {min(known)}, not before the first entry on {first}", {}
 
-    def _veto_reversed(self, entries: Sequence[str]) -> Tuple[str, str, dict]:
+    def _veto_reversed(self, entries: Sequence[str], hid: Optional[int] = None) -> Tuple[str, str, dict]:
         words = cfg_list("reversal_kind_words")
         tolerance = float(CONFIG["amount_tolerance"])  # type: ignore[arg-type]
+        # A sale booked in one period, counted toward the person's incentive and reversed in a later period: the
+        # reversal is how the scheme ends, not an honest correction. Only for hypotheses with an incentive link.
+        paid_on = hid is not None and self.con.execute(
+            "SELECT 1 FROM evidence WHERE hypothesis_id = ? AND kind = 'incentive_payout_link'", (hid,)).fetchone()
+        late: List[str] = []
+
+        def quarter(day: Optional[str]) -> Tuple[int, int]:
+            d = to_date(day)
+            return (d.year, (d.month - 1) // 3) if d else (0, 0)
 
         def reversal(memo_kind: Optional[str]) -> bool:
             return any(w in (memo_kind or "") for w in words)
@@ -1662,19 +1712,114 @@ class Engine:
             if entry in covered or not row["party_name"]:
                 continue
             for r in self.con.execute(
-                    "SELECT entry_number, memo_kind, ref, amount FROM entry WHERE party_name = ? AND posting_date >= ?"
-                    " AND entry_number != ?", (row["party_name"], row["posting_date"], entry)):
+                    "SELECT entry_number, memo_kind, ref, amount, posting_date FROM entry WHERE party_name = ?"
+                    " AND posting_date >= ? AND entry_number != ?", (row["party_name"], row["posting_date"], entry)):
                 same_amount = abs(abs(r[3]) - abs(row["amount"])) <= tolerance
                 opposite = r[3] * row["amount"] < 0   # a reversal in a ledger that signs amounts, whatever its wording
                 if (reversal(r[1]) and ((r[2] and r[2] == row["ref"]) or same_amount)) or (opposite and same_amount):
+                    if paid_on and quarter(r[4]) > quarter(row["posting_date"]):
+                        late.append(f"{entry} reversed by {r[0]} on {r[4]}")
+                        break
                     covered.append(entry)
                     cite = {"entry_number": entry, "source": "free", "field_label": "reversing entry", "field_value": r[0]}
                     break
+        late_note = (f"; not counted as a correction, reversed in a later period after this person's incentive"
+                     f" payout counted it: {', '.join(late)}" if late else "")
         if covered and len(set(covered)) == len(entries):
             return "veto", f"every held entry was later reversed or adjusted ({', '.join(sorted(set(covered)))})", cite
         if covered:
-            return "clear", f"{len(set(covered))} of {len(entries)} held entries were later reversed", {}
-        return "clear", "no later adjustment, void or refund found in the ledger or on the documents", {}
+            return "clear", f"{len(set(covered))} of {len(entries)} held entries were later reversed{late_note}", {}
+        return "clear", "no later adjustment, void or refund found in the ledger or on the documents" + late_note, {}
+
+    def _later_reversal(self, row: sqlite3.Row) -> Optional[sqlite3.Row]:
+        """The first later ledger entry that reverses this one (same party, reversal kind, same ref or amount)."""
+        words = cfg_list("reversal_kind_words")
+        tolerance = float(CONFIG["amount_tolerance"])  # type: ignore[arg-type]
+        if not row["party_name"]:
+            return None
+        for r in self.con.execute(
+                "SELECT entry_number, memo_kind, ref, amount, posting_date FROM entry WHERE party_name = ?"
+                " AND posting_date >= ? AND entry_number != ? ORDER BY posting_date",
+                (row["party_name"], row["posting_date"], row["entry_number"])):
+            if any(w in (r[1] or "") for w in words) and (
+                    (r[2] and r[2] == row["ref"]) or abs(abs(r[3]) - abs(row["amount"])) <= tolerance):
+                return r
+        return None
+
+    def _not_shipped_reversed(self, entry: str, row: Optional[sqlite3.Row], docs: Sequence[Doc],
+                              staged: Dict[str, List[Fact]], evaluated: collections.Counter) -> None:
+        """A goods invoice whose dispatch record shows no shipment, reversed by a later entry. Early billing that
+        ships later is shipped_after_posting; one that is paid stays clear (no reversal)."""
+        if row is None:
+            return
+        goods = any(norm(f.value) in cfg_list("goods_order_values") for d in docs
+                    for f in d.any(cfg_list("order_type_labels")))
+        ship = [(d, f) for d in docs for f in d.any(cfg_list("ship_date_labels"))]
+        if not goods or not ship:
+            return
+        evaluated["invoiced_not_shipped_reversed"] += 1
+        if not all(is_blank(f.value) for _d, f in ship):
+            return
+        reversal = self._later_reversal(row)
+        if reversal is None:
+            return
+        d, f = ship[0]
+        staged["invoiced_not_shipped_reversed"].append(Fact(
+            entry, "invoiced_not_shipped_reversed", f"not_shipped:{entry}", d, f,
+            f"goods invoiced on {row['posting_date']} with no shipment on the dispatch record ('{f.label}' blank),"
+            f" reversed by {reversal[0]} on {reversal[4]}"))
+
+    def _veto_paid_own_account(self, entries: Sequence[str], hid: int) -> Tuple[str, str, dict]:
+        """Every held manual payment settles a real, singly paid invoice of a listed supplier into that supplier's
+        own account (bank details taken from the master, held in the supplier's name): a control breach at most,
+        nobody inside was paid. Never applies when the hypothesis already has a benefit (S2) claim."""
+        payments = [e for e in entries if self.entry(e) is not None
+                    and (self.entry(e)["memo_kind"] or "") in cfg_list("payment_kinds")]
+        if not payments:
+            return "n/a", "no manual payment among the held entries", {}
+        if self.con.execute("SELECT 1 FROM evidence WHERE hypothesis_id = ? AND slot = 'S2' AND source = 'doc'",
+                            (hid,)).fetchone():
+            return "clear", "a benefit link is on file", {}
+        tolerance = float(CONFIG["amount_tolerance"])  # type: ignore[arg-type]
+        kinds = cfg_list("invoice_kinds")
+        marks = ",".join("?" * len(kinds))
+        settled, cite, why_not = [], {}, []
+        for entry in payments:
+            row = self.entry(entry)
+            if not row["party_id"]:
+                why_not.append(f"{entry}: payee is in no list")
+                continue
+            invoices = [r for r in self.con.execute(
+                f"SELECT entry_number, ref, amount FROM entry WHERE party_name = ? AND memo_kind IN ({marks})"
+                " AND ref IS NOT NULL AND ref != '' AND instr(?, ref) > 0",
+                (row["party_name"], *kinds, row["memo"] or ""))
+                if abs(abs(r[2]) - abs(row["amount"])) <= tolerance]
+            if not invoices:
+                why_not.append(f"{entry}: names no invoice of {row['party_name']} for the same amount")
+                continue
+            inv = invoices[0][0]
+            if self.con.execute("SELECT 1 FROM invoice_payment WHERE invoice_entry = ? AND payment_entry != ?",
+                                (inv, entry)).fetchone():
+                why_not.append(f"{entry}: invoice {inv} was also paid by another entry (paid twice)")
+                continue
+            docs = self.entry_docs.get(entry, [])
+            holders = [f for d in docs for f in d.any(cfg_list("own_account_holder_labels")) if not is_blank(f.value)]
+            sources = [f for d in docs for f in d.any(cfg_list("setup_source_labels")) if not is_blank(f.value)]
+            if not holders or not sources:
+                why_not.append(f"{entry}: account holder or payee source not on the documents")
+                continue
+            own = all(norm_company(f.value) == norm_company(row["party_name"]) for f in holders)
+            master = all(any(w in norm(f.value) for w in cfg_list("master_source_words")) for f in sources)
+            if not (own and master):
+                why_not.append(f"{entry}: account not the supplier's own master account")
+                continue
+            settled.append(entry)
+            cite = {"entry_number": entry, "document_id": holders[0].document_id, "field_label": holders[0].label,
+                    "field_value": holders[0].value}
+        if settled and len(settled) == len(payments):
+            return "veto", (f"each held payment settles a real invoice of the supplier, paid once, into the supplier's"
+                            f" own account from the master ({', '.join(settled)})"), cite
+        return "clear", "; ".join(why_not[:3]) or "not every payment went to the supplier's own account", {}
 
     def _doc_roles(self, entry: str) -> Dict[str, Dict[str, Field]]:
         return self.roles_on([d for d in self.entry_docs.get(entry, []) if entry in self.targets(d)])
