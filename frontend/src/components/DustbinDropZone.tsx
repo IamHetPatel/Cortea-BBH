@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { CheckCircle2, X } from 'lucide-react';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
 import { ENABLE_BIN } from './binConfig';
 import { BinIcon } from './BinIcon';
@@ -26,8 +27,8 @@ const REJECT_QUIPS: Record<'already_accused' | 'clean' | 'unproven', string> = {
 
 /**
  * Purely additive "Dustbin of Doom" drag-and-drop layer for the verdict stage.
- * Reads ONLY existing Step4Dossier state; never files without explicit user confirmation
- * through the exact existing submit handler.
+ * Uses createPortal(document.body) for the lower-right Audit Bin so ancestor CSS transforms
+ * never break viewport fixed positioning. Clicking the bin opens the full list of culprits in the bin.
  */
 export const DustbinDropZone: React.FC<Props> = ({
   dataset,
@@ -47,6 +48,7 @@ export const DustbinDropZone: React.FC<Props> = ({
   const [slamming, setSlamming] = useState(false);
   const [shaking, setShaking] = useState(false);
   const [burping, setBurping] = useState(false);
+  const [binListOpen, setBinListOpen] = useState(false);
   const [cardPhase, setCardPhase] = useState<Record<string, 'idle' | 'crumpling' | 'spitting'>>({});
   const [pendingConfirm, setPendingConfirm] = useState<VerdictCardItem | null>(null);
   const [awaitingSubmit, setAwaitingSubmit] = useState(false);
@@ -69,8 +71,7 @@ export const DustbinDropZone: React.FC<Props> = ({
         standingNames.has(selectedPerson.name.trim().toLowerCase()) ||
         (selectedPerson.employee_no && standingEmpIds.has(selectedPerson.employee_no.trim().toLowerCase()));
       const isClean = Boolean(
-        safetyCheck?.is_keyer_only ||
-          safetyCheck?.engine_verification?.status === 'vetoed',
+        safetyCheck?.is_keyer_only || safetyCheck?.engine_verification?.status === 'vetoed',
       );
       const eligible = !alreadyFiled && allValid && !isClean;
       let ineligibleKind: VerdictCardItem['ineligibleKind'];
@@ -95,16 +96,14 @@ export const DustbinDropZone: React.FC<Props> = ({
       out.push({
         id: `draft:${selectedPerson.person_id}`,
         name: selectedPerson.name,
-        subtitle: eligible
-          ? `Ready to file · ${selectedPerson.title}`
-          : ineligibleReason,
+        subtitle: eligible ? `Ready to file · ${selectedPerson.title}` : ineligibleReason,
         eligible,
         ineligibleKind,
         ineligibleReason,
       });
     }
 
-    standingCases.slice(0, 4).forEach((acc) => {
+    standingCases.forEach((acc) => {
       out.push({
         id: `filed:${acc.accusation_id}`,
         name: acc.name,
@@ -118,7 +117,7 @@ export const DustbinDropZone: React.FC<Props> = ({
     return out;
   }, [dataset, mode, selectedPerson, safetyCheck, allValid, standingCases]);
 
-  // Observe the real existing submit outcome (never fake success!)
+  // Observe real existing submit outcome (never fake success!)
   useEffect(() => {
     if (!awaitingSubmit || submitting || !feedback) return;
     setAwaitingSubmit(false);
@@ -136,7 +135,6 @@ export const DustbinDropZone: React.FC<Props> = ({
       setLiveAnnouncement(`Filed via Audit Bin: ${stampText}.`);
       window.setTimeout(() => setBurping(false), 500);
     } else {
-      // Submit failed -> spit ball back, show existing error cleanly
       setShaking(true);
       setLiveAnnouncement(`Filing rejected: ${feedback.msg}`);
       window.setTimeout(() => setShaking(false), 460);
@@ -162,7 +160,6 @@ export const DustbinDropZone: React.FC<Props> = ({
       return;
     }
 
-    // Eligible drop: crumple into paper ball, slam lid, then open confirmation
     setCardPhase((p) => ({ ...p, [item.id]: 'crumpling' }));
     setSlamming(true);
     setLiveAnnouncement(`${item.name} dropped into Audit Bin. Confirmation required before filing.`);
@@ -190,22 +187,168 @@ export const DustbinDropZone: React.FC<Props> = ({
     await onConfirmExistingSubmit();
   };
 
+  const portalContent =
+    typeof document !== 'undefined'
+      ? createPortal(
+          <>
+            {/* Popover showing the full list of culprits currently inside the Audit Bin */}
+            {binListOpen && (
+              <div
+                role="dialog"
+                aria-label="Culprits inside Audit Bin"
+                className="fixed right-5 bottom-22 z-50 w-80 max-w-[calc(100vw-2.5rem)] overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl"
+              >
+                <div className="flex items-center justify-between border-b border-stone-100 bg-stone-50 px-4 py-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-stone-900">
+                      Inside the Audit Bin ({standingCases.length} of {targetCount})
+                    </div>
+                    <div className="text-[11px] text-stone-500">
+                      {dataset === 'practice' ? 'API-confirmed culprits' : 'Standing filed accusations'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBinListOpen(false)}
+                    aria-label="Close bin list"
+                    className="rounded-lg p-1 text-stone-400 hover:bg-stone-200/60 hover:text-stone-900"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="max-h-72 divide-y divide-stone-100 overflow-y-auto">
+                  {standingCases.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-stone-500">
+                      The Audit Bin is empty. Drag an eligible verdict card here to file.
+                    </div>
+                  ) : (
+                    standingCases.map((acc, i) => (
+                      <div key={acc.accusation_id} className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10px] text-stone-400">
+                              {String(i + 1).padStart(2, '0')}
+                            </span>
+                            <span className="truncate font-semibold text-stone-900">{acc.name}</span>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-stone-500">
+                            {acc.employee_id ? `#${acc.employee_id} · ` : ''}
+                            {acc.transaction_ids?.length || 0} entries
+                          </div>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {acc.correct === true ? 'Confirmed' : 'Standing'}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Lower-right Viewport-Pinned SVG Audit Bin */}
+            <div
+              ref={binRef}
+              role="button"
+              tabIndex={0}
+              aria-expanded={binListOpen}
+              aria-label={`Audit Bin. ${standingCases.length} of ${targetCount} accusations filed. Click to view list or drop a verdict card here.`}
+              onClick={() => setBinListOpen((v) => !v)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setBinListOpen((v) => !v);
+                }
+              }}
+              className={`fixed right-5 bottom-5 z-50 flex cursor-pointer items-center gap-3 rounded-2xl border px-3.5 py-2.5 shadow-xl transition-colors select-none ${
+                shaking
+                  ? 'bin-shake border-rose-500 bg-rose-950 text-rose-50'
+                  : nearBin
+                    ? 'bin-wobble border-amber-500 bg-stone-900 text-amber-50'
+                    : 'border-stone-700 bg-stone-900 text-stone-100 hover:border-stone-500'
+              }`}
+            >
+              <BinIcon lidOpen={nearBin || binListOpen} slamming={slamming} burping={burping} />
+              <div className="pr-1 text-left">
+                <div className="text-xs font-semibold tracking-tight">Audit Bin</div>
+                <div className="font-mono text-[11px] text-stone-300 tabular-nums">
+                  {standingCases.length} of {targetCount} · {binListOpen ? 'Hide' : 'View list'}
+                </div>
+              </div>
+            </div>
+
+            {/* Confirmation modal before invoking existing submit handler */}
+            {pendingConfirm && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4 backdrop-blur-[1px]"
+                onClick={handleCancelConfirm}
+              >
+                <div
+                  role="dialog"
+                  aria-label="Confirm Audit Bin filing"
+                  className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl space-y-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-stone-900">
+                        File accusation for {pendingConfirm.name}?
+                      </h3>
+                      <p className="mt-1 text-xs text-stone-500">
+                        This invokes the standard {dataset.toUpperCase()} accusation submission using your drafted entries, pinned documents, and reasoning.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCancelConfirm}
+                      aria-label="Cancel"
+                      className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCancelConfirm}
+                      className="rounded-lg border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-700 hover:border-stone-400"
+                    >
+                      Cancel (Return Card)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleProceedConfirm}
+                      className="rounded-lg bg-stone-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-40"
+                    >
+                      {submitting ? 'Filing...' : `Confirm & File (${dataset.toUpperCase()})`}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>,
+          document.body,
+        )
+      : null;
+
   return (
     <div className="mt-6 space-y-3" aria-label="Audit Bin verdict tray">
-      {/* Accessible live region for screen readers */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {liveAnnouncement}
       </div>
 
-      {/* Draggable verdict cards strip */}
       {cards.length > 0 && (
         <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-stone-800">
-              Audit Bin Staging — Drag an eligible verdict card into the Audit Bin (lower right)
+              Audit Bin Staging — Drag any card into the Audit Bin (lower right) or click the Bin to view its list
             </span>
             <span className="font-mono text-[11px] text-stone-500">
-              {standingCases.length} of {targetCount} filed
+              {standingCases.length} of {targetCount} in bin
             </span>
           </div>
 
@@ -245,93 +388,7 @@ export const DustbinDropZone: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Lower-right SVG Audit Bin */}
-      <div
-        ref={binRef}
-        role="button"
-        tabIndex={0}
-        aria-label={`Audit Bin. ${standingCases.length} of ${targetCount} accusations filed. Drop an eligible verdict card here or use Send to bin.`}
-        onClick={() => {
-          const firstEligible = cards.find((c) => c.eligible);
-          if (firstEligible) handleTriggerBin(firstEligible);
-          else if (cards[0]) handleTriggerBin(cards[0]);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            const firstEligible = cards.find((c) => c.eligible);
-            if (firstEligible) handleTriggerBin(firstEligible);
-            else if (cards[0]) handleTriggerBin(cards[0]);
-          }
-        }}
-        className={`fixed right-5 bottom-5 z-40 flex cursor-pointer items-center gap-3 rounded-2xl border px-3.5 py-2.5 shadow-lg transition-colors select-none ${
-          shaking
-            ? 'bin-shake border-rose-500 bg-rose-950 text-rose-50'
-            : nearBin
-              ? 'bin-wobble border-amber-500 bg-stone-900 text-amber-50'
-              : 'border-stone-700 bg-stone-900/95 text-stone-100 hover:border-stone-500'
-        }`}
-      >
-        <BinIcon lidOpen={nearBin} slamming={slamming} burping={burping} />
-        <div className="pr-1 text-left">
-          <div className="text-xs font-semibold tracking-tight">Audit Bin</div>
-          <div className="font-mono text-[11px] text-stone-300 tabular-nums">
-            {standingCases.length} of {targetCount}
-          </div>
-        </div>
-      </div>
-
-      {/* Confirmation gate before calling the exact existing submit handler */}
-      {pendingConfirm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4 backdrop-blur-[1px]"
-          onClick={handleCancelConfirm}
-        >
-          <div
-            role="dialog"
-            aria-label="Confirm Audit Bin filing"
-            className="w-full max-w-md rounded-2xl border border-stone-200 bg-white p-5 shadow-2xl space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-stone-900">
-                  File accusation for {pendingConfirm.name}?
-                </h3>
-                <p className="mt-1 text-xs text-stone-500">
-                  This invokes the standard {dataset.toUpperCase()} accusation submission using your drafted entries, pinned documents, and reasoning.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleCancelConfirm}
-                aria-label="Cancel"
-                className="rounded-lg p-1 text-stone-400 hover:bg-stone-100 hover:text-stone-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleCancelConfirm}
-                className="rounded-lg border border-stone-200 bg-white px-3.5 py-1.5 text-xs font-medium text-stone-700 hover:border-stone-400"
-              >
-                Cancel (Return Card)
-              </button>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleProceedConfirm}
-                className="rounded-lg bg-stone-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-stone-800 disabled:opacity-40"
-              >
-                {submitting ? 'Filing...' : `Confirm & File (${dataset.toUpperCase()})`}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {portalContent}
     </div>
   );
 };
