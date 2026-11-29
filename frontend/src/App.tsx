@@ -452,6 +452,25 @@ export const App: React.FC = () => {
       if (typeof st.block_api_requests === 'boolean') {
         setBlockApiRequests(st.block_api_requests);
       }
+      // In practice clean-slate mode, clear stale practice-only browser state whenever the backend restarts.
+      if (st.practice_clean_slate && st.server_boot_id) {
+        try {
+          const prevBoot = localStorage.getItem('vouch_practice_boot_id');
+          if (prevBoot !== st.server_boot_id) {
+            localStorage.setItem('vouch_practice_boot_id', st.server_boot_id);
+            localStorage.removeItem('vouch_cleared_practice');
+            sessionStorage.removeItem('vouch_session_accusations_practice');
+            sessionStorage.removeItem('vouch_session_requested_txs_practice');
+            if (ds === 'practice') {
+              setClearedLeads({});
+              setSessionAccusationIds([]);
+              setSessionRequestedTxIds([]);
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
       if (!st.datasets[ds]?.ready) {
         setOverview(null);
         setLeads([]);

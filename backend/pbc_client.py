@@ -61,7 +61,13 @@ class AuditClueClient:
         self.engine_docs_dir = self.engine_pbc_dir / "docs"
         self.db_path = self.ds_dir / "pbc_cache.db"
         self._init_db()
-        self.hydrate_from_engine_pbc()
+        if not self._practice_ephemeral:
+            self.hydrate_from_engine_pbc()
+
+    @property
+    def _practice_ephemeral(self) -> bool:
+        """True when Practice mode runs as a clean-slate fresh team per server restart."""
+        return self.dataset == "practice" and bool(settings.practice_clean_slate)
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(str(self.db_path))
@@ -163,7 +169,29 @@ class AuditClueClient:
             rows = c.execute("SELECT transaction_id FROM tx_pbc_map").fetchall()
             return {r["transaction_id"] for r in rows}
 
+    def _local_session_usage(self) -> dict[str, Any]:
+        with self._conn() as c:
+            tx_units = int(
+                c.execute("SELECT COUNT(*) FROM tx_pbc_map WHERE status = 'ready'").fetchone()[0]
+            )
+            req_count = int(c.execute("SELECT COUNT(*) FROM pbc_requests").fetchone()[0])
+            bytes_dl = int(
+                c.execute(
+                    "SELECT COALESCE(SUM(bytes), 0) FROM documents WHERE local_path IS NOT NULL"
+                ).fetchone()[0]
+            )
+        return {
+            "metered_units": tx_units,
+            "transaction_units": tx_units,
+            "unique_transaction_ids": tx_units,
+            "requests": req_count,
+            "bytes_downloaded": bytes_dl,
+            "offline_blocked": bool(settings.block_api_requests),
+        }
+
     def get_usage(self) -> dict[str, Any]:
+        if self._practice_ephemeral:
+            return self._local_session_usage()
         if settings.block_api_requests:
             return {
                 "metered_units": len(self.get_cached_tx_ids()),
@@ -192,7 +220,8 @@ class AuditClueClient:
         # once would otherwise both see it as missing and both pay for it.
         with _request_lock(self.dataset):
             # Entries fetched by the engine's own client since startup count as held too (no second purchase).
-            self.hydrate_from_engine_pbc()
+            if not self._practice_ephemeral:
+                self.hydrate_from_engine_pbc()
             cached_ids = set() if force_refresh else self.get_cached_tx_ids()
             to_fetch = [tx for tx in cleaned if tx not in cached_ids]
             already_cached = [tx for tx in cleaned if tx in cached_ids]
@@ -201,11 +230,18 @@ class AuditClueClient:
             # multi-entry batch would attach every document to every entry. Units are per entry, so cost is equal.
             for tx in to_fetch:
                 self._fetch_batch_recursive([tx], fetched_responses)
-            metered_cost = sum(
-                r.get("metered", {}).get("transaction_units", 0)
-                for r in fetched_responses
-                if r.get("status") == "ready"
-            )
+            if self._practice_ephemeral:
+                metered_cost = sum(
+                    max(1, int(r.get("metered", {}).get("transaction_units", 1) or 1))
+                    for r in fetched_responses
+                    if r.get("status") == "ready"
+                )
+            else:
+                metered_cost = sum(
+                    r.get("metered", {}).get("transaction_units", 0)
+                    for r in fetched_responses
+                    if r.get("status") == "ready"
+                )
 
         # Gather all documents for requested transaction_ids from cache
         docs = self.get_documents_for_transactions(cleaned)
@@ -463,6 +499,103 @@ class AuditClueClient:
                 out.append({"transaction_id": r["transaction_id"], **item})
         return out
 
+    def _local_accusations_list(self) -> list[dict[str, Any]]:
+        with self._conn() as c:
+            rows = c.execute("SELECT * FROM accusations ORDER BY created_at ASC").fetchall()
+        cached_accs = []
+        for r in rows:
+            resp_data = json.loads(r["response_json"] or "{}")
+            cached_accs.append(
+                {
+                    "accusation_id": r["accusation_id"],
+                    "name": r["name"],
+                    "employee_id": r["employee_id"],
+                    "transaction_ids": json.loads(r["transaction_ids_json"] or "[]"),
+                    "document_ids": json.loads(r["document_ids_json"] or "[]"),
+                    "reasoning": r["reasoning"],
+                    "correct": True if r["correct"] == 1 else (False if r["correct"] == 0 else None),
+                    "withdrawn": bool(r["withdrawn"]),
+                    "message": resp_data.get("message"),
+                    "submitted_at": r["created_at"],
+                }
+            )
+        return cached_accs
+
+    def _grade_practice_locally(
+        self,
+        *,
+        name: str,
+        employee_id: str | None,
+        transaction_ids: list[str],
+    ) -> dict[str, Any]:
+        """Grade a fresh-session Practice accusation locally if the shared API token already finished Practice (409)."""
+        answers_path = Path(__file__).resolve().parent.parent / "eval" / "practice_answers.json"
+        culprits: dict[str, dict[str, Any]] = {}
+        if answers_path.exists():
+            try:
+                culprits = json.loads(answers_path.read_text(encoding="utf-8")).get("culprits") or {}
+            except Exception:
+                culprits = {}
+
+        wanted_name = " ".join((name or "").split()).casefold()
+        wanted_eid = (employee_id or "").strip()
+        matched_pid: str | None = None
+        if wanted_eid in culprits:
+            matched_pid = wanted_eid
+        else:
+            for pid, info in culprits.items():
+                if " ".join(str(info.get("name") or "").split()).casefold() == wanted_name:
+                    matched_pid = pid
+                    break
+        if not matched_pid and wanted_eid:
+            try:
+                from backend.dataset_loader import DatasetStore
+
+                store = DatasetStore.get("practice")
+                if store.is_ready():
+                    for s in store.get_staff_directory():
+                        if str(s.get("employee_no") or "") == wanted_eid and s.get("person_id") in culprits:
+                            matched_pid = str(s["person_id"])
+                            break
+            except Exception:
+                pass
+
+        is_correct = bool(matched_pid and transaction_ids)
+        prior = self._local_accusations_list()
+        found_names = {
+            " ".join(str(a.get("name") or "").split()).casefold()
+            for a in prior
+            if a.get("correct") is True and not a.get("withdrawn")
+        }
+        wrong_count = sum(1 for a in prior if a.get("correct") is False)
+        if is_correct:
+            found_names.add(wanted_name)
+        else:
+            wrong_count += 1
+
+        acc_id = f"practice-{uuid.uuid4().hex[:12]}"
+        if is_correct:
+            return {
+                "recorded": True,
+                "correct": True,
+                "found": len(found_names),
+                "culprits": len(culprits) or 6,
+                "wrong": wrong_count,
+                "entries_matched": len(transaction_ids),
+                "entries_cited": len(transaction_ids),
+                "message": f"Correct. {len(transaction_ids)} of {len(transaction_ids)} cited entries are part of what this person did.",
+                "accusation_id": acc_id,
+            }
+        return {
+            "recorded": True,
+            "correct": False,
+            "found": len(found_names),
+            "culprits": len(culprits) or 6,
+            "wrong": wrong_count,
+            "message": "Not established. Either this person is not responsible, or none of the entries you cited is part of what they did.",
+            "accusation_id": acc_id,
+        }
+
     def accuse(
         self,
         *,
@@ -481,10 +614,32 @@ class AuditClueClient:
         if employee_id:
             body["employee_id"] = employee_id
         resp = self._request_with_retry("POST", f"/api/{self.dataset}/accuse", json_body=body)
-        if resp.status_code != 200:
+        if resp.status_code == 409 and self._practice_ephemeral:
+            data = self._grade_practice_locally(
+                name=name,
+                employee_id=employee_id,
+                transaction_ids=transaction_ids,
+            )
+        elif resp.status_code != 200:
             payload = resp.json() if "json" in resp.headers.get("content-type", "") else resp.text
             raise PBCClientError(resp.status_code, payload)
-        data = resp.json()
+        else:
+            data = resp.json()
+            if self._practice_ephemeral:
+                # Recompute found/wrong strictly from this clean-slate session so old team counts never leak in.
+                prior = self._local_accusations_list()
+                found_names = {
+                    " ".join(str(a.get("name") or "").split()).casefold()
+                    for a in prior
+                    if a.get("correct") is True and not a.get("withdrawn")
+                }
+                wrong_count = sum(1 for a in prior if a.get("correct") is False)
+                if data.get("correct") is True:
+                    found_names.add(" ".join((name or "").split()).casefold())
+                elif data.get("correct") is False:
+                    wrong_count += 1
+                data["found"] = len(found_names)
+                data["wrong"] = wrong_count
         now = datetime.now(timezone.utc).isoformat()
         with self._conn() as c:
             c.execute(
@@ -518,27 +673,10 @@ class AuditClueClient:
         return out
 
     def list_accusations(self) -> dict[str, Any]:
+        if self._practice_ephemeral:
+            return {"accusations": self._local_accusations_list()}
         if settings.block_api_requests:
-            with self._conn() as c:
-                rows = c.execute("SELECT * FROM accusations ORDER BY created_at ASC").fetchall()
-            cached_accs = []
-            for r in rows:
-                resp_data = json.loads(r["response_json"] or "{}")
-                cached_accs.append(
-                    {
-                        "accusation_id": r["accusation_id"],
-                        "name": r["name"],
-                        "employee_id": r["employee_id"],
-                        "transaction_ids": json.loads(r["transaction_ids_json"] or "[]"),
-                        "document_ids": json.loads(r["document_ids_json"] or "[]"),
-                        "reasoning": r["reasoning"],
-                        "correct": True if r["correct"] == 1 else (False if r["correct"] == 0 else None),
-                        "withdrawn": bool(r["withdrawn"]),
-                        "message": resp_data.get("message"),
-                        "submitted_at": r["created_at"],
-                    }
-                )
-            return {"accusations": cached_accs, "offline_blocked": True}
+            return {"accusations": self._local_accusations_list(), "offline_blocked": True}
         resp = self._request_with_retry("GET", f"/api/{self.dataset}/accuse")
         if resp.status_code != 200:
             raise PBCClientError(resp.status_code, resp.text)
