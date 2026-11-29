@@ -1263,8 +1263,15 @@ def _build_accusation_proposal(
         document_ids=proving_doc_ids,
         require_multi_doc=require_multi_doc,
     )
+    engine_ver = het_engine.verify_accusation_with_engine(store.dataset, suspect["person_id"], tx_ids)
+    engine_allows_auto = (
+        not engine_ver.get("available")
+        or engine_ver.get("status") == "accusable"
+    )
     auto_ok = (
         safety["can_auto_accuse"]
+        and engine_allows_auto
+        and engine_ver.get("status") != "vetoed"
         and not has_disclosure
         and len(tx_ids) >= 1
         and len(proving_doc_ids) >= 1

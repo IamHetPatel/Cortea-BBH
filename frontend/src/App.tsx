@@ -70,7 +70,10 @@ export const App: React.FC = () => {
     parseRoute(window.location.pathname, window.location.search),
   );
   const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
-    () => parseRoute(window.location.pathname, window.location.search).inspectEntryId || DEFAULT_INSPECT_ENTRY,
+    () => {
+      const initial = parseRoute(window.location.pathname, window.location.search);
+      return initial.inspectEntryId || (initial.dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
+    },
   );
 
   const navigate = useCallback(
@@ -122,8 +125,15 @@ export const App: React.FC = () => {
   const drawer = route.drawer;
   const statsOpen = route.statsOpen;
   const directEntryId = route.directEntryId;
-  const inspectEntryId = route.inspectEntryId || lastInspectEntryId || DEFAULT_INSPECT_ENTRY;
+  const inspectEntryId =
+    route.inspectEntryId ||
+    lastInspectEntryId ||
+    (dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
   const dossierMode = route.dossierMode;
+
+  useEffect(() => {
+    setLastInspectEntryId(dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
+  }, [dataset]);
 
   const [authLoading, setAuthLoading] = useState(true);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
@@ -556,8 +566,8 @@ export const App: React.FC = () => {
                 position="bottom"
                 content={
                   dataset === 'practice'
-                    ? `Confirmed means the Audit Clue API graded the accusation correct: true (${confirmedCount} of ${targetCulprits} practice culprits).`
-                    : `${standingCount} of ${targetCulprits} standing accusations submitted to the Final API (ungraded until final scoring).`
+                    ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
+                    : `${standingCount} of ${targetCulprits} standing accusations submitted to Final (ungraded until scoring). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC.`
                 }
               >
                 <a
@@ -1045,9 +1055,21 @@ export const App: React.FC = () => {
         open={guidedDemoOpen}
         onClose={() => setGuidedDemoOpen(false)}
         onJumpLeads={() => navigate(makeStepRoute(1, { drawer: null }))}
-        onJumpInspectCulprit={() =>
-          navigate(makeStepRoute(3, { inspectEntryId: 'GJ-2025-0000884', docId: null, drawer: null }))
-        }
+        onJumpInspectCulprit={() => {
+          const bestLead =
+            leads.find((l) => l.engine_proof?.status === 'accusable' && l.cached_total_count > 0) ||
+            leads.find((l) => l.cached_total_count > 0) ||
+            leads[0];
+          const eid =
+            bestLead?.recommended_pbc_ids[0] ||
+            bestLead?.all_transaction_ids[0] ||
+            (dataset === 'practice' ? 'GJ-2025-0000884' : '');
+          if (eid) {
+            navigate(makeStepRoute(3, { inspectEntryId: eid, docId: null, drawer: null }));
+          } else {
+            navigate(makeStepRoute(1, { drawer: null }));
+          }
+        }}
         onJumpPipelineEngine={() => setDrawer('dev')}
         onJumpDraft={() => navigate(makeStepRoute(4, { dossierMode: 'draft', drawer: null }))}
         onJumpDossiers={() => navigate(makeStepRoute(4, { dossierMode: 'dossier', drawer: null }))}

@@ -46,7 +46,7 @@ export const GuidedDemoOverlay: React.FC<Props> = ({
     {
       title: '3. Glass-Box Evidence + S1–S5 Proof Slots',
       body: 'Inspecting an entry pairs Dominik’s cross-document checks and original sandboxed documents with Het’s 5-slot proof strip (S1 Acted, S2 Benefit, S3 Contradiction, S4 Innocents Tested, S5 Citable) and Knowledge Graph collisions.',
-      actionLabel: 'Inspect GJ-2025-0000884',
+      actionLabel: 'Inspect Top Flagged Entry',
       onJump: onJumpInspectCulprit,
     },
     {
