@@ -228,8 +228,16 @@ def _cache_read(path: pathlib.Path) -> dict:
 
 def _cache_write(path: pathlib.Path, data: dict) -> None:
     """Write a cache file atomically."""
+    base_dir = db.ROOT / "data"
+    base_real = os.path.realpath(base_dir)
+    target_real = os.path.realpath(path)
+    if os.path.commonpath([base_real, target_real]) != base_real:
+        raise Exception("Invalid file path")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
+    tmp_real = os.path.realpath(tmp)
+    if os.path.commonpath([base_real, tmp_real]) != base_real:
+        raise Exception("Invalid file path")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(path)
 

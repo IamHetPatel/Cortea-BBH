@@ -60,13 +60,19 @@ def pbc(dataset, entry):
     """Request one entry's documents. Returns the cached response if we hold it."""
     d = cache_dir(dataset)
     f = d / f"{entry}.json"
-    if f.exists():
-        return json.loads(f.read_text()), False
+    base_dir = (ROOT / "data").resolve()
+    f_resolved = f.resolve()
+    try:
+        f_resolved.relative_to(base_dir)
+    except ValueError:
+        raise Exception("Invalid file path")
+    if f_resolved.exists():
+        return json.loads(f_resolved.read_text()), False
     key = hashlib.sha256(f"{dataset}|{entry}".encode()).hexdigest()
     status, resp, _ = _call("POST", f"/api/{dataset}/pbc", {"transaction_ids": [entry]},
                             {"Idempotency-Key": key})
     resp["_http_status"] = status
-    f.write_text(json.dumps(resp, indent=1))
+    f_resolved.write_text(json.dumps(resp, indent=1))
     for doc in resp.get("documents", []):
         out = d / "docs" / f"{doc['document_id']}__{doc['filename'].replace('/', '_')}"
         if not out.exists():

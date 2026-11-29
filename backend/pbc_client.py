@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import threading
@@ -718,11 +719,15 @@ class AuditClueClient:
             self.engine_pbc_dir.mkdir(parents=True, exist_ok=True)
             for tx in batch:
                 target = self.engine_pbc_dir / f"{tx}.json"
+                base_real = os.path.realpath(self.engine_pbc_dir)
+                target_real = os.path.realpath(target)
+                if os.path.commonpath([base_real, target_real]) != base_real:
+                    raise ValueError("Invalid file path")
                 if not target.exists():
                     payload = dict(data)
                     if len(batch) > 1:
                         payload["transaction_ids"] = [tx]
-                    target.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+                    Path(target_real).write_text(json.dumps(payload, indent=1), encoding="utf-8")
         except Exception:
             pass
 
