@@ -418,6 +418,7 @@ def list_leads(
                     seen.add(sg["label"])
                     lead_sgs.append({"code": sg["code"], "label": sg["label"]})
 
+        proof = het_engine.match_lead_proof(ds, lead)
         enriched.append(
             {
                 **lead,
@@ -425,7 +426,9 @@ def list_leads(
                 "uncached_rec_cost": len(uncached_rec),
                 "cached_total_count": len(cached_any),
                 "smoking_guns": lead_sgs,
-                "engine_proof": het_engine.match_lead_proof(ds, lead),
+                "engine_proof": proof,
+                # proof entries whose documents are held: "Inspect proof" opens one of these, 0 units
+                "proof_entries_held": [e for e in (proof or {}).get("entry_numbers", []) if e in cached_tx],
             }
         )
 
@@ -1616,6 +1619,7 @@ def get_autopilot_proposal(
         if l.get("resolution_status") == "pending"
         and l["lead_id"] not in excluded
         and not _lead_targets_accused(l, standing_keys, standing_txs)
+        and not l.get("proof_complete")
         and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
     ]
     pending_leads.sort(
@@ -1702,6 +1706,7 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
             if l.get("resolution_status") == "pending"
             and l["lead_id"] not in excluded
             and not _lead_targets_accused(l, standing_keys_step, standing_txs_step)
+            and not l.get("proof_complete")
             and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
         ]
         pending.sort(

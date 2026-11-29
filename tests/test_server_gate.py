@@ -125,6 +125,38 @@ class AutopilotAccusedFilterTest(unittest.TestCase):
         # ...while a lead about a standing accusation is skipped.
         self.assertTrue(main._lead_targets_accused({"involved_entities": {"name": "Right Call"}}, standing, txs))
 
+    def test_a_proven_case_needs_no_more_units_but_a_second_person_stays_open(self) -> None:
+        from backend.voi_ranker import _proof_complete
+
+        proof = {"status": "accusable", "person": {"id": "p-7", "name": "Proven Person"}}
+        self.assertTrue(_proof_complete({"engine_proof": proof, "involved_entities": {"person_id": "p-7"}}))
+        self.assertTrue(_proof_complete({"engine_proof": proof, "involved_entities": {"supplier": "Acme Ltd"}}))
+        # another staff member on the same entries may be a second culprit (collusion): keep investigating them
+        self.assertFalse(_proof_complete({"engine_proof": proof, "involved_entities": {"person_id": "p-8"}}))
+        self.assertFalse(_proof_complete({"engine_proof": {**proof, "status": "open"},
+                                          "involved_entities": {"person_id": "p-7"}}))
+        self.assertFalse(_proof_complete({"engine_proof": {**proof, "person": {"id": "party:Acme Ltd"}},
+                                          "involved_entities": {}}))
+        # a manual-journal lead names its person as preparer: the preparer's proven case closes it, a clerk's does not
+        self.assertTrue(_proof_complete({"engine_proof": proof, "involved_entities": {"preparer_id": "p-7"}}))
+        self.assertFalse(_proof_complete({"engine_proof": proof, "involved_entities": {"preparer_id": "p-9"}}))
+
+    def test_one_probe_per_person_and_pattern(self) -> None:
+        from backend.voi_ranker import apply_adaptive_voi_ranking
+
+        def lead(i, pid, cat="unusual_journal"):
+            return {"lead_id": f"L{i}", "title": f"T{i}", "category": cat, "score": 84 - i, "materiality": 1000.0 - i,
+                    "involved_entities": {"preparer_id": pid}, "recommended_pbc_ids": [f"E{i}"],
+                    "all_transaction_ids": [f"E{i}"], "smoking_guns": []}
+        leads = [lead(0, "p-1"), lead(1, "p-1"), lead(2, "p-1"), lead(3, "p-2"), lead(4, "p-1", cat="split_purchase")]
+        apply_adaptive_voi_ranking(leads, verdict_by_tx={}, confirmed_tx_ids=set(), confirmed_person_ids=set(),
+                                   accusations=[])
+        score = {l["lead_id"]: l["voi_score"] for l in leads}
+        self.assertGreater(score["L3"], score["L1"])          # another person's lead now ranks above p-1's second
+        self.assertAlmostEqual(score["L1"] / score["L0"], 0.6 * (83 / 84), places=2)
+        self.assertGreater(score["L4"], score["L1"])          # same person, different pattern: its own question
+        self.assertTrue(all(l["resolution_status"] == "pending" for l in leads))   # ranking only, nobody cleared
+
 class KillSwitchTest(unittest.TestCase):
     def test_ui_value_is_kept_across_restarts_and_env_forces_it_on(self) -> None:
         from backend.config import Settings

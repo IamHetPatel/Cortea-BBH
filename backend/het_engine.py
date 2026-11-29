@@ -562,7 +562,7 @@ def match_lead_proof(dataset: str, lead: dict[str, Any]) -> dict[str, Any] | Non
         _add(snap["by_entry"].get(tx, []))
 
     ent = lead.get("involved_entities") or {}
-    pid = ent.get("person_id")
+    pid = ent.get("person_id") or ent.get("preparer_id")   # manual-journal leads name their person as preparer
     if isinstance(pid, str) and pid.startswith("p-"):
         _add(snap["by_person"].get(pid, []))
     for key in ("supplier", "payee"):
@@ -592,6 +592,7 @@ def match_lead_proof(dataset: str, lead: dict[str, Any]) -> dict[str, Any] | Non
         "party": best["party"],
         "person": best["person"],
         "next_empty_slot": best["next_empty_slot"],
+        "entry_numbers": list(best.get("entry_numbers") or [])[:20],
     }
 
 

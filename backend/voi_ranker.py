@@ -16,6 +16,21 @@ from collections import defaultdict
 from typing import Any
 
 
+SIBLING_DISCOUNT = 0.6   # score kept by the 2nd+ open lead of one person and pattern (1-unit probe rule)
+
+
+def _cluster_person(lead: dict[str, Any]) -> str:
+    """The person a lead is about, for the probe rule: its person id, or the preparer id of a lead about one entry.
+
+    Supplier and payee leads are about the counterparty, not the clerk who keyed it (keying is the clerk's job), so
+    they never cluster: one cleared supplier must not push down another supplier keyed by the same clerk."""
+    ent = lead.get("involved_entities") or {}
+    if ent.get("supplier") or ent.get("payee"):
+        return ""
+    who = str(ent.get("person_id") or ent.get("preparer_id") or "").strip().lower()
+    return who if who.startswith("p-") else ""
+
+
 def _canonical_entity_key(lead: dict[str, Any]) -> str:
     ent = lead.get("involved_entities") or {}
     if ent.get("supplier"):
@@ -27,6 +42,21 @@ def _canonical_entity_key(lead: dict[str, Any]) -> str:
     if ent.get("employee_no"):
         return f"emp:{str(ent['employee_no']).strip().lower()}"
     return f"lead:{lead.get('lead_id', '')}"
+
+
+def _proof_complete(lead: dict[str, Any]) -> bool:
+    """True when the engine's accusable case is about this lead's own person, or about the person behind a lead
+    that names no person (a supplier or payee lead). A lead about a different staff member stays open: in a
+    collusion the second person still needs their own evidence."""
+    proof = lead.get("engine_proof") or {}
+    if proof.get("status") != "accusable":
+        return False
+    proof_pid = str((proof.get("person") or {}).get("id") or "")
+    if not proof_pid.startswith("p-"):
+        return False
+    ent = lead.get("involved_entities") or {}
+    lead_pid = str(ent.get("person_id") or ent.get("preparer_id") or "")
+    return not lead_pid.startswith("p-") or lead_pid == proof_pid
 
 
 def apply_adaptive_voi_ranking(
@@ -200,7 +230,14 @@ def apply_adaptive_voi_ranking(
         p_c = post["posterior_precision"]
         pulls_c = post["pulls"]
 
-        if st == "pending":
+        if st == "pending" and _proof_complete(lead):
+            lead["voi_score"] = 0.0
+            lead["proof_complete"] = True
+            lead["voi_reason"] = (
+                "Proof already complete in the 5-slot engine (all boxes ticked, no veto) — 0 more units needed; "
+                "inspect the proof and file."
+            )
+        elif st == "pending":
             # Neutral p_c=0.5 -> multiplier 1.00; bounded adjustment (±15%) preserves base detector calibration
             # while smoothly throttling noisy categories and rewarding productive ones.
             eb_mult = 0.85 + 0.30 * p_c
@@ -230,6 +267,32 @@ def apply_adaptive_voi_ranking(
         else:
             lead["voi_score"] = round(base * 0.5, 2)
             lead["voi_reason"] = "1st probe retrieved; review documents before deciding whether a 2nd unit is justified."
+
+    # 1-unit probe rule across leads: several open leads about the same person with the same pattern (one per entry,
+    # e.g. a clerk's routine manual wires) are one question. The best one keeps its score and the rest wait at 60%;
+    # once one of them has been looked at and cleared, all the open ones wait. Ranking only: nothing is cleared or hidden.
+    cleared_clusters = {
+        (who, lead.get("category", ""))
+        for lead in leads
+        if lead.get("resolution_status") == "cleared_by_evidence" and (who := _cluster_person(lead))
+    }
+    by_cluster: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for lead in pending_candidates:
+        who = _cluster_person(lead)
+        if who:
+            by_cluster[(who, lead.get("category", ""))].append(lead)
+    for key, group in by_cluster.items():
+        probed = key in cleared_clusters
+        if len(group) < 2 and not probed:
+            continue
+        group.sort(key=lambda l: (-l["voi_score"], -float(l.get("materiality") or 0), l["lead_id"]))
+        for sibling in group if probed else group[1:]:
+            sibling["voi_score"] = round(sibling["voi_score"] * SIBLING_DISCOUNT, 2)
+            sibling["voi_reason"] = (
+                "A lead with the same person and pattern was already checked and cleared. "
+                if probed
+                else f"Same person and pattern as a higher-ranked lead ({group[0]['lead_id']}): probe that one first. "
+            ) + sibling.get("voi_reason", "")
 
     pending_candidates.sort(key=lambda l: (-l["voi_score"], -float(l.get("score") or 0), -float(l.get("materiality") or 0)))
     next_pull = None

@@ -178,6 +178,10 @@ export interface Lead {
   voi_score?: number;
   voi_reason?: string;
   engine_proof?: EngineProofBadge | null;
+  /** The engine's accusable case is about this lead's person (or the person behind a supplier/payee lead): 0 more units. */
+  proof_complete?: boolean;
+  /** Proof entries whose documents are already held; "Inspect proof" opens one of them for 0 units. */
+  proof_entries_held?: string[];
 }
 
 export interface EngineSlotEvidenceItem {
@@ -223,6 +227,7 @@ export interface EngineProofBadge {
   party: string;
   person: EnginePersonRef | null;
   next_empty_slot: string | null;
+  entry_numbers?: string[];
 }
 
 export interface EngineHypothesis {

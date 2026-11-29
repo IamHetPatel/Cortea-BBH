@@ -70,6 +70,7 @@ function getScammerChancePct(lead: Lead): number {
 function getEffectiveBucket(lead: Lead, isUserCleared: boolean): 'review' | 'fraud' | 'cleared' {
   if (isUserCleared || lead.resolution_status === 'cleared_by_evidence') return 'cleared';
   if (lead.resolution_status === 'confirmed_culprit' || lead.resolution_status === 'filed_standing') return 'fraud';
+  if (lead.proof_complete) return 'fraud';
   const hasDisclosure = Boolean(lead.declared_disclosure && lead.declared_disclosure.length > 0);
   if (!hasDisclosure && (lead.resolution_status === 'smoking_gun_ready' || lead.smoking_guns.length > 0)) {
     return 'fraud';
@@ -329,7 +330,14 @@ export const Step1Leads: React.FC<Props> = ({
               const isTopRecommended =
                 nextPull?.lead_id === lead.lead_id && !isCleared && !isConfirmed && !isFiledStanding;
 
-              const linkedPersonName = lead.matched_accusation?.name || '';
+              const isProven = Boolean(lead.proof_complete) && !isConfirmed && !isFiledStanding;
+              const proofPerson = lead.engine_proof?.status === 'accusable' ? lead.engine_proof.person : null;
+              const proofIsAboutSomeoneElse =
+                Boolean(proofPerson?.id?.startsWith('p-')) &&
+                proofPerson?.id !== (lead.involved_entities?.person_id || lead.involved_entities?.preparer_id);
+              const linkedPersonName =
+                lead.matched_accusation?.name || (proofIsAboutSomeoneElse ? proofPerson?.name || proofPerson?.id || '' : '');
+              const proofEntry = isProven ? lead.proof_entries_held?.[0] : undefined;
               const showLinkedPerson =
                 Boolean(linkedPersonName) &&
                 linkedPersonName.toLowerCase() !== entityName.toLowerCase();
@@ -338,7 +346,7 @@ export const Step1Leads: React.FC<Props> = ({
                 ? 'bg-emerald-600'
                 : isFiledStanding
                   ? 'bg-stone-700'
-                  : isSmokingGun
+                  : isSmokingGun || isProven
                     ? 'bg-rose-600'
                     : isCleared
                       ? 'bg-stone-300'
@@ -350,9 +358,11 @@ export const Step1Leads: React.FC<Props> = ({
                 ? `Confirmed by Audit Clue API (correct: true) — linked to accusation against ${lead.matched_accusation?.name}${lead.matched_accusation?.employee_id ? ` (#${lead.matched_accusation.employee_id})` : ''}. Multiple leads can map to one confirmed person.`
                 : isFiledStanding
                   ? `Submitted to the Audit Clue API for ${lead.matched_accusation?.name || 'this case'} (standing, not yet graded). Only accusations returning correct: true are marked Confirmed.`
-                  : isSmokingGun
-                    ? 'Local cross-document checks found strong fraud indicators; not yet submitted or confirmed by the API.'
-                    : null;
+                  : isProven
+                    ? `Proof complete for ${proofPerson?.name || 'this person'}: all five proof boxes ticked on documents already held, no veto. No more units needed — inspect the proof and file. Not yet submitted or confirmed by the API.`
+                    : isSmokingGun
+                      ? 'Local cross-document checks found strong fraud indicators; not yet submitted or confirmed by the API.'
+                      : null;
 
               return (
                 <div
@@ -424,9 +434,9 @@ export const Step1Leads: React.FC<Props> = ({
 
                     {/* Right: Scammer Chance + Amount + Status + Single Action */}
                     <div className="flex shrink-0 items-center gap-3">
-                      {!isConfirmed && !isFiledStanding && !isCleared && (
+                      {!isConfirmed && !isFiledStanding && !isCleared && !isProven && !isSmokingGun && (
                         <span
-                          title="Estimated scammer likelihood (sorted highest first to minimize metered PBC units)"
+                          title="Ranking score: how much one document request here is expected to tell us (highest first, to spend the fewest units). It is not a probability."
                           className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                             getScammerChancePct(lead) >= 85
                               ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
@@ -435,7 +445,7 @@ export const Step1Leads: React.FC<Props> = ({
                                 : 'bg-stone-100 text-stone-600'
                           }`}
                         >
-                          {getScammerChancePct(lead)}% chance
+                          priority {getScammerChancePct(lead)}
                         </span>
                       )}
                       <span className="hidden w-24 text-right font-mono text-xs font-medium text-stone-700 tabular-nums sm:inline">
@@ -454,7 +464,7 @@ export const Step1Leads: React.FC<Props> = ({
                                   : 'bg-rose-50 text-rose-800'
                             }`}
                           >
-                            {isConfirmed ? 'Confirmed' : isFiledStanding ? 'Filed' : 'Evidence ready'}
+                            {isConfirmed ? 'Confirmed' : isFiledStanding ? 'Filed' : isProven ? 'Proven' : 'Evidence ready'}
                           </span>
                         </InfoTooltip>
                       ) : (
@@ -476,14 +486,20 @@ export const Step1Leads: React.FC<Props> = ({
 
                       <button
                         type="button"
-                        onClick={() => (docsReady ? onInspectCachedLead(lead) : onSelectLead(lead))}
+                        onClick={() =>
+                          proofEntry
+                            ? onInspectEntry(proofEntry, lead.lead_id)
+                            : docsReady
+                              ? onInspectCachedLead(lead)
+                              : onSelectLead(lead)
+                        }
                         className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                          docsReady
+                          docsReady || proofEntry
                             ? 'border border-stone-300 bg-white text-stone-900 hover:border-stone-900'
                             : 'bg-stone-900 text-white hover:bg-stone-800'
                         }`}
                       >
-                        {docsReady ? 'Inspect' : 'Request'}
+                        {proofEntry ? 'Inspect proof' : docsReady ? 'Inspect' : 'Request'}
                         <ArrowRight className="h-3 w-3" />
                       </button>
                     </div>
