@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, X } from 'lucide-react';
+import { CheckCircle2, RotateCcw, X } from 'lucide-react';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
 import { ENABLE_BIN } from './binConfig';
 import { BinIcon } from './BinIcon';
@@ -27,8 +27,10 @@ const REJECT_QUIPS: Record<'already_accused' | 'clean' | 'unproven', string> = {
 
 /**
  * Purely additive "Dustbin of Doom" drag-and-drop layer for the verdict stage.
- * Uses createPortal(document.body) for the lower-right Audit Bin so ancestor CSS transforms
- * never break viewport fixed positioning. Clicking the bin opens the full list of culprits in the bin.
+ * - Starts empty (0 of N) so you can drag & drop every confirmed/filed culprit into the Audit Bin
+ *   one by one (zero duplicate API calls; click the Bin to view everyone tossed in + Reset to replay).
+ * - On Draft Verdict, dropping an eligible new suspect opens the confirmation modal and invokes
+ *   the exact existing submit handler; ineligible/clean drafts are shaken & spat back.
  */
 export const DustbinDropZone: React.FC<Props> = ({
   dataset,
@@ -49,6 +51,7 @@ export const DustbinDropZone: React.FC<Props> = ({
   const [shaking, setShaking] = useState(false);
   const [burping, setBurping] = useState(false);
   const [binListOpen, setBinListOpen] = useState(false);
+  const [tossedIds, setTossedIds] = useState<string[]>([]);
   const [cardPhase, setCardPhase] = useState<Record<string, 'idle' | 'crumpling' | 'spitting'>>({});
   const [pendingConfirm, setPendingConfirm] = useState<VerdictCardItem | null>(null);
   const [awaitingSubmit, setAwaitingSubmit] = useState(false);
@@ -56,9 +59,20 @@ export const DustbinDropZone: React.FC<Props> = ({
   const [banner, setBanner] = useState<{ quip: string; reason: string } | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
-  const targetCount = dataset === 'practice' ? 6 : 20;
+  useEffect(() => {
+    setTossedIds([]);
+    setStamp(null);
+    setBanner(null);
+  }, [dataset]);
 
-  // Derive read-only verdict cards strictly from existing Step4Dossier state (never invent eligibility)
+  const tossedSet = useMemo(() => new Set(tossedIds), [tossedIds]);
+  const binnedCases = useMemo(
+    () => standingCases.filter((acc) => tossedSet.has(acc.accusation_id)),
+    [standingCases, tossedSet],
+  );
+  const targetCount = standingCases.length > 0 ? standingCases.length : dataset === 'practice' ? 6 : 20;
+
+  // Build draggable cards: untossed filed culprits (ready to drag into bin!) + active Draft suspect
   const cards = useMemo<VerdictCardItem[]>(() => {
     const out: VerdictCardItem[] = [];
     const standingNames = new Set(standingCases.map((c) => c.name.trim().toLowerCase()));
@@ -103,21 +117,24 @@ export const DustbinDropZone: React.FC<Props> = ({
       });
     }
 
+    // Confirmed / standing culprits not yet tossed into the bin are draggable!
     standingCases.forEach((acc) => {
+      if (tossedSet.has(acc.accusation_id)) return;
       out.push({
         id: `filed:${acc.accusation_id}`,
         name: acc.name,
-        subtitle: acc.correct === true ? 'Confirmed on API · already filed' : 'Standing · already filed',
-        eligible: false,
-        ineligibleKind: 'already_accused',
-        ineligibleReason: `${acc.name} is already filed (${acc.accusation_id}).`,
+        subtitle:
+          acc.correct === true
+            ? `API-confirmed culprit · #${acc.employee_id || 'verified'} · drag to bin`
+            : `Standing verdict · drag to bin`,
+        eligible: true,
       });
     });
 
     return out;
-  }, [dataset, mode, selectedPerson, safetyCheck, allValid, standingCases]);
+  }, [dataset, mode, selectedPerson, safetyCheck, allValid, standingCases, tossedSet]);
 
-  // Observe real existing submit outcome (never fake success!)
+  // Observe real existing submit outcome for newly drafted accusations
   useEffect(() => {
     if (!awaitingSubmit || submitting || !feedback) return;
     setAwaitingSubmit(false);
@@ -160,6 +177,25 @@ export const DustbinDropZone: React.FC<Props> = ({
       return;
     }
 
+    // Already-filed culprit card -> crumple, slam, burp, stamp, and add to the Audit Bin list (0 API calls)
+    if (item.id.startsWith('filed:')) {
+      const accId = item.id.slice('filed:'.length);
+      setCardPhase((p) => ({ ...p, [item.id]: 'crumpling' }));
+      setSlamming(true);
+      window.setTimeout(() => {
+        setSlamming(false);
+        setTossedIds((prev) => (prev.includes(accId) ? prev : [...prev, accId]));
+        setBurping(true);
+        const stampText = dataset === 'final' ? 'FILED UNDER: NOPE' : 'CONFIRMED';
+        setStamp({ text: `${item.name} · ${stampText}`, tone: dataset === 'final' ? 'stone' : 'emerald' });
+        setLiveAnnouncement(`Tossed ${item.name} into the Audit Bin.`);
+        setCardPhase((p) => ({ ...p, [item.id]: 'idle' }));
+        window.setTimeout(() => setBurping(false), 520);
+      }, 420);
+      return;
+    }
+
+    // New draft suspect -> crumple, slam, then open confirmation modal calling existing executeSubmit
     setCardPhase((p) => ({ ...p, [item.id]: 'crumpling' }));
     setSlamming(true);
     setLiveAnnouncement(`${item.name} dropped into Audit Bin. Confirmation required before filing.`);
@@ -191,7 +227,7 @@ export const DustbinDropZone: React.FC<Props> = ({
     typeof document !== 'undefined'
       ? createPortal(
           <>
-            {/* Popover showing the full list of culprits currently inside the Audit Bin */}
+            {/* Popover showing the culprits you have tossed into the Audit Bin */}
             {binListOpen && (
               <div
                 role="dialog"
@@ -201,29 +237,44 @@ export const DustbinDropZone: React.FC<Props> = ({
                 <div className="flex items-center justify-between border-b border-stone-100 bg-stone-50 px-4 py-2.5">
                   <div>
                     <div className="text-xs font-semibold text-stone-900">
-                      Inside the Audit Bin ({standingCases.length} of {targetCount})
+                      Inside the Audit Bin ({binnedCases.length} of {targetCount})
                     </div>
                     <div className="text-[11px] text-stone-500">
-                      {dataset === 'practice' ? 'API-confirmed culprits' : 'Standing filed accusations'}
+                      Culprits tossed into the bin
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setBinListOpen(false)}
-                    aria-label="Close bin list"
-                    className="rounded-lg p-1 text-stone-400 hover:bg-stone-200/60 hover:text-stone-900"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {binnedCases.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTossedIds([]);
+                          setStamp(null);
+                        }}
+                        title="Empty bin to replay drag & drop"
+                        className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 text-[10px] font-medium text-stone-600 hover:border-stone-400 hover:text-stone-900"
+                      >
+                        <RotateCcw className="h-3 w-3" /> Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBinListOpen(false)}
+                      aria-label="Close bin list"
+                      className="rounded-lg p-1 text-stone-400 hover:bg-stone-200/60 hover:text-stone-900"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="max-h-72 divide-y divide-stone-100 overflow-y-auto">
-                  {standingCases.length === 0 ? (
+                  {binnedCases.length === 0 ? (
                     <div className="px-4 py-6 text-center text-xs text-stone-500">
-                      The Audit Bin is empty. Drag an eligible verdict card here to file.
+                      Bin is empty ({binnedCases.length} of {targetCount}). Drag a culprit card from Audit Bin Staging below and drop it here!
                     </div>
                   ) : (
-                    standingCases.map((acc, i) => (
+                    binnedCases.map((acc, i) => (
                       <div key={acc.accusation_id} className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs">
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
@@ -254,7 +305,7 @@ export const DustbinDropZone: React.FC<Props> = ({
               role="button"
               tabIndex={0}
               aria-expanded={binListOpen}
-              aria-label={`Audit Bin. ${standingCases.length} of ${targetCount} accusations filed. Click to view list or drop a verdict card here.`}
+              aria-label={`Audit Bin. ${binnedCases.length} of ${targetCount} culprits tossed in. Click to view list or drop a verdict card here.`}
               onClick={() => setBinListOpen((v) => !v)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -274,12 +325,12 @@ export const DustbinDropZone: React.FC<Props> = ({
               <div className="pr-1 text-left">
                 <div className="text-xs font-semibold tracking-tight">Audit Bin</div>
                 <div className="font-mono text-[11px] text-stone-300 tabular-nums">
-                  {standingCases.length} of {targetCount} · {binListOpen ? 'Hide' : 'View list'}
+                  {binnedCases.length} of {targetCount} · {binListOpen ? 'Hide' : 'View list'}
                 </div>
               </div>
             </div>
 
-            {/* Confirmation modal before invoking existing submit handler */}
+            {/* Confirmation modal before invoking existing submit handler (for new drafts) */}
             {pendingConfirm && (
               <div
                 className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4 backdrop-blur-[1px]"
@@ -341,38 +392,56 @@ export const DustbinDropZone: React.FC<Props> = ({
         {liveAnnouncement}
       </div>
 
-      {cards.length > 0 && (
-        <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-stone-800">
-              Audit Bin Staging — Drag any card into the Audit Bin (lower right) or click the Bin to view its list
-            </span>
+      <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-stone-800">
+            Audit Bin Staging — Drag each culprit card into the Audit Bin (lower right)
+          </span>
+          <div className="flex items-center gap-2">
             <span className="font-mono text-[11px] text-stone-500">
-              {standingCases.length} of {targetCount} in bin
+              {binnedCases.length} of {targetCount} in bin
             </span>
+            {binnedCases.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTossedIds([]);
+                  setStamp(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 text-[11px] font-medium text-stone-600 hover:border-stone-400 hover:text-stone-900"
+              >
+                <RotateCcw className="h-3 w-3" /> Reset bin
+              </button>
+            )}
           </div>
+        </div>
 
-          {banner && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
-              <strong>{banner.quip}</strong>{' '}
-              <span className="text-amber-900">{banner.reason}</span>
-            </div>
-          )}
+        {banner && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            <strong>{banner.quip}</strong>{' '}
+            <span className="text-amber-900">{banner.reason}</span>
+          </div>
+        )}
 
-          {stamp && (
-            <div
-              className={`bin-stamp inline-block rounded-md border px-3 py-1 font-mono text-xs font-semibold tracking-wider uppercase ${
-                stamp.tone === 'emerald'
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                  : stamp.tone === 'rose'
-                    ? 'border-rose-300 bg-rose-50 text-rose-900'
-                    : 'border-stone-300 bg-stone-100 text-stone-800'
-              }`}
-            >
-              {stamp.text}
-            </div>
-          )}
+        {stamp && (
+          <div
+            className={`bin-stamp inline-block rounded-md border px-3 py-1 font-mono text-xs font-semibold tracking-wider uppercase ${
+              stamp.tone === 'emerald'
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                : stamp.tone === 'rose'
+                  ? 'border-rose-300 bg-rose-50 text-rose-900'
+                  : 'border-stone-300 bg-stone-100 text-stone-800'
+            }`}
+          >
+            {stamp.text}
+          </div>
+        )}
 
+        {cards.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-stone-300 bg-white px-4 py-5 text-center text-xs text-stone-600">
+            All {targetCount} culprits have been tossed into the Audit Bin! Click the Audit Bin in the lower right to view them, or click <strong>Reset bin</strong> to replay.
+          </div>
+        ) : (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {cards.map((item) => (
               <DraggableVerdictWrapper
@@ -385,8 +454,8 @@ export const DustbinDropZone: React.FC<Props> = ({
               />
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {portalContent}
     </div>
