@@ -503,7 +503,7 @@ class ForensicEngine:
             distinct_leads = len({g["lead_id"] for g in group})
             corroborated_cats = list(dict.fromkeys(g["category"] for g in group))
             # Modest log-odds corroboration boost (+2 per additional independent detector, capped at 99)
-            boost = min(4, 2 * (distinct_leads - 1))
+            boost = min(4, 2 * (len(corroborated_cats) - 1))
             primary["score"] = min(99, primary["score"] + boost)
             primary["severity"] = "critical" if primary["score"] >= 90 else primary["severity"]
             primary["materiality"] = max(float(g.get("materiality") or 0) for g in group)
@@ -2324,7 +2324,7 @@ class ForensicEngine:
                     posting_date,
                     doc_num,
                     memo,
-                    TRIM(REGEXP_EXTRACT(memo, '^Wire payment -\\s*(.*?)\\s+(?:settlement|rent|premium|interest|tax|payroll|fee|retainer|inv)', 1)) AS payee,
+                    TRIM(REGEXP_EXTRACT(memo, '^Wire payment -\\s*(.*?)\\s+(?:settlement|rent|premium|interest|tax|payroll|fee|retainer|inv|per\\s+agreement|monthly)', 1)) AS payee,
                     total_debit AS amount,
                     preparer, approver
                 FROM entries
