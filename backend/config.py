@@ -46,6 +46,19 @@ class Settings(BaseSettings):
         "http://localhost:8011,http://127.0.0.1:8011"
     )
 
+    # ClickHouse (embedded chDB default + optional ClickHouse Cloud HTTPS)
+    clickhouse_host: str = ""
+    clickhouse_port: int = 8443
+    clickhouse_user: str = "default"
+    clickhouse_password: str = ""
+    clickhouse_database: str = "default"
+    clickhouse_secure: bool = True
+
+    # Aikido Zen runtime firewall
+    aikido_token: str = ""
+    aikido_block: bool = False
+    aikido_zen_enabled: bool = False
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

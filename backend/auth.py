@@ -631,6 +631,9 @@ def require_auditor(request: Request) -> AuditorUser:
         )
     user = auth_service.verify_access_token(token)
     request.state.auditor = user
+    from backend import security_zen
+
+    security_zen.bind_auditor_identity(user.sub, user.name)
     return user
 
 

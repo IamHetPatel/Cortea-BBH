@@ -6,6 +6,8 @@ import type {
   AutonomyMode,
   AutopilotProposalResponse,
   AutopilotStepResponse,
+  ClickHouseOlapAnalytics,
+  ClickHouseQueryResult,
   DatasetName,
   EngineHypothesis,
   EngineKGCollision,
@@ -19,6 +21,7 @@ import type {
   OAuthTokenResponse,
   OAuthVerifyResponse,
   OverviewData,
+  PartnersStatus,
   PBCDocument,
   PipelineTrace,
   StaffMember,
@@ -404,4 +407,16 @@ export const api = {
       `/api/datasets/${ds}/engine/refresh?rebuild=${rebuild}`,
       { method: 'POST' },
     ),
+
+  // ClickHouse OLAP & Partner Stack
+  getPartnersStatus: () => apiFetch<PartnersStatus>('/api/partners/status'),
+
+  getClickHouseAnalytics: (ds: DatasetName, refresh = false) =>
+    apiFetch<ClickHouseOlapAnalytics>(`/api/datasets/${ds}/clickhouse/analytics?refresh=${refresh}`),
+
+  runClickHouseQuery: (ds: DatasetName, sql: string) =>
+    apiFetch<ClickHouseQueryResult>(`/api/datasets/${ds}/clickhouse/query`, {
+      method: 'POST',
+      body: JSON.stringify({ sql }),
+    }),
 };

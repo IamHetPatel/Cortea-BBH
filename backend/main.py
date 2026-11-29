@@ -1,6 +1,11 @@
 """ForensicPulse FastAPI Backend — Interactive Audit Investigation Workbench API."""
 from __future__ import annotations
 
+# Bootstrap Aikido Zen BEFORE importing HTTP/SQL/FastAPI modules so runtime protection covers every sink.
+from backend import security_zen
+
+security_zen.bootstrap_zen()
+
 import mimetypes
 import time
 from pathlib import Path
@@ -12,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import het_engine
+from backend import clickhouse_analytics, het_engine
 from backend.auth import auth_router, require_auditor
 from backend.config import settings
 from backend.dataset_loader import DatasetStore
@@ -23,9 +28,11 @@ from backend.voi_ranker import apply_adaptive_voi_ranking
 
 app = FastAPI(
     title="ForensicPulse — Audit Clue Investigation Workbench",
-    version="1.1.0",
-    description="High-precision forensic audit workbench combining DuckDB VoI triage with a deterministic 5-slot proof engine and Knowledge Graph.",
+    version="1.2.0",
+    description="High-precision forensic audit workbench combining DuckDB VoI triage, deterministic 5-slot proof engine, ClickHouse chDB OLAP, Vonage OAuth 2.0, and Aikido Zen firewall.",
 )
+
+security_zen.attach_fastapi_middleware(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -109,12 +116,24 @@ class AutopilotStepBody(BaseModel):
     exclude_lead_ids: list[str] = Field(default_factory=list)
 
 
+class ClickHouseQueryBody(BaseModel):
+    sql: str = Field(..., min_length=6, max_length=4000)
+
+
 # ------------------------------------------------------------------
 # Core Status & Dataset Sync
 # ------------------------------------------------------------------
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "service": "ForensicPulse", "version": "1.0.0"}
+    return {
+        "status": "ok",
+        "service": "ForensicPulse",
+        "version": "1.2.0",
+        "partners": {
+            "clickhouse": clickhouse_analytics.get_clickhouse_status(),
+            "aikido_zen": security_zen.get_zen_status(),
+        },
+    }
 
 
 @protected.get("/api/status")
@@ -595,12 +614,22 @@ def fetch_pbc(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
     client = _get_client(ds)
+    t0 = time.perf_counter()
     try:
         res = client.request_pbc(body.transaction_ids, download_docs=body.download_docs)
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    clickhouse_analytics.log_telemetry_event(
+        dataset=ds,
+        event_type="pbc_fetch",
+        elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+        units_delta=int(res.get("metered_units_spent_now") or 0),
+        cache_hit=len(res.get("fetched_from_api") or []) == 0,
+        detail=f"requested={len(res.get('requested_ids') or [])}, cached={len(res.get('served_from_cache') or [])}",
+    )
 
     engine_refresh = None
     if res.get("fetched_from_api"):
@@ -700,11 +729,20 @@ def stream_document_raw(dataset: str, document_id: str) -> Any:
     doc = client.get_document_by_id(document_id)
     if not doc or not doc.get("local_path"):
         raise HTTPException(status_code=404, detail=f"Raw file for '{document_id}' not found")
-    p = Path(doc["local_path"])
+    p = Path(doc["local_path"]).resolve()
+    ds_root = client.ds_dir.resolve()
+    if ds_root not in p.parents:
+        raise HTTPException(status_code=403, detail="Refused: document path escapes dataset directory")
     if not p.exists():
         raise HTTPException(status_code=404, detail="Local cached file missing on disk")
     ctype = doc.get("content_type") or mimetypes.guess_type(p.name)[0] or "application/octet-stream"
-    return FileResponse(p, media_type=ctype, filename=doc["filename"], content_disposition_type="inline")
+    return FileResponse(
+        p,
+        media_type=ctype,
+        filename=doc["filename"],
+        content_disposition_type="inline",
+        headers={"Content-Security-Policy": "sandbox"},
+    )
 
 
 # ------------------------------------------------------------------
@@ -1701,6 +1739,59 @@ def engine_refresh(dataset: str, rebuild: bool = False) -> dict[str, Any]:
         ok = het_engine.ensure_engine_db(ds, rebuild=True)
         return {"ready": ok, "dataset": ds, "summary": het_engine.get_engine_summary(ds)}
     return het_engine.refresh_after_pbc(ds)
+
+
+# ------------------------------------------------------------------
+# ClickHouse Real-Time OLAP & Partner Stack Telemetry
+# ------------------------------------------------------------------
+@protected.get("/api/partners/status")
+def partners_status() -> dict[str, Any]:
+    """Live integration status for all 4 partner technologies (ClickHouse, Aikido, Vonage, Gemini)."""
+    from backend.auth import auth_service
+    from backend.llm_extractor import is_llm_configured
+
+    auth_cfg = auth_service.get_public_config()
+    return {
+        "clickhouse": clickhouse_analytics.get_clickhouse_status(),
+        "aikido": security_zen.get_zen_status(),
+        "vonage": {
+            "configured": bool(auth_cfg.get("vonage_configured")),
+            "sandbox_mode": bool(auth_cfg.get("sandbox_mode")),
+            "oauth_enabled": True,
+            "channels": auth_cfg.get("channels", []),
+        },
+        "gemini": {
+            "configured": bool(is_llm_configured()),
+            "model": settings.gemini_model,
+        },
+    }
+
+
+@protected.get("/api/datasets/{dataset}/clickhouse/analytics")
+def clickhouse_olap_analytics(dataset: str, refresh: bool = False) -> dict[str, Any]:
+    """Run real ClickHouse SQL OLAP analytics & agent telemetry via embedded chDB / ClickHouse Cloud."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+    return clickhouse_analytics.get_forensic_olap(ds, refresh=refresh)
+
+
+@protected.post("/api/datasets/{dataset}/clickhouse/query")
+def clickhouse_readonly_query(dataset: str, body: ClickHouseQueryBody) -> dict[str, Any]:
+    """Execute a sanitized read-only ClickHouse SELECT/WITH SQL query over the dataset ledger."""
+    ds = _validate_dataset(dataset)
+    store = _get_store(ds)
+    if not store.is_ready():
+        raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
+    try:
+        return clickhouse_analytics.run_readonly_sql(ds, body.sql)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"ClickHouse SQL error: {exc}") from exc
 
 
 app.include_router(protected)

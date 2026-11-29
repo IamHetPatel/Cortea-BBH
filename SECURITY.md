@@ -18,17 +18,11 @@ This tool reads a company's books and its documents, spends metered requests on 
 
 ## Aikido (partner integration)
 
-- **Code scanning (SAST, dependencies, secrets, IaC):** the repository is connected at app.aikido.dev with GitHub sign-in. Findings are fixed or justified in this file.
-- **Zen in-app firewall:** `python3 -m engine.secure <dataset> [--live]` starts the same API with Aikido Zen loaded before any engine import (`pip install ".[security]"`).
-  - Zen instruments `sqlite3` and outbound HTTP (the Cortea API and Gemini).
-  - With `AIKIDO_TOKEN` in `.env`, it reports to the Aikido dashboard; `AIKIDO_BLOCK=true` turns on blocking.
-  - Request-level attack detection needs a framework Zen supports (Flask, Django, FastAPI/Starlette, Quart). The engine API uses the standard library's `http.server`, so its own guards above still do that job.
-- **For a FastAPI backend** (for example the `backend/` on the `dominik` branch), add these two lines at the very top of the entry module, above every other import:
-
-  ```python
-  import aikido_zen
-  aikido_zen.protect()
-  ```
+- **Code scanning (SAST, dependencies, secrets, IaC):** the repository is connected at `app.aikido.dev` with GitHub sign-in. Both dependency lockfiles (`uv.lock` for Python and `frontend/package-lock.json` with 0 npm audit vulnerabilities) are committed and kept in sync on `main`.
+- **Zen in-app firewall (FastAPI production workbench):** [backend/security_zen.py](backend/security_zen.py) loads `AIKIDO_TOKEN` / `AIKIDO_BLOCK` at the very top of [backend/main.py](backend/main.py) before framework/HTTP/DB imports, invokes `aikido_zen.protect()`, attaches `AikidoFastAPIMiddleware` for request-level attack detection & rate limiting, and binds Vonage OAuth auditor identities via `aikido_zen.set_user()`.
+- **Zen in-app firewall (standalone stdlib engine API):** `python3 -m engine.secure <dataset> [--live]` starts `engine.api` under `aikido_zen.protect()` (`uv sync --extra security` or `pip install ".[security]"`).
+- **Read-only ClickHouse SQL sandboxing:** [backend/clickhouse_analytics.py](backend/clickhouse_analytics.py) enforces single-statement `SELECT`/`WITH`-only queries and blocks all DDL/DML and external table functions (`url`, `file`, `remote`, `s3`, etc.).
+- **Sandboxed document serving:** Both `engine/api.py` and `backend/main.py` serve raw PBC documents with `Content-Security-Policy: sandbox` and isolate HTML previews in script-less iframes.
 
 ## Reporting
 

@@ -33,7 +33,18 @@ ForensicPulse is an interactive forensic audit workbench built around the three 
    - **Stage 2 — Request (`/:dataset/request`)**: Focused 1-unit request confirmation gate with zero-cost disclosure/delegation checks and collapsible cluster entry picker.
    - **Stage 3 — Inspect (`/:dataset/inspect/:entryId`)**: Compact verdict strip, collapsible **Deterministic 5-Slot Proof Engine & KG** panel with clickable `S1`–`S5` citations, tabbed `Documents | People & Entry` rail, and distraction-free Original/Text/AI viewer.
    - **Stage 4 — Dossiers (`/:dataset/dossier`)**: Conclusion → Source presentation cards, transparent **False Accusations** & **Withdrawn** breakdowns, and Draft Verdict builder with dual Safety Gate + 1-click **5-Slot Engine Draft**.
-   - **Top-Right `⋮` Menu & `⌘K` Command Palette**: Houses `Ledger Explorer`, `Company Records`, `Ledger Statistics`, `Autonomy Settings`, 3-tab **Pipeline & 5-Slot Proof Inspector** (`DuckDB 20` | `5-Slot Engine & KG` | `Engine Planner`), **Guided 2-Min Demo**, and **Presentation Mode (118% zoom)**.
+   - **Top-Right `⋮` Menu & `⌘K` Command Palette**: Houses `Ledger Explorer`, `Company Records`, `Ledger Statistics`, `Autonomy Settings`, 4-tab **Pipeline, 5-Slot Proof & ClickHouse Inspector** (`DuckDB 20` | `5-Slot Engine & KG` | `Engine Planner` | `ClickHouse OLAP`), **Guided 2-Min Demo**, and **Presentation Mode (118% zoom)**.
+
+---
+
+## Partner Technology Integrations (4 / 4 Wired in Production)
+
+| Partner | Integration | Where |
+|---|---|---|
+| **1. ClickHouse (`chDB` + Cloud)** | Embedded ClickHouse C++ OLAP (`chdb`) for vectorized ledger quantiles (`quantileExact`), Benford χ²/MAD analysis, persistent `MergeTree` AI/agent telemetry (`fp_obs.audit_telemetry`), optional ClickHouse Cloud HTTPS mode, and a sandboxed live read-only SQL explorer in the Pipeline Inspector. | [backend/clickhouse_analytics.py](backend/clickhouse_analytics.py), `GET /api/datasets/{ds}/clickhouse/analytics`, `POST /api/datasets/{ds}/clickhouse/query` |
+| **2. Vonage Verify v2 (OAuth 2.0)** | Central OAuth 2.0 + PKCE (S256) auditor authentication via Vonage Verify v2 (SMS / Voice / WhatsApp / Email) protecting every platform `/api/*` route, with audit event log & dev skip side-door. | [backend/auth.py](backend/auth.py), [backend/vonage_client.py](backend/vonage_client.py), [frontend/src/components/AuditorLogin.tsx](frontend/src/components/AuditorLogin.tsx) |
+| **3. Aikido Security (Zen + SAST/SCA)** | In-app runtime firewall (`aikido_zen.protect()` + `AikidoFastAPIMiddleware` bound to Vonage auditor identity + `python3 -m engine.secure`), synced `uv.lock` & `frontend/package-lock.json` (`0` npm vulns), sandboxed raw doc CSP, and SQL sandbox guards. | [backend/security_zen.py](backend/security_zen.py), [engine/secure.py](engine/secure.py), [SECURITY.md](SECURITY.md) |
+| **4. Google Gemini** | Vision OCR double-read transcription for scanned PDFs/images, quote-offset grounded semantic correspondence analysis (discards ungrounded claims), and citation-locked accusation reasoning polish. | [backend/llm_extractor.py](backend/llm_extractor.py), [engine/llm.py](engine/llm.py) |
 
 ---
 

@@ -325,6 +325,122 @@ export interface EngineVerification {
   summary: string;
 }
 
+export interface PartnersStatus {
+  clickhouse: {
+    available: boolean;
+    mode: string;
+    chdb_installed: boolean;
+    chdb_version: string | null;
+    cloud_configured: boolean;
+    cloud_host: string | null;
+    telemetry_engine: string | null;
+  };
+  aikido: {
+    installed: boolean;
+    version: string | null;
+    active: boolean;
+    middleware_attached: boolean;
+    mode: string;
+    token_configured: boolean;
+    error: string | null;
+  };
+  vonage: {
+    configured: boolean;
+    sandbox_mode: boolean;
+    oauth_enabled: boolean;
+    channels: string[];
+  };
+  gemini: {
+    configured: boolean;
+    model: string;
+  };
+}
+
+export interface ClickHouseOlapAnalytics {
+  available: boolean;
+  dataset: DatasetName;
+  error?: string;
+  engine?: PartnersStatus['clickhouse'];
+  elapsed_ms?: number;
+  query_stats?: {
+    rows_read: number;
+    bytes_read: number;
+    throughput_rows_per_sec: number;
+    ledger_file: string;
+  };
+  core?: Record<string, any>;
+  sources?: {
+    source: string;
+    lines: number;
+    entries: number;
+    human_preparers: number;
+    unapproved_entries: number;
+    self_approved_entries: number;
+    total_debit: number;
+    p50_debit: number;
+    p95_debit: number;
+    max_debit: number;
+  }[];
+  benford?: {
+    sample_entries: number;
+    chi_squared: number;
+    mad: number;
+    conformity: string;
+    digits: {
+      digit: number;
+      count: number;
+      observed_pct: number;
+      expected_pct: number;
+      delta_pct: number;
+    }[];
+  };
+  top_preparers?: Record<string, any>[];
+  monthly?: {
+    month: string;
+    entries: number;
+    total_debit: number;
+    weekend_entries: number;
+    round_hundred_entries: number;
+  }[];
+  preset_queries?: { id: string; label: string; sql: string }[];
+  telemetry?: {
+    available: boolean;
+    engine?: string;
+    total_events: number;
+    total_cache_hits?: number;
+    total_units_logged?: number;
+    by_event_type: {
+      event_type: string;
+      events: number;
+      p50_ms: number;
+      p95_ms: number;
+      metered_units: number;
+      cache_hits: number;
+    }[];
+    recent_events: {
+      ts: string;
+      dataset: string;
+      event_type: string;
+      actor: string;
+      elapsed_ms: number;
+      units_delta: number;
+      cache_hit: number;
+      detail: string;
+    }[];
+  };
+}
+
+export interface ClickHouseQueryResult {
+  dataset: DatasetName;
+  engine: string;
+  elapsed_ms: number;
+  rows_read: number;
+  bytes_read: number;
+  row_count: number;
+  columns: string[];
+  rows: Record<string, any>[];
+}
+
 export interface LeadsResponse {
   dataset: DatasetName;
   total: number;
