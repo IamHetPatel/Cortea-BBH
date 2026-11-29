@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     audit_clue_team_id: str = ""
     audit_clue_expires_at: str = ""
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     data_dir: Path = ROOT_DIR / "data"
     block_api_requests: bool = False
 
