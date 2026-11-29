@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     aikido_block: bool = False
     aikido_zen_enabled: bool = False
 
+    block_api_forced_by_env: bool = False
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
@@ -71,6 +73,22 @@ class Settings(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         if not self.audit_clue_token and self.cortea_token:
             self.audit_clue_token = self.cortea_token
+        # The kill switch survives restarts: BLOCK_API_REQUESTS from the environment/.env forces it on, and the
+        # last value set from the UI is kept in data/.block_api_requests ("1" = blocked). Either one blocks.
+        self.block_api_forced_by_env = bool(self.block_api_requests)
+        if self.block_api_flag_file.exists() and self.block_api_flag_file.read_text().strip() == "1":
+            self.block_api_requests = True
+
+    @property
+    def block_api_flag_file(self) -> Path:
+        return self.data_dir / ".block_api_requests"
+
+    def set_block_api(self, blocked: bool) -> bool:
+        """Set the kill switch from the UI and remember it; the env flag keeps it on regardless."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.block_api_flag_file.write_text("1" if blocked else "0")
+        self.block_api_requests = bool(blocked) or self.block_api_forced_by_env
+        return self.block_api_requests
 
     def dataset_dir(self, dataset: str) -> Path:
         p = self.data_dir / dataset

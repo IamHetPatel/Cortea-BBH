@@ -101,11 +101,74 @@ def score_address_match(addr_a: str, addr_b: str) -> dict[str, Any]:
     # Require positive total >= 7.0 (e.g. matching street_num + city OR matching street_num + fuzzy street_name)
     return {"is_match": total >= 7.0, "weight": total, "components": weights}
 
+# Generic payment-pressure / first-person self-receipt language (no dataset-specific wording).
+PRESSURE_OR_SELF_RECEIPT_RE = re.compile(
+    r"\bpay(?:ment)?\s+(?:it\s+)?(?:today|now|immediately|urgently)\b"
+    r"|\b(?:quick|urgent|immediate|rush(?:ed)?|same[- ]day)\s+payment\b"
+    r"|\b(?:I|we)\s+(?:have\s+)?(?:personally\s+)?(?:signed|accepted|signed\s+off)\b[^\n]{0,40}\b(?:receipts?|goods|deliver\w*)\b"
+    r"|\b(?:I|we)\s+(?:have\s+)?(?:received|took\s+delivery)\b[^\n]{0,40}\b(?:myself|personally)\b",
+    re.I,
+)
+# Routine payment-run / status queries that an AI reader may over-flag as "pressure".
+ROUTINE_PAYMENT_QUERY_RE = re.compile(r"\bprioriti[sz]e\b|\bnext\s+(?:payment\s+)?run\b|\bwhich\s+run\b|\bpayment\s+status\b", re.I)
+# Generic staged / milestone billing language plus a completion statement (used only to raise a look-alike warning).
+STAGE_BILLING_RE = re.compile(
+    r"\b(?:stage|milestone|instal?ments?|phase|tranche)s?\b[^\n]{0,120}\b(?:bill|invoic|pay)\w*"
+    r"|\b(?:bill|invoic|pay)\w*\b[^\n]{0,120}\b(?:stage|milestone|instal?ment|phase|tranche)s?\b",
+    re.I,
+)
+STAGE_COMPLETION_RE = re.compile(r"\b(?:complete[ds]?|completed|finished|signed[- ]off|accepted)\b", re.I)
+ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+# Smoking-gun codes that prove money reached the linked person (or an account/address/company tied to them).
+BENEFIT_SG_CODES = frozenset(
+    {"payroll_account_match", "employee_home_address_match", "employee_owns_entity", "receipt_overstatement"}
+)
+# Smoking-gun codes proving a destination account does not belong to the legitimate payee.
+ACCOUNT_OWNERSHIP_FAIL_CODES = frozenset({"payee_address_mismatch", "employee_home_address_match", "payroll_account_match"})
+
+
+def _doc_type(filename: str) -> str:
+    return (filename or "").split("-", 1)[0].lower()
+
+
+def _parse_contract_term_ends(text: str) -> list[str]:
+    """Extract ISO 'Term end' dates from a contract file (pipe-table or one-label-per-line layouts)."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    ends: list[str] = []
+    for i, ln in enumerate(lines):
+        cells = [c.strip() for c in ln.split("|")]
+        if len(cells) > 1:
+            norm = [c.lower() for c in cells]
+            if "term end" not in norm:
+                continue
+            k = norm.index("term end")
+            for row in lines[i + 1 :]:
+                rc = [c.strip() for c in row.split("|")]
+                if len(rc) != len(cells):
+                    break
+                if ISO_DATE_RE.fullmatch(rc[k]):
+                    ends.append(rc[k])
+        elif ln.lower() == "term end":
+            def _is_label(s: str) -> bool:
+                return bool(re.fullmatch(r"[A-Za-z][A-Za-z ]*", s)) and s.upper() == s
+
+            start, end = i, i
+            while start > 0 and _is_label(lines[start - 1]):
+                start -= 1
+            while end + 1 < len(lines) and _is_label(lines[end + 1]):
+                end += 1
+            n, k = end - start + 1, i - start
+            if end + 1 + k < len(lines) and ISO_DATE_RE.fullmatch(lines[end + 1 + k]):
+                ends.append(lines[end + 1 + k])
+    return ends
+
+
 RED_FLAG_RULES = [
     (
         "bank_notice",
         re.compile(
-            r"\bbank_notice\b|supplier notified new bank details|\b202\d-\d{2}-\d{2},ACCT-\d+",
+            r"\bbank_notice\b|\b\d{4}-\d{2}-\d{2},ACCT-\d+",
             re.I,
         ),
         "Supplier/payroll bank account changed via notice",
@@ -142,14 +205,10 @@ RED_FLAG_RULES = [
     ),
     (
         "rush_pressure",
-        re.compile(r"pay\s+today|quick\s+payment|delivered direct to the line|signed the receipts myself", re.I),
-        "Pressure to expedite payment / bypass stores",
+        PRESSURE_OR_SELF_RECEIPT_RE,
+        "Pressure to expedite payment / self-signed receipt",
     ),
-    (
-        "expired_contract",
-        re.compile(r"TERM END\s*[\n|]\s*202[0-4]-", re.I),
-        "Expired customer/supplier contract",
-    ),
+    # Contract expiry is checked against the entry posting date in analyze_document (no fixed fiscal year).
 ]
 
 
@@ -243,6 +302,7 @@ class EvidenceAnalyzer:
                             ),
                             "linked_person": emp,
                             "linked_tx": first_tx,
+                            "account": acct,
                         }
                     )
         return findings
@@ -309,6 +369,7 @@ class EvidenceAnalyzer:
 
         if diff > 1.0:
             linked_person = self._staff_by_pid.get(claimant_pid) if claimant_pid else None
+            claim_doc = next((d for d in docs if d["filename"].startswith("claim_form-")), None)
             return [
                 {
                     "code": "receipt_overstatement",
@@ -319,6 +380,10 @@ class EvidenceAnalyzer:
                         f"supporting receipt total (${rcpt_sum:,.2f}; no-receipt allowance ${no_receipt_allowance:,.2f})."
                     ),
                     "linked_person": linked_person,
+                    # Two independent documents disagree: the claim form vs. the receipt(s).
+                    "evidence_doc_types": ["claim_form", "expense_receipt"],
+                    "document_id": (claim_doc or {}).get("document_id"),
+                    "filename": (claim_doc or {}).get("filename"),
                 }
             ]
         return []
@@ -426,6 +491,8 @@ class EvidenceAnalyzer:
                                 "match_components": best_match_info["components"],
                                 "document_id": pr["doc_id"],
                                 "filename": pr["filename"],
+                                "account": pr["acct"],
+                                "evidence_doc_types": [_doc_type(pr["filename"]), "personnel_file"],
                             }
                         )
 
@@ -446,9 +513,13 @@ class EvidenceAnalyzer:
                         ),
                         "document_id": pr["doc_id"],
                         "filename": pr["filename"],
+                        "account": pr["acct"],
+                        "evidence_doc_types": [_doc_type(pr["filename"]), "registry_extract"],
                     }
                     if entered_emp:
-                        finding["linked_person"] = entered_emp
+                        # The clerk who KEYED the account is recorded as the keyer only. Keying is an execution step
+                        # (Opportunity), never proof that the money reached them, so it is NOT `linked_person`.
+                        finding["keyed_by"] = entered_emp
                     findings.append(finding)
         return findings
 
@@ -511,10 +582,34 @@ class EvidenceAnalyzer:
                     "severity": "smoking_gun",
                     "label": f"BENEFICIARY ACCOUNT KEYED MANUALLY BY {who}",
                     "detail": f"Payment instruction shows beneficiary bank account was manually overridden by {who} instead of using supplier master.",
-                    "linked_person": linked,
+                    # Keyer only (Opportunity) — not proof of personal benefit.
+                    "keyed_by": linked,
                 }
             ]
         return []
+
+    def _check_contract_expired(self, doc: dict[str, Any], text: str) -> list[dict[str, Any]]:
+        """Flag a contract whose latest 'Term end' precedes the posting date of an entry it supports."""
+        term_ends = _parse_contract_term_ends(text)
+        if not term_ends:
+            return []
+        latest_end = max(term_ends)
+        expired_on: list[str] = []
+        for tx in doc.get("transaction_ids") or []:
+            row = self.store.fetchone("SELECT posting_date::VARCHAR FROM entries WHERE entry_id = ?", [tx])
+            posted = str(row[0])[:10] if row and row[0] else ""
+            if posted and posted > latest_end:
+                expired_on.append(f"{tx} posted {posted}")
+        if not expired_on:
+            return []
+        return [
+            {
+                "code": "expired_contract",
+                "severity": "high",
+                "label": "Expired customer/supplier contract",
+                "matches": [f"term end {latest_end}; {', '.join(expired_on[:3])}"],
+            }
+        ]
 
     def analyze_document(self, doc: dict[str, Any]) -> dict[str, Any]:
         parsed = doc.get("parsed") or {}
@@ -541,6 +636,8 @@ class EvidenceAnalyzer:
             flags.extend(self._check_manual_payment_account_override(text))
         if fn.startswith("entry_change_history-") or fn.startswith("journal_voucher-"):
             flags.extend(self._check_spoofed_approval_override(fn, text))
+        if re.search(r"\bterm\s+end\b", text, re.I):
+            flags.extend(self._check_contract_expired(doc, text))
 
         accts = sorted(set(RE_ACCT.findall(text)))
         pids = sorted(set(RE_PID.findall(text)))
@@ -627,15 +724,14 @@ class EvidenceAnalyzer:
                         "detail": "Round-dollar daily travel allowances do not require receipts under policy; compare receipts only against receipted lines.",
                     }
                 )
-            if fn.startswith("entry_correspondence-") and (
-                "bills each stage of the order" in low or "both stages are complete" in low
-            ):
+            # Generic staged/milestone billing explanation + a completion statement in internal correspondence
+            if fn.startswith("entry_correspondence-") and STAGE_BILLING_RE.search(txt) and STAGE_COMPLETION_RE.search(txt):
                 traps.append(
                     {
                         "type": "lookalike_warning",
                         "code": "stage_billing",
                         "label": "Legitimate stage billing confirmed in correspondence",
-                        "detail": "Internal correspondence explains that the supplier bills equal instalments across stages of the same order — not a fraudulent duplicate.",
+                        "detail": "Internal correspondence explains the order is billed in stages/milestones and that the stages are complete — verify it is not a fraudulent duplicate.",
                     }
                 )
             if fn.startswith("contract_file-") and "advance_billing" in low:
@@ -722,16 +818,29 @@ class EvidenceAnalyzer:
             or (d["filename"].startswith("vendor_change_history-") and "none recorded" not in ((d.get("parsed") or {}).get("text", "").lower()))
             for d in tx_docs
         )
-        if bank_fail_sgs or bank_notice_present:
-            primary_sg = bank_fail_sgs[0] if bank_fail_sgs else None
+        if bank_fail_sgs:
+            primary_sg = bank_fail_sgs[0]
             checks.append(
                 {
                     "code": "bank_integrity",
                     "status": "fail",
                     "label": "Bank Account Diverted or Mismatched",
-                    "detail": primary_sg["detail"] if primary_sg else "Supplier bank details were changed via bank_notice on file.",
-                    "document_id": (primary_sg or {}).get("document_id") or (vch_doc or acct_doc or {}).get("document_id"),
-                    "filename": (primary_sg or {}).get("filename") or (vch_doc or acct_doc or {}).get("filename"),
+                    "detail": primary_sg["detail"],
+                    "document_id": primary_sg.get("document_id") or (vch_doc or acct_doc or {}).get("document_id"),
+                    "filename": primary_sg.get("filename") or (vch_doc or acct_doc or {}).get("filename"),
+                }
+            )
+        elif bank_notice_present:
+            # A bank-detail change notice on its own is routine; it only becomes a factual contradiction once the
+            # new account is shown not to belong to the payee (address/holder/payroll/home-address checks above).
+            checks.append(
+                {
+                    "code": "bank_integrity",
+                    "status": "caution",
+                    "label": "Bank Details Changed by Notice — Verify New Account Ownership",
+                    "detail": "Supplier bank details were changed via a bank-detail notice; no ownership mismatch has been proven yet.",
+                    "document_id": (vch_doc or acct_doc or {}).get("document_id"),
+                    "filename": (vch_doc or acct_doc or {}).get("filename"),
                 }
             )
         elif acct_doc or vch_doc or pay_instr_doc:
@@ -851,7 +960,7 @@ class EvidenceAnalyzer:
                     "code": "stage_billing_ok",
                     "status": "pass",
                     "label": "Stage Billing Verified",
-                    "detail": "Correspondence confirms the supplier bills equal instalments across completed stages of the same order.",
+                    "detail": "Correspondence confirms the order is billed in stages/milestones and that the billed stages are complete.",
                     "document_id": corr_doc["document_id"],
                     "filename": corr_doc["filename"],
                 }
@@ -974,13 +1083,20 @@ class EvidenceAnalyzer:
         strong_suspects = [p for p in person_attributions if p["classification"] == "strong_suspect"]
         beneficiaries = [p for p in person_attributions if p["benefit"]]
         if strong_suspects or beneficiaries:
+            top = (strong_suspects or beneficiaries)[0]
             names = ", ".join(f"{p['name']} ({p['person_id']})" for p in (strong_suspects or beneficiaries)[:2])
+            if top.get("benefit"):
+                label = f"Employee Personal Benefit & Knowledge Linked: {names}"
+                detail = top["benefit"][0]
+            else:
+                label = f"Employee Originated Proven Payment Diversion: {names}"
+                detail = (top.get("diversion") or top.get("knowledge") or [""])[0]
             checks.append(
                 {
                     "code": "personal_benefit",
                     "status": "fail",
-                    "label": f"Employee Personal Benefit & Knowledge Linked: {names}",
-                    "detail": (strong_suspects or beneficiaries)[0]["benefit"][0],
+                    "label": label,
+                    "detail": detail,
                     "document_id": smoking_guns[0].get("document_id") if smoking_guns else None,
                     "filename": smoking_guns[0].get("filename") if smoking_guns else None,
                 }
@@ -1042,13 +1158,52 @@ class EvidenceAnalyzer:
             "checks": checks,
         }
 
+    def _business_side_roles(self, docs: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """People who control the business side of a transaction: requested it, signed its receipt, or claimed it."""
+        roles: dict[str, list[str]] = defaultdict(list)
+
+        def add(pid: str, role: str) -> None:
+            if pid in self._staff_by_pid and role not in roles[pid]:
+                roles[pid].append(role)
+
+        for d in docs:
+            fn = d["filename"]
+            txt = (d.get("parsed") or {}).get("text", "")
+            if fn.startswith("purchase_order-"):
+                for m in re.finditer(r"Requested by\s*(?:\||:|\n)\s*[^\n]*?\((p-\d+)\)", txt, re.I):
+                    add(m.group(1), "requested the purchase")
+            elif fn.startswith("goods_receipt-"):
+                for m in re.finditer(r"(?:^|\n)\s*(?:goods|services)\s*\n\s*[^\n]*?\((p-\d+)\)", txt, re.I):
+                    add(m.group(1), "signed the goods/services receipt")
+                for m in re.finditer(r"(?:Received|Accepted|Signed)\s+by\s*(?:\||:|\n)\s*[^\n]*?\((p-\d+)\)", txt, re.I):
+                    add(m.group(1), "signed the goods/services receipt")
+            elif fn.startswith("approval_record-"):
+                for m in re.finditer(r"\b(?:receipt|delivery|goods)\b[^\n]{0,30}\bsigned by\s*[^\n]*?\b(p-\d+)\b", txt, re.I):
+                    add(m.group(1), "signed the receipt confirmation")
+            elif fn.startswith("claim_form-"):
+                m = re.search(r"Person ID\s*(?:\||:|\n)\s*(p-\d+)", txt)
+                if m:
+                    add(m.group(1), "submitted the claim")
+        return dict(roles)
+
     def compute_person_attribution(
         self,
         entry_detail: dict[str, Any],
         docs: list[dict[str, Any]],
         smoking_guns: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Per-person forensic attribution separating Benefit + Knowledge + Opportunity vs. Keyer-Only clerks."""
+        """Per-person forensic attribution separating Benefit + Knowledge + Opportunity vs. Keyer-Only clerks.
+
+        - Benefit: money reached the person or an account/address/company tied to them (own payroll account, home
+          address, ownership of the counterparty, own inflated claim). Never inferred from keying or filing alone.
+        - Knowledge: discretionary acts showing knowing involvement (self-approval outside delegation, falsified
+          approval, filing a bank-detail notice, creating a record, signing a receipt with no stores log, ...).
+        - Diversion: the person ORIGINATED (filed) the change to a destination account that a cross-document check
+          proves does not belong to the payee. Only counts toward Strong Suspect together with business-side control
+          of the same transaction (requested it / signed its receipt / claimed it).
+        - Opportunity: execution access (keying an account on a payment, role rights) — never implicating alone.
+        `doc_types_implicating` holds only document types on which a check fired against this person.
+        """
         entry = entry_detail["entry"]
         doa = entry_detail["doa_check"]
         people: dict[str, dict[str, Any]] = {}
@@ -1067,38 +1222,71 @@ class EvidenceAnalyzer:
                     "ledger_roles": [],
                     "benefit": [],
                     "knowledge": [],
+                    "diversion": [],
                     "opportunity": [],
+                    "keyed": False,
                     "doc_types_implicating": set(),
                 }
             if ledger_role and ledger_role not in people[pid]["ledger_roles"]:
                 people[pid]["ledger_roles"].append(ledger_role)
             return people[pid]
 
+        def implicate(p: dict[str, Any], *doc_types: str) -> None:
+            for dt in doc_types:
+                if dt:
+                    p["doc_types_implicating"].add(dt)
+
+        def sg_doc_types(sg: dict[str, Any]) -> list[str]:
+            types = [t for t in (sg.get("evidence_doc_types") or []) if t]
+            if not types and sg.get("filename"):
+                types = [_doc_type(sg["filename"])]
+            return types
+
         if entry.get("preparer_id"):
             p = ensure_person(entry["preparer_id"], "Preparer")
             if p and doa.get("self_approved") and not doa.get("active_delegations"):
                 p["knowledge"].append("Prepared and self-approved entry outside any active written delegation")
                 p["opportunity"].append("Bypassed workflow approval segregation")
-                p["doc_types_implicating"].add("ledger_doa")
+                implicate(p, "ledger_doa")
         if entry.get("approver_id"):
             p = ensure_person(entry["approver_id"], "Approver")
             if p and doa.get("over_limit") and not doa.get("active_delegations"):
                 p["opportunity"].append("Approved amount exceeding role authority limit without delegation")
 
-        # 1. Attribute smoking guns directly to Benefit
+        # 1. Smoking guns. Only codes proving money reached the linked person yield Benefit; keyers get Opportunity.
+        proven_foreign_accounts: dict[str, dict[str, Any]] = {}
         for sg in smoking_guns:
+            code = sg.get("code", "")
+            acct = sg.get("account") or next(iter(RE_ACCT.findall(sg.get("label", ""))), "")
+            if code in ACCOUNT_OWNERSHIP_FAIL_CODES and acct:
+                proven_foreign_accounts.setdefault(acct, sg)
             lp = sg.get("linked_person")
             if lp and lp.get("person_id"):
                 p = ensure_person(lp["person_id"])
                 if p:
-                    p["benefit"].append(sg["label"])
-                    p["doc_types_implicating"].add(sg.get("code", "smoking_gun"))
+                    if code in BENEFIT_SG_CODES:
+                        p["benefit"].append(sg["label"])
+                        implicate(p, *sg_doc_types(sg))
+                        if code == "payroll_account_match":
+                            implicate(p, "ledger_payroll")
+                    else:
+                        # e.g. falsified approval identity: knowing conduct, not proof of personal gain
+                        p["knowledge"].append(sg["label"])
+                        implicate(p, *sg_doc_types(sg))
+            kb = sg.get("keyed_by")
+            if kb and kb.get("person_id"):
+                p = ensure_person(kb["person_id"])
+                if p:
+                    p["keyed"] = True
+                    acct_lbl = f" {acct}" if acct else ""
+                    p["opportunity"].append(f"Keyed beneficiary account{acct_lbl} on a payment (execution step, not proof of benefit)")
 
         # 2. Attribute document-level instigation/knowledge actions
+        introduced_accounts: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for d in docs:
             fn = d["filename"]
             txt = (d.get("parsed") or {}).get("text", "")
-            doc_prefix = fn.split("-")[0]
+            doc_prefix = _doc_type(fn)
 
             for pid in set(RE_PID.findall(txt)):
                 ensure_person(pid)
@@ -1116,25 +1304,30 @@ class EvidenceAnalyzer:
                     if not p:
                         continue
                     if "bank_notice" in action:
+                        # Filing a notice is Knowledge (instigation) only — never Benefit by itself.
                         p["knowledge"].append("Filed supplier bank detail change notice (bank_notice)")
-                        p["benefit"].append("Redirected supplier remittance bank account")
-                        p["doc_types_implicating"].add("change_history")
+                        implicate(p, doc_prefix)
+                        line_end = txt.find("\n", m.end())
+                        line = txt[m.start() : line_end if line_end != -1 else len(txt)]
+                        new_accts = RE_ACCT.findall(line)
+                        if new_accts:
+                            introduced_accounts[actor].append((new_accts[-1], doc_prefix))
                     elif "people,record,-,created" in action:
                         p["knowledge"].append("Created new employee record in HR system")
-                        p["doc_types_implicating"].add("change_history")
+                        implicate(p, doc_prefix)
                     elif "manual_journals,approval" in action:
                         spoofed_pid = m.group(3)
                         if spoofed_pid and spoofed_pid != actor:
                             p["knowledge"].append(f"Overrode manual journal workflow and spoofed approval as {spoofed_pid}")
                         else:
                             p["knowledge"].append("Overrode manual journal approval outside normal workflow")
-                        p["doc_types_implicating"].add("change_history")
+                        implicate(p, doc_prefix)
                     elif "approval route,override" in action:
                         p["knowledge"].append("Overrode journal approval route outside normal workflow")
-                        p["doc_types_implicating"].add("change_history")
+                        implicate(p, doc_prefix)
                     elif "created at request of" in action:
                         p["knowledge"].append("Requested onboarding of this supplier")
-                        p["doc_types_implicating"].add("change_history")
+                        implicate(p, doc_prefix)
 
             # Journal voucher workflow override ('Approval route,override' + 'Approval recorded by')
             if fn.startswith("journal_voucher-") and re.search(r"Approval route\s*[,|:]\s*override", txt, re.I):
@@ -1147,16 +1340,16 @@ class EvidenceAnalyzer:
                             p["knowledge"].append(f"Recorded out-of-workflow override approval under {m_app.group(1)}'s name on journal voucher")
                         else:
                             p["knowledge"].append("Recorded out-of-workflow override approval on journal voucher")
-                        p["doc_types_implicating"].add("journal_voucher")
+                        implicate(p, doc_prefix)
 
-            # Payee setup: manual account entry on a mismatched/diverted payee
+            # Payee setup: the clerk who keyed the account on the first payment is a keyer (Opportunity only)
             if fn.startswith("payee_setup-"):
                 m_ent = re.search(r"Account entered on that payment by\s*\n\s*[^\n]*\((p-\d+)\)", txt, re.I)
-                if m_ent and any(sg.get("code") in ("payee_address_mismatch", "payroll_account_match", "employee_home_address_match") for sg in smoking_guns):
+                if m_ent:
                     p = ensure_person(m_ent.group(1))
                     if p:
-                        p["knowledge"].append("Manually keyed beneficiary bank account on payee setup record")
-                        p["doc_types_implicating"].add("payee_setup")
+                        p["keyed"] = True
+                        p["opportunity"].append("Keyed beneficiary bank account on payee setup record (execution step)")
 
             # Goods receipt signed with NO stores log entry
             if fn.startswith("goods_receipt-") and "Stores log entry" in txt and "None recorded" in txt:
@@ -1165,30 +1358,32 @@ class EvidenceAnalyzer:
                     p = ensure_person(m_gr.group(2))
                     if p:
                         p["knowledge"].append("Personally signed goods receipt with no warehouse stores log entry")
-                        p["doc_types_implicating"].add("goods_receipt")
+                        implicate(p, doc_prefix)
 
-            # Correspondence rush pressure or verbatim-grounded Gemini suspicious signals
+            # Correspondence pressure / self-receipt or verbatim-grounded AI suspicious signals
             if fn.startswith("entry_correspondence-"):
                 ai = (d.get("parsed") or {}).get("ai_analysis") or {}
                 for sig in ai.get("suspicious_signals") or []:
-                    q_low = (sig.get("quote") or "").lower()
-                    # Ignore routine supply-chain payment-run queries ("holding the following delivery")
-                    if "holding the following delivery" in q_low and "direct to the line" not in q_low:
+                    quote = sig.get("quote") or ""
+                    # Ignore routine payment-run / status queries unless they also carry pressure or self-receipt language
+                    if ROUTINE_PAYMENT_QUERY_RE.search(quote) and not PRESSURE_OR_SELF_RECEIPT_RE.search(quote):
                         continue
                     for pid in sig.get("person_ids") or []:
                         p = ensure_person(pid)
                         if p:
-                            p["knowledge"].append(f"{sig.get('label', 'Suspicious correspondence')}: “{sig.get('quote', '')[:90]}”")
-                            p["doc_types_implicating"].add("correspondence")
+                            p["knowledge"].append(f"{sig.get('label', 'Suspicious correspondence')}: “{quote[:90]}”")
+                            implicate(p, doc_prefix)
                 # Deterministic fallback if AI hasn't been run yet on this email
                 if not ai:
-                    for m_em in re.finditer(r"([A-Z][a-z]+ [A-Z]\. [A-Z][a-z]+)\s*\((p-\d+)\)\s*202\d-[^\n]+\n[^\n]+\n[^\n]+\n([^\n]+)", txt):
+                    for m_em in re.finditer(
+                        r"(?m)^([^\n()]+?)\s*\((p-\d+)\)\s+\d{4}-\d{2}-\d{2}[^\n]*\n[^\n]*\n[^\n]*\n([^\n]+)", txt
+                    ):
                         body = m_em.group(3)
-                        if re.search(r"pay today|quick payment|delivered direct to the line|signed the receipts myself", body, re.I):
+                        if PRESSURE_OR_SELF_RECEIPT_RE.search(body):
                             p = ensure_person(m_em.group(2))
                             if p:
-                                p["knowledge"].append(f"Sent email pressuring payment or bypassing stores: “{body[:90]}”")
-                                p["doc_types_implicating"].add("correspondence")
+                                p["knowledge"].append(f"Sent email pressuring payment or self-certifying receipt: “{body[:90]}”")
+                                implicate(p, doc_prefix)
 
             # Expense claimant
             if fn.startswith("claim_form-"):
@@ -1197,60 +1392,84 @@ class EvidenceAnalyzer:
                     p = ensure_person(mpid.group(1))
                     if p:
                         p["knowledge"].append("Submitted expense claim exceeding supporting receipt total")
-                        p["doc_types_implicating"].add("claim_form")
+                        implicate(p, doc_prefix)
 
-            # Populate Opportunity from ERP access rights
-            for pid, prec in people.items():
-                rights = self._rights_by_title.get(prec["title"].lower(), set())
-                if rights and not prec["opportunity"]:
-                    relevant = sorted(
-                        rights.intersection(
-                            {
-                                "file supplier bank notice",
-                                "create employee record",
-                                "edit payroll bank details",
-                                "set journal approval outside workflow",
-                                "accept goods and services",
-                                "request supplier onboarding",
-                                "edit payment bank details",
-                                "release billing hold",
-                                "override duplicate check",
-                            }
-                        )
+        # Populate Opportunity from ERP access rights
+        for pid, prec in people.items():
+            rights = self._rights_by_title.get(prec["title"].lower(), set())
+            if rights and not prec["opportunity"]:
+                relevant = sorted(
+                    rights.intersection(
+                        {
+                            "file supplier bank notice",
+                            "create employee record",
+                            "edit payroll bank details",
+                            "set journal approval outside workflow",
+                            "accept goods and services",
+                            "request supplier onboarding",
+                            "edit payment bank details",
+                            "release billing hold",
+                            "override duplicate check",
+                        }
                     )
-                    if relevant:
-                        prec["opportunity"].append(f"Role holds system rights: {', '.join(relevant[:3])}")
+                )
+                if relevant:
+                    prec["opportunity"].append(f"Role holds system rights: {', '.join(relevant[:3])}")
 
-        # 3. Compute final transparent attribution classification for every involved person
+        # 3. Diversion: the person filed the change to an account a cross-document check proves is not the payee's
+        business_roles = self._business_side_roles(docs)
+        for pid, intro in introduced_accounts.items():
+            p = people.get(pid)
+            if not p:
+                continue
+            for acct, src_type in intro:
+                sg = proven_foreign_accounts.get(acct)
+                if not sg or (sg.get("linked_person") or {}).get("person_id") == pid:
+                    continue
+                p["diversion"].append(
+                    f"Filed the bank-detail change to {acct}, which fails the payee ownership check ({sg.get('code')})"
+                )
+                implicate(p, src_type, *sg_doc_types(sg))
+
+        # 4. Compute final transparent attribution classification for every involved person
         CLERK_TITLES = ("accounts payable specialist", "accounts receivable specialist", "accounts payable supervisor")
         results = []
         for pid, p in people.items():
             has_benefit = len(p["benefit"]) > 0
             has_knowledge = len(p["knowledge"]) > 0
+            has_diversion = len(p["diversion"]) > 0
+            control_roles = business_roles.get(pid, [])
             indep_docs = len(p["doc_types_implicating"])
             is_clerk = any(ct in p["title"].lower() for ct in CLERK_TITLES)
 
-            # Log-likelihood style transparent point breakdown
+            # Log-likelihood style transparent point breakdown (max 100)
             score = (
-                (50 if has_benefit else 0)
+                (50 if has_benefit else (40 if has_diversion else 0))
                 + (35 if has_knowledge else 0)
                 + min(15, indep_docs * 5)
             )
             if has_benefit and has_knowledge:
                 classification = "strong_suspect"
                 label = "Strong Suspect (Benefit + Knowledge)"
-            elif has_benefit or (has_knowledge and indep_docs >= 2):
+            elif has_diversion and has_knowledge and control_roles:
+                classification = "strong_suspect"
+                label = "Strong Suspect (Originated Proven Diversion + Business-Side Control)"
+            elif has_benefit or has_diversion or (has_knowledge and indep_docs >= 2):
                 classification = "suspect"
                 label = "Suspect — Verify Supporting Documents"
             elif has_knowledge:
                 classification = "investigate"
                 label = "Investigate Further (No Proven Gain Yet)"
-            elif is_clerk or p["ledger_roles"]:
+            elif p["keyed"] or is_clerk or p["ledger_roles"]:
                 classification = "keyer_only"
                 label = "Keyer Only — Likely Innocent"
             else:
                 classification = "referenced"
                 label = "Referenced in Records"
+
+            diversion = list(dict.fromkeys(p["diversion"]))
+            if diversion and control_roles:
+                diversion.append(f"Same person {', '.join(control_roles)} on this transaction")
 
             results.append(
                 {
@@ -1264,8 +1483,11 @@ class EvidenceAnalyzer:
                     "classification_label": label,
                     "attribution_score": score,
                     "independent_doc_types": indep_docs,
+                    "implicating_doc_types": sorted(p["doc_types_implicating"]),
                     "benefit": list(dict.fromkeys(p["benefit"])),
                     "knowledge": list(dict.fromkeys(p["knowledge"])),
+                    "diversion": diversion,
+                    "business_side_roles": control_roles,
                     "opportunity": list(dict.fromkeys(p["opportunity"])),
                 }
             )
@@ -1417,6 +1639,16 @@ class EvidenceAnalyzer:
                         {**lp, "disclosures": self._disclosures_by_person.get(lp["person_id"], [])},
                     )
                     add_edge(p_nid, f"doc:{sg['document_id']}", sg["code"], risk="critical")
+                if sg.get("keyed_by") and sg.get("document_id"):
+                    kb = sg["keyed_by"]
+                    k_nid = f"person:{kb['person_id']}"
+                    add_node(
+                        k_nid,
+                        "person",
+                        f"{kb['name']} ({kb['title']})",
+                        {**kb, "disclosures": self._disclosures_by_person.get(kb["person_id"], [])},
+                    )
+                    add_edge(k_nid, f"doc:{sg['document_id']}", "keyed_account", risk="normal")
 
         # Deduplicate smoking guns by (code, label)
         uniq_sgs = []
@@ -1687,6 +1919,7 @@ class EvidenceAnalyzer:
             "referenced": 0,
         }
         best_attr: dict[str, Any] | None = None
+        implicating_types: set[str] = set()
         seen_contradictions: set[str] = set()
         verdict_statuses: list[str] = []
         disclosed_trap_found = False
@@ -1731,6 +1964,7 @@ class EvidenceAnalyzer:
 
             for attr in tx_attrs:
                 if attr.get("person_id") == person_id:
+                    implicating_types.update(attr.get("implicating_doc_types") or [])
                     if best_attr is None or CLASS_RANK.get(attr["classification"], -1) > CLASS_RANK.get(
                         best_attr["classification"], -1
                     ):
@@ -1751,17 +1985,11 @@ class EvidenceAnalyzer:
             else "Not linked to cited entries or documents"
         )
         is_keyer_only = person_cls in ("keyer_only", "referenced")
-        indep_docs = int((best_attr or {}).get("independent_doc_types") or 0)
-        if document_ids:
-            # Also count distinct doc-type prefixes explicitly cited by the auditor
-            cited_prefixes = {
-                d["filename"].split("-", 1)[0].lower()
-                for d in cited_docs_all
-                if d["document_id"] in set(document_ids)
-            }
-            indep_docs = max(indep_docs, len(cited_prefixes))
+        # Multi-document guardrail: count ONLY document types on which a check fired against this person (union across
+        # the cited entries). Merely citing more files never raises this count.
+        indep_docs = len(implicating_types)
 
-        # --- Evaluate Hard Blockers (Prevents Leslie & Mei-type False Accusations) ---
+        # --- Evaluate Hard Blockers (policy-exception look-alikes and execution-only clerks) ---
         if not has_factual_contradiction:
             if per_diem_trap_found:
                 blockers.append(
@@ -1802,6 +2030,11 @@ class EvidenceAnalyzer:
         if person_cls == "investigate":
             warnings.append(
                 f"{person_name} has partial signals ('Needs Review') — verify knowing involvement before submitting."
+            )
+        elif person_cls == "suspect":
+            warnings.append(
+                f"{person_name} is 'Suspect', not 'Strong Suspect' — personal benefit (or originating a proven diversion) "
+                "and knowing involvement are not both proven; verify before submitting."
             )
 
         if blockers:

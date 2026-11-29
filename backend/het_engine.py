@@ -3,7 +3,7 @@
 Follows ENGINE.md Option B (single-process library integration):
 - Zero modifications to `engine/` (keeps `engine/` stdlib-only and 100% overfitting-guarded).
 - Thread-safe per-dataset caching + read-only SQLite reads (`?mode=ro`) for concurrent FastAPI traffic.
-- Supports automatic rebuild on dataset sync and incremental refresh after PBC fetches (`docparse` + `detect_docs` + `kg`).
+- Supports automatic rebuild on dataset sync and incremental refresh after PBC fetches (`docparse` + Gemini for PDFs/images + `detect_docs` + `kg`).
 - Exposes 5-slot proof verdicts (S1..S5 + vetoes), Knowledge Graph collisions with field provenance,
   deterministic request planner, citation-verified accusation drafting, and cross-checks for preflight safety.
 """
@@ -115,6 +115,31 @@ def is_ready(dataset: str) -> bool:
         return False
 
 
+def _extract_pending(con: sqlite3.Connection, dataset: str) -> dict[str, Any]:
+    """Transcribe PDFs and images still at parsed=0 with Gemini (engine.llm: two readings, digits must agree).
+
+    Without this step the proof engine never sees receipts, payslips or scanned forms, so contradictions that live
+    only in those files stay invisible. Each file is cached under data/<dataset>/llm_cache, so a rerun costs nothing.
+    A missing key or a model error is reported, never raised: the refresh must still finish on the HTML and CSV.
+    """
+    pending = con.execute("SELECT COUNT(*) FROM document WHERE parsed = 0").fetchone()[0]
+    if not pending:
+        return {"pending": 0}
+    try:
+        engine_llm.api_key()
+    except engine_llm.LLMError as exc:
+        log.warning("engine: %d document(s) left unread: %s", pending, exc)
+        return {"pending": pending, "skipped": str(exc)}
+    try:
+        stats = engine_llm.extract(con, settings.data_dir / dataset / str(engine_llm.CONFIG["cache_dir"]))
+    except Exception as exc:  # network, quota or model errors must not break the refresh
+        log.exception("engine: model extraction failed")
+        return {"pending": pending, "error": str(exc)[:300]}
+    return {"pending": pending, "extracted": len(stats.get("done", [])), "calls": stats.get("calls", 0),
+            "from_cache": stats.get("from_cache", 0), "failed": len(stats.get("failed", [])),
+            "summary": engine_llm.extract_summary(con, stats)}
+
+
 def ensure_engine_db(dataset: str, *, rebuild: bool = False) -> bool:
     """Build `data/<dataset>/engine.sqlite` if missing (or when rebuild=True). Zero API calls."""
     ds_dir = settings.data_dir / dataset
@@ -129,7 +154,7 @@ def ensure_engine_db(dataset: str, *, rebuild: bool = False) -> bool:
 
         con = _connect_rw(dataset)
         try:
-            engine_load.load(dataset, con=con, data_dir=settings.data_dir)
+            engine_load.load(dataset, con=con, data_dir=ds_dir)   # load() wants the dataset folder itself
             if rebuild:
                 con.execute("DELETE FROM evidence")
                 con.execute("DELETE FROM role_record")
@@ -138,6 +163,7 @@ def ensure_engine_db(dataset: str, *, rebuild: bool = False) -> bool:
             pbc = _pbc_dir(dataset)
             if pbc.exists():
                 engine_docparse.load(con, pbc)
+                _extract_pending(con, dataset)
             results, _warnings = engine_detect_free.run_detectors(con, strict=False)
             leads = [l for v in results.values() for l in v]
             engine_detect_free.write_leads(con, leads)
@@ -151,7 +177,9 @@ def ensure_engine_db(dataset: str, *, rebuild: bool = False) -> bool:
 
 
 def refresh_after_pbc(dataset: str) -> dict[str, Any]:
-    """Incremental refresh after new PBC documents arrive (docparse -> detect_docs -> kg). Zero API calls."""
+    """Incremental refresh after new PBC documents arrive (docparse -> Gemini for PDFs/images -> detect_docs -> kg).
+
+    Zero Audit Clue calls; Gemini is called only for files not yet in the llm_cache."""
     with _lock(dataset):
         if not is_ready(dataset):
             if not ensure_engine_db(dataset):
@@ -162,6 +190,7 @@ def refresh_after_pbc(dataset: str) -> dict[str, Any]:
         try:
             pbc = _pbc_dir(dataset)
             parsed_stats = engine_docparse.load(con, pbc) if pbc.exists() else {}
+            extraction = _extract_pending(con, dataset)
             engine_detect_docs.run(con)
             g = engine_kg.build(con)
             con.commit()
@@ -176,6 +205,7 @@ def refresh_after_pbc(dataset: str) -> dict[str, Any]:
             "dataset": dataset,
             "elapsed_ms": elapsed_ms,
             "docparse": engine_api.jsonable(parsed_stats),
+            "extraction": extraction,
             "kg_counts": counts,
             "summary": summary,
         }
@@ -325,10 +355,13 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
         # Run deterministic planner (top 20)
         plan_rows = []
         try:
-            raw_plan = engine_planner.plan(con, 20)
+            # Only rows the engine's own loop would take (score >= its stop rule); blind one-per-type explorations
+            # score below it and would read as recommendations to spend units on opening balances and the like.
+            raw_plan = engine_planner.plan(con, 20, min_score=float(engine_planner.CONFIG["default_min_score"]))
             for row in raw_plan:
                 pd = engine_api.jsonable(row)
-                hyp = by_id.get(int(pd.get("hypothesis_id", -1)))
+                hid = pd.get("hypothesis_id")   # None on rows that test a whole entry rather than one case
+                hyp = by_id.get(int(hid)) if hid is not None else None
                 pd["person"] = hyp["person"] if hyp else None
                 pd["act"] = hyp["act"] if hyp else None
                 pd["party"] = hyp["party"] if hyp else None
@@ -652,17 +685,31 @@ def verify_accusation_with_engine(
             "summary": f"No hypothesis recorded for {person_id} in the deterministic 5-slot proof engine.",
         }
 
-    # Prefer a hypothesis that overlaps the cited transaction_ids, else the person's strongest hypothesis
+    # Only a case built on the cited entries can vouch for this accusation: a proven case on other entries says
+    # nothing about these. Among overlapping cases a veto wins, so one excuse on these entries blocks the filing.
     overlapping = [h for h in person_hyps if tx_set.intersection(h["entry_numbers"])]
-    pool = overlapping or person_hyps
-    pool.sort(
+    if not overlapping:
+        proven = [h for h in person_hyps if h["status"] == "accusable"]
+        hint = (f" The engine has a proven case for this person on {', '.join(proven[0]['entry_numbers'][:6])}:"
+                f" cite those entries instead." if proven else "")
+        return {
+            "available": True,
+            "matched_hypothesis_id": None,
+            "status": "no_overlap",
+            "slots_filled": 0,
+            "slots": {s: False for s in engine_ev.SLOTS},
+            "vetoes": [],
+            "suggested_entry_numbers": proven[0]["entry_numbers"] if proven else [],
+            "summary": f"None of the cited entries belongs to a 5-slot case for {person_id}.{hint}",
+        }
+    overlapping.sort(
         key=lambda h: (
-            0 if h["status"] == "accusable" else (1 if h["status"] == "vetoed" else 2),
+            0 if h["status"] == "vetoed" else (1 if h["status"] == "accusable" else 2),
             -h["slots_filled"],
             -float(h["score_db"]),
         )
     )
-    best = pool[0]
+    best = overlapping[0]
 
     if best["status"] == "accusable":
         summary = (

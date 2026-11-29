@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -34,6 +35,15 @@ class APIBlockedError(PBCClientError):
             "Disable it in the ⋮ menu to send live requests."
         )
         super().__init__(423, msg)
+
+
+_REQUEST_LOCKS: dict[str, threading.Lock] = {}
+_REQUEST_LOCKS_GUARD = threading.Lock()
+
+
+def _request_lock(dataset: str) -> threading.Lock:
+    with _REQUEST_LOCKS_GUARD:
+        return _REQUEST_LOCKS.setdefault(dataset, threading.Lock())
 
 
 class AuditClueClient:
@@ -176,16 +186,21 @@ class AuditClueClient:
         if not cleaned:
             raise ValueError("No transaction_ids provided")
 
-        cached_ids = set() if force_refresh else self.get_cached_tx_ids()
-        to_fetch = [tx for tx in cleaned if tx not in cached_ids]
-        already_cached = [tx for tx in cleaned if tx in cached_ids]
-
         fetched_responses: list[dict[str, Any]] = []
         metered_cost = 0
+        # One request at a time per dataset: two clicks (or the autopilot and a human) asking for the same entry at
+        # once would otherwise both see it as missing and both pay for it.
+        with _request_lock(self.dataset):
+            # Entries fetched by the engine's own client since startup count as held too (no second purchase).
+            self.hydrate_from_engine_pbc()
+            cached_ids = set() if force_refresh else self.get_cached_tx_ids()
+            to_fetch = [tx for tx in cleaned if tx not in cached_ids]
+            already_cached = [tx for tx in cleaned if tx in cached_ids]
 
-        # To avoid 422 too_broad (>50 docs), batch smartly: if batch > 3 fails with too_broad, split recursively!
-        if to_fetch:
-            self._fetch_batch_recursive(to_fetch, fetched_responses)
+            # One entry per POST: Cortea's response does not say which document belongs to which entry, so a
+            # multi-entry batch would attach every document to every entry. Units are per entry, so cost is equal.
+            for tx in to_fetch:
+                self._fetch_batch_recursive([tx], fetched_responses)
             metered_cost = sum(
                 r.get("metered", {}).get("transaction_units", 0)
                 for r in fetched_responses
@@ -215,7 +230,13 @@ class AuditClueClient:
     def _fetch_batch_recursive(self, batch: list[str], out: list[dict[str, Any]]) -> None:
         if not batch:
             return
-        idem_key = f"pbc-{self.dataset}-{hashlib.sha256(','.join(sorted(batch)).encode()).hexdigest()[:24]}-{uuid.uuid4().hex[:8]}"
+        # Deterministic key: a retry after a timeout, a restart, or the engine's own client asking for the same entry
+        # all reuse one key, so Cortea replays the stored answer instead of charging again. Same formula as
+        # engine/cortea_client.py for a single entry.
+        if len(batch) == 1:
+            idem_key = hashlib.sha256(f"{self.dataset}|{batch[0]}".encode()).hexdigest()
+        else:
+            idem_key = f"pbc-{self.dataset}-{hashlib.sha256(','.join(sorted(batch)).encode()).hexdigest()[:32]}"
         resp = self._request_with_retry(
             "POST",
             f"/api/{self.dataset}/pbc",
@@ -483,6 +504,18 @@ class AuditClueClient:
                 ),
             )
         return data
+
+    def prior_accusations(self, *, employee_id: str | None, name: str) -> list[dict[str, Any]]:
+        """Accusations already filed from this app (not withdrawn) for the same employee id or the same name."""
+        wanted_name = " ".join((name or "").split()).casefold()
+        out = []
+        with self._conn() as c:
+            for r in c.execute("SELECT accusation_id, name, employee_id, created_at FROM accusations WHERE withdrawn = 0"):
+                same_id = bool(employee_id) and str(r["employee_id"] or "") == str(employee_id)
+                same_name = bool(wanted_name) and " ".join((r["name"] or "").split()).casefold() == wanted_name
+                if same_id or same_name:
+                    out.append(dict(r))
+        return out
 
     def list_accusations(self) -> dict[str, Any]:
         if settings.block_api_requests:

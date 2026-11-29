@@ -676,8 +676,17 @@ def oauth_token(body: OAuthTokenRequest, response: Response) -> dict[str, Any]:
     }
 
 
+_LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}   # "testclient" = FastAPI TestClient
+
+
 @auth_router.post("/dev-skip")
-def dev_skip_login(response: Response, body: DevSkipRequest | None = None) -> dict[str, Any]:
+def dev_skip_login(request: Request, response: Response, body: DevSkipRequest | None = None) -> dict[str, Any]:
+    # The side door opens only for a browser on this machine: a visitor reaching a shared or deployed instance
+    # over the network must sign in with Vonage. (Behind a reverse proxy every client looks local, so set
+    # AUTH_DEV_SKIP_ENABLED=false there.)
+    client_host = request.client.host if request.client else ""
+    if client_host not in _LOCAL_CLIENTS:
+        raise HTTPException(status_code=403, detail="Dev skip-auth is only available from this machine.")
     token, user = auth_service.issue_dev_skip_session(body or DevSkipRequest())
     auth_service.set_session_cookie(response, token)
     return {
