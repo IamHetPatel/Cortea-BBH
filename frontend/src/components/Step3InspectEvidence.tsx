@@ -78,6 +78,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const [viewMode, setViewMode] = useState<'original' | 'text'>('original');
   const [railTab, setRailTab] = useState<'docs' | 'people'>('docs');
   const [activeCheck, setActiveCheck] = useState<EvidenceCheck | null>(null);
+  const [hoveredCheckDocId, setHoveredCheckDocId] = useState<string | null>(null);
   const [showLines, setShowLines] = useState(false);
   const [showEnginePanel, setShowEnginePanel] = useState(false);
   const [analyzingDoc, setAnalyzingDoc] = useState(false);
@@ -453,19 +454,24 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           {verdict.checks.length > 0 && (
             <div className="space-y-2">
               <div className="flex flex-wrap gap-1.5">
-                {verdict.checks.map((chk) => {
+                {verdict.checks.map((chk, idx) => {
                   const isActive = activeCheck?.code === chk.code;
                   return (
                     <button
                       key={chk.code}
                       type="button"
                       onClick={() => handleCheckClick(chk)}
+                      onMouseEnter={() => setHoveredCheckDocId(chk.document_id || null)}
+                      onMouseLeave={() => setHoveredCheckDocId(null)}
                       title={chk.detail}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                      style={{ animationDelay: `${idx * 90}ms` }}
+                      className={`relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
                         chk.status === 'fail'
-                          ? isActive
-                            ? 'border-rose-700 bg-rose-700 text-white'
-                            : 'border-rose-200 bg-white text-rose-800 hover:border-rose-400'
+                          ? `fp-stamp-land ${
+                              isActive
+                                ? 'border-rose-700 bg-rose-700 text-white'
+                                : 'border-rose-200 bg-white text-rose-800 hover:border-rose-400'
+                            }`
                           : chk.status === 'pass'
                             ? isActive
                               ? 'border-emerald-700 bg-emerald-700 text-white'
@@ -476,9 +482,26 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                       }`}
                     >
                       {chk.status === 'fail' ? (
-                        <AlertCircle className="h-3 w-3 shrink-0" />
+                        <span className="relative inline-flex items-center justify-center">
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 rounded-full border border-rose-500 fp-discrepancy-ring"
+                            style={{ animationDelay: `${idx * 90}ms` }}
+                          />
+                          <AlertCircle className="h-3 w-3 shrink-0" />
+                        </span>
                       ) : chk.status === 'pass' ? (
-                        <Check className="h-3 w-3 shrink-0" />
+                        <svg viewBox="0 0 14 14" className="h-3.5 w-3.5 shrink-0" fill="none" aria-hidden="true">
+                          <path
+                            d="M2.5 7.5L5.5 10.5L11.5 3.5"
+                            stroke="currentColor"
+                            strokeWidth="1.8"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className="fp-check-tick"
+                            style={{ animationDelay: `${idx * 90}ms` }}
+                          />
+                        </svg>
                       ) : (
                         <AlertTriangle className="h-3 w-3 shrink-0" />
                       )}
@@ -1018,7 +1041,20 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                   </div>
                 )}
 
-                {renderViewer(selectedDoc)}
+                <div
+                  key={selectedDoc.document_id}
+                  className={`relative overflow-hidden rounded-lg transition ${
+                    hoveredCheckDocId && hoveredCheckDocId === selectedDoc.document_id
+                      ? 'ring-2 ring-amber-500/70'
+                      : ''
+                  }`}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-teal-700/80 fp-doc-scanner"
+                  />
+                  {renderViewer(selectedDoc)}
+                </div>
               </>
             ) : (
               <div className="py-24 text-center text-sm text-stone-500">
