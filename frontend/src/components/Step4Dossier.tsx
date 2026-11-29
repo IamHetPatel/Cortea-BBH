@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
-  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -14,7 +13,9 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
+import { HoldToFileButton } from './HoldToFileButton';
 import { InfoTooltip } from './InfoTooltip';
+import { runViewTransition, useMotion } from './MotionContext';
 import { ProofSlotsCompact } from './ProofSlotsBar';
 import type { PersonAssessment } from './Step3InspectEvidence';
 
@@ -73,6 +74,8 @@ export const Step4Dossier: React.FC<Props> = ({
   const [safetyCheck, setSafetyCheck] = useState<AccusationSafetyCheck | null>(null);
   const [checkingSafety, setCheckingSafety] = useState(false);
   const [overrideRisk, setOverrideRisk] = useState(false);
+  const [filedStamp, setFiledStamp] = useState<{ label: string; tone: 'emerald' | 'stone' | 'rose' } | null>(null);
+  const { motionEnabled } = useMotion();
 
   useEffect(() => {
     setPreviewHtml(null);
@@ -299,11 +302,11 @@ export const Step4Dossier: React.FC<Props> = ({
     validChecklist.reason &&
     !highRiskBlocked;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSubmit = async () => {
     if (!selectedPerson || !allValid) return;
     setSubmitting(true);
     setFeedback(null);
+    setFiledStamp(null);
     try {
       const res = await api.submitAccusation(dataset, {
         name: selectedPerson.name,
@@ -319,16 +322,37 @@ export const Step4Dossier: React.FC<Props> = ({
         ok: res.correct !== false,
         msg: res.message || `Accusation submitted (${res.accusation_id}).`,
       });
+      // Quiet post-submit stamp ONLY after the API resolves (never celebratory for incorrect)
+      if (dataset === 'final') {
+        setFiledStamp({ label: 'Filed', tone: 'stone' });
+      } else if (res.correct === true) {
+        setFiledStamp({ label: 'Confirmed', tone: 'emerald' });
+      } else if (res.correct === false) {
+        setFiledStamp({ label: 'Incorrect', tone: 'rose' });
+      } else {
+        setFiledStamp({ label: 'Filed', tone: 'stone' });
+      }
       loadAccusations();
       onAccusationsChanged();
       if (res.correct !== false) {
         onResetCaseDraft();
+        window.setTimeout(() => {
+          runViewTransition(() => {
+            setMode('dossier');
+            onModeChange?.('dossier');
+          }, motionEnabled);
+        }, motionEnabled ? 700 : 0);
       }
     } catch (e: any) {
       setFeedback({ ok: false, msg: e.message });
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeSubmit();
   };
 
   const handleWithdraw = async (id: string) => {
@@ -1027,14 +1051,26 @@ export const Step4Dossier: React.FC<Props> = ({
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={!allValid || submitting}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
-              >
-                <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Submitting...' : `Submit Accusation (${dataset.toUpperCase()})`}
-              </button>
+              {filedStamp && (
+                <div
+                  className={`fp-stamp-land rounded-lg border px-3 py-2 text-center font-mono text-xs font-semibold uppercase tracking-wider ${
+                    filedStamp.tone === 'emerald'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : filedStamp.tone === 'rose'
+                        ? 'border-rose-300 bg-rose-50 text-rose-900'
+                        : 'border-stone-300 bg-stone-100 text-stone-800'
+                  }`}
+                >
+                  {filedStamp.label}
+                </div>
+              )}
+
+              <HoldToFileButton
+                disabled={!allValid}
+                submitting={submitting}
+                label={`Submit Accusation (${dataset.toUpperCase()})`}
+                onConfirm={executeSubmit}
+              />
               <p className="text-xs leading-relaxed text-stone-500">
                 Accusing an innocent employee costs points. Verify every source document before filing.
               </p>
