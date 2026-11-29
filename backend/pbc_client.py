@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import os
 import shutil
 import sqlite3
@@ -18,6 +19,19 @@ import httpx
 from backend.config import settings
 from backend.doc_parser import extract_document_content
 
+
+
+# The only routes this client may call. Download paths come from the API's own reply, so they are checked as well.
+_API_PATH = re.compile(r"/api/(practice|final)/(pbc|usage|accuse(/[A-Za-z0-9_-]{1,128})?|documents/[A-Za-z0-9_-]{1,128})")
+
+
+def _inside(folder: Path, name: str) -> Path:
+    """folder/name, refused unless it stays directly inside folder (document ids and file names come from the API)."""
+    base = os.path.realpath(folder)
+    target = os.path.realpath(os.path.join(base, name))
+    if os.path.commonpath([base, target]) != base or os.path.dirname(target) != base:
+        raise ValueError(f"path leaves its folder: {name!r}")
+    return Path(target)
 
 class PBCClientError(Exception):
     def __init__(self, status_code: int, payload: Any):
@@ -142,6 +156,8 @@ class AuditClueClient:
         headers: dict[str, str] | None = None,
         max_retries: int = 4,
     ) -> httpx.Response:
+        if not _API_PATH.fullmatch(path or ""):
+            raise ValueError(f"refusing to call a path that is not one of our API routes: {path!r}")
         if settings.block_api_requests:
             raise APIBlockedError(method, path)
         url = f"{self.base_url}{path}"
@@ -362,7 +378,7 @@ class AuditClueClient:
             raise PBCClientError(resp.status_code, resp.text)
 
         safe_name = f"{document_id}__{Path(doc['filename']).name}"
-        local_path = self.docs_dir / safe_name
+        local_path = _inside(self.docs_dir, safe_name)
         local_path.write_bytes(resp.content)
         self._mirror_doc_to_engine(safe_name, resp.content)
         sha256 = resp.headers.get("X-Content-SHA256") or hashlib.sha256(resp.content).hexdigest()
@@ -735,7 +751,7 @@ class AuditClueClient:
         """Mirror downloaded document file to `data/<ds>/pbc/docs/<doc_id>__<filename>`."""
         try:
             self.engine_docs_dir.mkdir(parents=True, exist_ok=True)
-            target = self.engine_docs_dir / safe_name
+            target = _inside(self.engine_docs_dir, safe_name)
             if not target.exists():
                 target.write_bytes(content)
         except Exception:
@@ -787,8 +803,8 @@ class AuditClueClient:
                     if not did:
                         continue
                     safe_name = f"{did}__{Path(fname).name}"
-                    eng_file = self.engine_docs_dir / safe_name
-                    local_file = self.docs_dir / safe_name
+                    eng_file = _inside(self.engine_docs_dir, safe_name)
+                    local_file = _inside(self.docs_dir, safe_name)
                     local_path_str: str | None = None
                     parsed_str: str | None = None
                     doc_bytes = doc.get("bytes")

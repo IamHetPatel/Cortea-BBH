@@ -26,7 +26,23 @@ def blocked():
     return flag.exists() and flag.read_text().strip() == "1"
 
 
+# The only paths this client may call: the dataset's own API routes. A download path comes from the API's reply, so
+# it is checked too; nothing else (another host, a full URL, "..") can be requested.
+_API_PATH = re.compile(r"/api/(practice|final)/(pbc|usage|documents/[A-Za-z0-9_-]{1,128})")
+
+
+def _inside(folder, name):
+    """folder/name, refused unless it stays directly inside folder (no separators or '..' smuggled in the name)."""
+    base = os.path.realpath(folder)
+    target = os.path.realpath(os.path.join(base, name))
+    if os.path.commonpath([base, target]) != base or os.path.dirname(target) != base:
+        raise ValueError(f"path leaves its folder: {name!r}")
+    return pathlib.Path(target)
+
+
 def _call(method, path, body=None, headers=None, raw=False):
+    if not _API_PATH.fullmatch(path or ""):
+        raise ValueError(f"refusing to call a path that is not one of our API routes: {path!r}")
     if blocked():
         raise SystemExit("blocked: Block All API Requests is on (BLOCK_API_REQUESTS or data/.block_api_requests); "
                          "nothing was sent to " + BASE + path)
@@ -61,9 +77,7 @@ def pbc(dataset, entry):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", str(entry)):
         raise ValueError(f"not an entry number: {entry!r}")     # an entry number names the cache file below
     d = cache_dir(dataset)
-    f = d / f"{entry}.json"
-    if f.resolve().parent != d.resolve():
-        raise ValueError(f"cache path leaves its folder: {f}")
+    f = _inside(d, f"{entry}.json")
     if f.exists():
         return json.loads(f.read_text()), False
     key = hashlib.sha256(f"{dataset}|{entry}".encode()).hexdigest()
@@ -72,7 +86,7 @@ def pbc(dataset, entry):
     resp["_http_status"] = status
     f.write_text(json.dumps(resp, indent=1))
     for doc in resp.get("documents", []):
-        out = d / "docs" / f"{doc['document_id']}__{doc['filename'].replace('/', '_')}"
+        out = _inside(d / "docs", f"{doc['document_id']}__{doc['filename'].replace('/', '_')}")
         if not out.exists():
             s, data, h = _call("GET", doc["download_path"], raw=True)
             if s == 200:

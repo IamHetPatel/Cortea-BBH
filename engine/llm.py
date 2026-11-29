@@ -43,7 +43,7 @@ from engine import db, docparse, evidence, load
 # a supplier, an amount, an entry number or a document label.
 # =====================================================================================
 CONFIG: Dict[str, object] = {
-    "api_base": "https://generativelanguage.googleapis.com/v1beta",
+    # the API base is the fixed GEMINI_BASE below (not configurable, so no request can be pointed elsewhere)
     "api_key_env": "GEMINI_API_KEY",          # looked up in the environment, then in <repo>/.env
     "extract_model": "gemini-4-hydrogen",
     "reason_model": "gemini-4-neon",
@@ -130,6 +130,7 @@ ROLES_HEADING = "Other people on these entries"
 VERDICT_TEXT = {"did_their_job": "did their job", "cleared": "cleared", "open": "still open"}
 # =====================================================================================
 
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"   # fixed; requests go nowhere else
 _SAFE_CACHE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")   # cache file names: content hashes
 Transport = Callable[[str, dict], dict]        # (model, request body) -> response JSON
 
@@ -158,7 +159,9 @@ def http_transport(model: str, body: dict) -> dict:
     """POST one generateContent request; retry on 429, 5xx and network errors."""
     if not re.fullmatch(r"[A-Za-z0-9._-]+", model) or model in (".", ".."):
         raise LLMError("Invalid model name")
-    url = f"{CONFIG['api_base']}/models/{model}:generateContent"
+    url = f"{GEMINI_BASE}/models/{model}:generateContent"
+    if not url.startswith(GEMINI_BASE + "/models/"):
+        raise LLMError("refusing a Gemini URL outside the fixed API base")
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                      headers={"x-goog-api-key": api_key(), "Content-Type": "application/json"})
     attempts = int(CONFIG["attempts"])  # type: ignore[arg-type]
@@ -238,7 +241,9 @@ def _cache_write(path: pathlib.Path, data: dict) -> None:
     """
     if not _SAFE_CACHE_NAME.fullmatch(path.name):
         raise LLMError(f"unsafe cache file name: {path.name!r}")
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(path.parent):
+    base_real = os.path.realpath(path.parent)
+    target_real = os.path.realpath(path)
+    if os.path.commonpath([base_real, target_real]) != base_real or os.path.dirname(target_real) != base_real:
         raise LLMError(f"cache path leaves its folder: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
