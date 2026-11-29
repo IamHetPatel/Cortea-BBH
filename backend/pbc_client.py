@@ -386,6 +386,13 @@ class AuditClueClient:
             result.append(d)
         return result
 
+    def corpus_signature(self) -> tuple[Any, ...]:
+        """Cheap fingerprint of the retrieved documents; changes on a new fetch or a re-read of a document."""
+        with self._conn() as c:
+            docs = c.execute("SELECT COUNT(*), COUNT(parsed_json), TOTAL(LENGTH(parsed_json)) FROM documents").fetchone()
+            links = c.execute("SELECT COUNT(*) FROM tx_documents").fetchone()
+        return (*docs, *links)
+
     def get_document_by_id(self, document_id: str) -> dict[str, Any] | None:
         with self._conn() as c:
             r = c.execute(

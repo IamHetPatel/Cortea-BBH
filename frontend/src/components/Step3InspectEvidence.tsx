@@ -14,16 +14,20 @@ import {
   GitBranch,
   Highlighter,
   Pin,
+  Search,
   ShieldCheck,
   Sparkles,
   UserCheck,
   UserX,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
-import { applyHtmlHighlights, buildHighlightedTextLines } from '../docHighlight';
+import { applyHtmlHighlights, buildHighlightedTextLines, groupByHighlight } from '../docHighlight';
+import { buildSearchRegex } from '../searchTerms';
 import type { DatasetName, EntryDetail, EvidenceCheck, Lead, PBCDocument, StaffMember } from '../types';
 import { PersonProfileModal } from './PersonProfileModal';
 import { ProofSlotsCompact, ProofSlotsInteractive } from './ProofSlotsBar';
+import { SEARCH_MARK_CLASS, scrollWithin } from './SearchMarks';
 
 export interface PersonAssessment {
   person_id: string;
@@ -37,6 +41,9 @@ interface Props {
   dataset: DatasetName;
   entryId: string;
   selectedDocId?: string | null;
+  /** File-search query to mark in the opened document (sky, separate from evidence highlights). */
+  findQuery?: string | null;
+  onClearFind?: () => void;
   activeLead: Lead | null;
   staffList: StaffMember[];
   pinnedDocIds: string[];
@@ -67,6 +74,8 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   dataset,
   entryId,
   selectedDocId,
+  findQuery,
+  onClearFind,
   activeLead,
   staffList,
   pinnedDocIds,
@@ -105,6 +114,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const [rawHtmlDoc, setRawHtmlDoc] = useState<string | null>(null);
   const [highlightsEnabled, setHighlightsEnabled] = useState(true);
   const [activeHitIdx, setActiveHitIdx] = useState(0);
+  const [activeFindIdx, setActiveFindIdx] = useState(0);
+  // The viewer follows the search match until the auditor steps through the evidence highlights instead.
+  const [followEvidence, setFollowEvidence] = useState(false);
+  const findRx = useMemo(() => buildSearchRegex(findQuery), [findQuery]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const textScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -139,20 +152,16 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const docHighlights = selectedDoc?.highlights || [];
 
   const htmlHighlightResult = useMemo(() => {
-    if (!rawHtmlDoc) return { html: null as string | null, hitCount: 0, hitReasons: [] as string[] };
-    if (!highlightsEnabled || docHighlights.length === 0) {
-      return { html: rawHtmlDoc, hitCount: 0, hitReasons: [] as string[] };
+    if (!rawHtmlDoc) {
+      return { html: null as string | null, hitCount: 0, hitReasons: [] as string[], findCount: 0 };
     }
-    return applyHtmlHighlights(rawHtmlDoc, docHighlights);
-  }, [rawHtmlDoc, docHighlights, highlightsEnabled]);
+    return applyHtmlHighlights(rawHtmlDoc, highlightsEnabled ? docHighlights : [], findRx);
+  }, [rawHtmlDoc, docHighlights, highlightsEnabled, findRx]);
 
   const textHighlightResult = useMemo(() => {
     const rawText = selectedDoc?.parsed?.text || '';
-    if (!highlightsEnabled || docHighlights.length === 0) {
-      return buildHighlightedTextLines(rawText, []);
-    }
-    return buildHighlightedTextLines(rawText, docHighlights);
-  }, [selectedDoc?.parsed?.text, docHighlights, highlightsEnabled]);
+    return buildHighlightedTextLines(rawText, highlightsEnabled ? docHighlights : [], findRx);
+  }, [selectedDoc?.parsed?.text, docHighlights, highlightsEnabled, findRx]);
 
   const scrollIframeToHit = useCallback((idx: number) => {
     const iframe = iframeRef.current;
@@ -208,8 +217,77 @@ export const Step3InspectEvidence: React.FC<Props> = ({
       ? textHighlightResult.hitReasons
       : docHighlights.map((h) => h.reason);
 
+  // HTML documents carry print-only headers that never show on screen, so only matches that actually rendered
+  // count. They are known once the iframe has loaded.
+  const [renderedFinds, setRenderedFinds] = useState<{ html: string; ids: string[] } | null>(null);
+  const htmlFindIds =
+    renderedFinds && renderedFinds.html === htmlHighlightResult.html ? renderedFinds.ids : [];
+  const findCount = showingHtmlViewer
+    ? htmlFindIds.length
+    : showingTextViewer
+      ? textHighlightResult.findCount
+      : 0;
+  const safeFindIdx = Math.min(activeFindIdx, Math.max(0, findCount - 1));
+  const followingFind = findCount > 0 && !followEvidence;
+
+  const scrollIframeToFind = useCallback((id: string) => {
+    const doc = iframeRef.current?.contentDocument;
+    const win = iframeRef.current?.contentWindow;
+    const target = doc?.querySelector<HTMLElement>(`[data-fp-find-idx="${id}"]`);
+    if (!doc || !win || !target) return;
+    doc.querySelectorAll('.fp-find-active, .fp-hl-active').forEach((el) =>
+      el.classList.remove('fp-find-active', 'fp-hl-active'),
+    );
+    target.classList.add('fp-find-active');
+    const rect = target.getBoundingClientRect();
+    const top = win.scrollY + rect.top - win.innerHeight / 2 + rect.height / 2;
+    win.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }, []);
+
+  const htmlFindId = htmlFindIds[safeFindIdx];
+  const scrollToFind = useCallback(() => {
+    if (showingHtmlViewer) {
+      if (htmlFindId !== undefined) scrollIframeToFind(htmlFindId);
+      return;
+    }
+    const box = textScrollRef.current;
+    const target = box?.querySelector<HTMLElement>(`[data-fp-find-idx="${safeFindIdx}"]`);
+    if (box && target) scrollWithin(box, target);
+  }, [showingHtmlViewer, htmlFindId, safeFindIdx, scrollIframeToFind]);
+
   useEffect(() => {
-    if (!highlightsEnabled || activeHitCount === 0) return;
+    setActiveFindIdx(0);
+    setFollowEvidence(false);
+  }, [selectedDoc?.document_id, findQuery]);
+
+  useEffect(() => {
+    if (!followingFind) return;
+    const t = window.setTimeout(scrollToFind, 40);
+    return () => window.clearTimeout(t);
+  }, [followingFind, findCount, loading, selectedDoc?.document_id, findQuery, scrollToFind]);
+
+  // A PDF or image original cannot be marked, so open its text when the match is in the content.
+  const forcedTextViewRef = useRef(false);
+  useEffect(() => {
+    const unmarkableMatch = (selectedIsPdf || selectedIsImage) && textHighlightResult.findCount > 0;
+    if (unmarkableMatch) {
+      forcedTextViewRef.current = true;
+      setViewMode('text');
+    }
+  }, [selectedDoc?.document_id, findQuery]);
+
+  // ...and go back to originals once the auditor moves to another document.
+  useEffect(() => {
+    return () => {
+      if (forcedTextViewRef.current) {
+        forcedTextViewRef.current = false;
+        setViewMode('original');
+      }
+    };
+  }, [selectedDoc?.document_id]);
+
+  useEffect(() => {
+    if (followingFind || !highlightsEnabled || activeHitCount === 0) return;
     const safeIdx = Math.min(activeHitIdx, activeHitCount - 1);
     if (showingHtmlViewer) {
       scrollIframeToHit(safeIdx);
@@ -218,6 +296,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
       return () => window.clearTimeout(t);
     }
   }, [
+    followingFind,
     activeHitIdx,
     activeHitCount,
     highlightsEnabled,
@@ -441,7 +520,18 @@ export const Step3InspectEvidence: React.FC<Props> = ({
             srcDoc={htmlHighlightResult.html}
             sandbox="allow-same-origin"
             onLoad={() => {
-              if (highlightsEnabled && htmlHighlightResult.hitCount > 0) {
+              const marks = iframeRef.current?.contentDocument?.querySelectorAll('[data-fp-find-idx]');
+              const ids = Array.from(
+                new Set(
+                  Array.from(marks || [])
+                    .filter((el) => el.getClientRects().length > 0)
+                    .map((el) => el.getAttribute('data-fp-find-idx') as string),
+                ),
+              );
+              setRenderedFinds({ html: htmlHighlightResult.html as string, ids });
+              if (ids.length > 0 && !followEvidence) {
+                scrollIframeToFind(ids[Math.min(activeFindIdx, ids.length - 1)]);
+              } else if (highlightsEnabled && htmlHighlightResult.hitCount > 0) {
                 scrollIframeToHit(Math.min(activeHitIdx, htmlHighlightResult.hitCount - 1));
               }
             }}
@@ -501,25 +591,41 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                   {line.lineNo}
                 </span>
                 <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                  {line.segments.map((seg, si) =>
-                    seg.highlight ? (
+                  {groupByHighlight(line.segments).map((group, gi) => {
+                    const parts = group.map((seg, si) =>
+                      seg.find !== undefined ? (
+                        <mark
+                          key={si}
+                          data-fp-find-idx={seg.find}
+                          className={`${SEARCH_MARK_CLASS} ${
+                            seg.find === safeFindIdx && followingFind ? 'ring-2 ring-sky-700' : ''
+                          }`}
+                        >
+                          {seg.text}
+                        </mark>
+                      ) : (
+                        <React.Fragment key={si}>{seg.text}</React.Fragment>
+                      ),
+                    );
+                    const highlight = group[0].highlight;
+                    return highlight ? (
                       <mark
-                        key={si}
-                        title={seg.highlight.reason}
+                        key={gi}
+                        title={highlight.reason}
                         className={`rounded px-1 py-0.5 font-semibold cursor-help ${
-                          seg.highlight.severity === 'fraud'
+                          highlight.severity === 'fraud'
                             ? 'bg-rose-200/80 text-rose-950'
-                            : seg.highlight.severity === 'caution'
+                            : highlight.severity === 'caution'
                               ? 'bg-amber-200/80 text-amber-950'
                               : 'bg-emerald-200/80 text-emerald-950'
                         }`}
                       >
-                        {seg.text}
+                        {parts}
                       </mark>
                     ) : (
-                      <React.Fragment key={si}>{seg.text}</React.Fragment>
-                    ),
-                  )}
+                      <React.Fragment key={gi}>{parts}</React.Fragment>
+                    );
+                  })}
                   {line.reason && (
                     <span
                       className={`ml-2 inline-block rounded px-1.5 py-0.2 font-sans text-[10px] font-medium align-middle ${
@@ -1447,7 +1553,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                           <button
                             type="button"
                             aria-label="Previous highlight"
-                            onClick={() => setActiveHitIdx((i) => (i - 1 + activeHitCount) % activeHitCount)}
+                            onClick={() => {
+                              setFollowEvidence(true);
+                              setActiveHitIdx((i) => (i - 1 + activeHitCount) % activeHitCount);
+                            }}
                             className="rounded px-1 hover:bg-stone-100"
                           >
                             <ChevronUp className="h-3 w-3" />
@@ -1458,7 +1567,10 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                           <button
                             type="button"
                             aria-label="Next highlight"
-                            onClick={() => setActiveHitIdx((i) => (i + 1) % activeHitCount)}
+                            onClick={() => {
+                              setFollowEvidence(true);
+                              setActiveHitIdx((i) => (i + 1) % activeHitCount);
+                            }}
                             className="rounded px-1 hover:bg-stone-100"
                           >
                             <ChevronDown className="h-3 w-3" />
@@ -1475,6 +1587,73 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                         }`}
                       >
                         {highlightsEnabled ? 'Highlights ON' : 'Highlights OFF'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {findQuery && (
+                  <div
+                    data-testid="doc-search-bar"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <Search className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="truncate font-semibold">Search: {findQuery}</span>
+                      <span className="shrink-0 text-sky-800">
+                        {findCount > 0
+                          ? `${findCount} ${findCount === 1 ? 'match' : 'matches'}`
+                          : !showingHtmlViewer && !showingTextViewer
+                            ? 'Original file cannot be marked'
+                            : 'No match to mark in this view'}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {findCount === 0 && !showingTextViewer && textHighlightResult.findCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('text')}
+                          className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-medium hover:border-sky-700"
+                        >
+                          Show in text
+                        </button>
+                      )}
+                      {findCount > 1 && (
+                        <div className="inline-flex items-center gap-0.5 rounded border border-sky-200 bg-white px-1 py-0.5 font-mono text-[11px]">
+                          <button
+                            type="button"
+                            aria-label="Previous search match"
+                            onClick={() => {
+                              setFollowEvidence(false);
+                              setActiveFindIdx((safeFindIdx - 1 + findCount) % findCount);
+                            }}
+                            className="rounded px-1 hover:bg-sky-100"
+                          >
+                            <ChevronUp className="h-3 w-3" />
+                          </button>
+                          <span className="px-1 tabular-nums">
+                            {safeFindIdx + 1}/{findCount}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Next search match"
+                            onClick={() => {
+                              setFollowEvidence(false);
+                              setActiveFindIdx((safeFindIdx + 1) % findCount);
+                            }}
+                            className="rounded px-1 hover:bg-sky-100"
+                          >
+                            <ChevronDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Clear search highlight"
+                        onClick={onClearFind}
+                        className="rounded p-1 text-sky-800 hover:bg-sky-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>

@@ -19,7 +19,65 @@ const INJECTED_HIGHLIGHT_CSS = `
   mark.fp-hl-caution { background: #fef3c7; color: #78350f; }
   mark.fp-hl-cleared { background: #d1fae5; color: #065f46; }
   .fp-hl-active { outline: 2px solid #1c1917 !important; outline-offset: 2px; border-radius: 3px; }
+  mark.fp-find { background: #bae6fd !important; color: #082f49 !important; padding: 0; border-radius: 2px; }
+  mark.fp-find.fp-find-active { outline: 2px solid #0369a1; outline-offset: 1px; }
 </style>`;
+
+/**
+ * The search layer is deliberately separate from evidence highlights: it marks only the matched words (no row
+ * tint, no severity) and is numbered on its own. Matches are found per block so that they still work where an
+ * evidence <mark> has split the text, and may sit inside such a mark.
+ */
+function markSearchInHtml(doc: Document, rx: RegExp): number {
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  const blocks = new Map<Element, Text[]>();
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest('style, script')) continue;
+    const block = parent.closest('td, th, p, li, h1, h2, h3, h4, h5, h6, div, caption, dt, dd, pre') || doc.body;
+    const nodes = blocks.get(block);
+    if (nodes) nodes.push(node as Text);
+    else blocks.set(block, [node as Text]);
+  }
+
+  let count = 0;
+  for (const nodes of blocks.values()) {
+    const joined = nodes.map((n) => n.nodeValue || '').join('');
+    const matches = Array.from(joined.matchAll(rx), (m) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      idx: count++,
+    }));
+    if (matches.length === 0) continue;
+
+    let offset = 0;
+    for (const textNode of nodes) {
+      const text = textNode.nodeValue || '';
+      const from = offset;
+      offset += text.length;
+      const inside = matches.filter((m) => m.start < offset && m.end > from);
+      if (inside.length === 0) continue;
+
+      const frag = doc.createDocumentFragment();
+      let cursor = 0;
+      for (const m of inside) {
+        const start = Math.max(0, m.start - from);
+        const end = Math.min(text.length, m.end - from);
+        if (start > cursor) frag.appendChild(doc.createTextNode(text.slice(cursor, start)));
+        const mark = doc.createElement('mark');
+        mark.className = 'fp-find';
+        mark.setAttribute('data-fp-find-idx', String(m.idx));
+        mark.textContent = text.slice(start, end);
+        frag.appendChild(mark);
+        cursor = end;
+      }
+      if (cursor < text.length) frag.appendChild(doc.createTextNode(text.slice(cursor)));
+      textNode.parentNode?.replaceChild(frag, textNode);
+    }
+  }
+  return count;
+}
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -55,26 +113,28 @@ function upgradeRowSeverity(el: Element, sev: DocumentHighlight['severity'], rea
 export function applyHtmlHighlights(
   sanitizedHtml: string,
   highlights: DocumentHighlight[],
-): { html: string; hitCount: number; hitReasons: string[] } {
-  if (!highlights || highlights.length === 0 || typeof DOMParser === 'undefined') {
-    return { html: sanitizedHtml, hitCount: 0, hitReasons: [] };
+  searchRx: RegExp | null = null,
+): { html: string; hitCount: number; hitReasons: string[]; findCount: number } {
+  const unchanged = { html: sanitizedHtml, hitCount: 0, hitReasons: [] as string[], findCount: 0 };
+  if ((!highlights?.length && !searchRx) || typeof DOMParser === 'undefined') {
+    return unchanged;
   }
 
-  const ordered = [...highlights].sort(
+  const ordered = [...(highlights || [])].sort(
     (a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity] || b.match.length - a.match.length,
   );
   const compiled = ordered
     .map((h) => ({ h, rx: buildFlexiblePattern(h.match) }))
     .filter((x): x is { h: DocumentHighlight; rx: RegExp } => x.rx !== null);
 
-  if (compiled.length === 0) {
-    return { html: sanitizedHtml, hitCount: 0, hitReasons: [] };
+  if (compiled.length === 0 && !searchRx) {
+    return unchanged;
   }
 
   const parser = new DOMParser();
   const doc = parser.parseFromString(sanitizedHtml, 'text/html');
   if (!doc.body) {
-    return { html: sanitizedHtml, hitCount: 0, hitReasons: [] };
+    return unchanged;
   }
 
   // Inject highlight CSS into <head>
@@ -153,16 +213,21 @@ export function applyHtmlHighlights(
     textNode.parentNode?.replaceChild(frag, textNode);
   }
 
+  const findCount = searchRx ? markSearchInHtml(doc, searchRx) : 0;
+
   return {
     html: `<!doctype html>\n${doc.documentElement.outerHTML}`,
     hitCount,
     hitReasons,
+    findCount,
   };
 }
 
 export interface HighlightedTextSegment {
   text: string;
   highlight?: DocumentHighlight;
+  /** Index of the search match this piece belongs to (independent of evidence highlights). */
+  find?: number;
 }
 
 export interface HighlightedTextLine {
@@ -178,23 +243,68 @@ export interface HighlightedTextLine {
  * Splits extracted text / CSV into line records with inline highlight segments
  * and sequential hit indices for auto-scroll and Prev/Next navigation.
  */
+/** Adjacent segments of one evidence highlight (split by search matches) belong to a single evidence mark. */
+export function groupByHighlight(segments: HighlightedTextSegment[]): HighlightedTextSegment[][] {
+  const groups: HighlightedTextSegment[][] = [];
+  for (const seg of segments) {
+    const last = groups[groups.length - 1];
+    if (last && seg.highlight && last[0].highlight === seg.highlight) last.push(seg);
+    else groups.push([seg]);
+  }
+  return groups;
+}
+
+/** Cuts search matches into the existing segments, keeping each piece's evidence highlight. */
+function overlaySearch(lines: HighlightedTextLine[], rx: RegExp): number {
+  let count = 0;
+  for (const line of lines) {
+    const matches = Array.from(line.raw.matchAll(rx), (m) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      idx: count++,
+    }));
+    if (matches.length === 0) continue;
+    let offset = 0;
+    line.segments = line.segments.flatMap((seg) => {
+      const from = offset;
+      offset += seg.text.length;
+      const pieces: HighlightedTextSegment[] = [];
+      let cursor = 0;
+      for (const m of matches) {
+        if (m.start >= offset || m.end <= from) continue;
+        const start = Math.max(0, m.start - from);
+        const end = Math.min(seg.text.length, m.end - from);
+        if (start > cursor) pieces.push({ ...seg, text: seg.text.slice(cursor, start) });
+        pieces.push({ ...seg, text: seg.text.slice(start, end), find: m.idx });
+        cursor = end;
+      }
+      if (cursor < seg.text.length) pieces.push({ ...seg, text: seg.text.slice(cursor) });
+      return pieces;
+    });
+  }
+  return count;
+}
+
 export function buildHighlightedTextLines(
   text: string,
   highlights: DocumentHighlight[],
-): { lines: HighlightedTextLine[]; hitCount: number; hitReasons: string[] } {
+  searchRx: RegExp | null = null,
+): { lines: HighlightedTextLine[]; hitCount: number; hitReasons: string[]; findCount: number } {
   const rawLines = (text || '').split(/\r?\n/);
   if (!highlights || highlights.length === 0) {
+    const lines: HighlightedTextLine[] = rawLines.map((raw, i) => ({
+      lineNo: i + 1,
+      raw,
+      severity: null,
+      reason: null,
+      hitIndex: null,
+      segments: [{ text: raw }],
+    }));
     return {
-      lines: rawLines.map((raw, i) => ({
-        lineNo: i + 1,
-        raw,
-        severity: null,
-        reason: null,
-        hitIndex: null,
-        segments: [{ text: raw }],
-      })),
+      lines,
       hitCount: 0,
       hitReasons: [],
+      findCount: searchRx ? overlaySearch(lines, searchRx) : 0,
     };
   }
 
@@ -272,5 +382,5 @@ export function buildHighlightedTextLines(
     };
   });
 
-  return { lines, hitCount, hitReasons };
+  return { lines, hitCount, hitReasons, findCount: searchRx ? overlaySearch(lines, searchRx) : 0 };
 }

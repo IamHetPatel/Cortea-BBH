@@ -14,6 +14,7 @@ import type {
   EnginePlanRow,
   EngineSummary,
   EntryDetail,
+  FileSearchResponse,
   EvidenceGraph,
   LeadsResponse,
   LedgerEntry,
@@ -357,6 +358,13 @@ export const api = {
 
   documentRawUrl: (ds: DatasetName, docId: string) =>
     `/api/datasets/${ds}/documents/${encodeURIComponent(docId)}/raw`,
+
+  /** Full-text file search (0 units). `tx_ids: null` = all retrieved documents, `[]` = none. */
+  searchFiles: (ds: DatasetName, body: { q: string; tx_ids: string[] | null; limit?: number }) =>
+    apiFetch<FileSearchResponse>(`/api/datasets/${ds}/search`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   getRecords: (ds: DatasetName, q = '') =>
     apiFetch<{ total: number; records: Record<string, string>[] }>(

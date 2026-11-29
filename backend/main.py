@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import clickhouse_analytics, het_engine
+from backend import clickhouse_analytics, file_search, het_engine
 from backend.auth import auth_router, require_auditor
 from backend.config import settings
 from backend.dataset_loader import DatasetStore
@@ -113,6 +113,13 @@ class PBCRequestBody(BaseModel):
     # Team rule: at most 3 entries per request (each entry is 1 unit; the client sends them one per POST).
     transaction_ids: list[str] = Field(..., min_length=1, max_length=3)
     download_docs: bool = True
+
+
+class FileSearchBody(BaseModel):
+    q: str = Field("", max_length=200)
+    limit: int = Field(8, ge=1, le=50)
+    # None searches every retrieved document; a list limits documents to those entries ([] = none).
+    tx_ids: list[str] | None = None
 
 
 class AccuseRequestBody(BaseModel):
@@ -697,6 +704,20 @@ def read_record_file(dataset: str, path: str = Query(..., description="Relative 
         return store.read_record_file(path)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@protected.post("/api/datasets/{dataset}/search")
+def search_files(dataset: str, body: FileSearchBody) -> dict[str, Any]:
+    """Full-text search by file name and content over retrieved documents and records (0 metered units)."""
+    ds = _validate_dataset(dataset)
+    res = file_search.search_files(
+        store=_get_store(ds),
+        client=_get_client(ds),
+        q=body.q,
+        limit=body.limit,
+        tx_ids=body.tx_ids,
+    )
+    return {"dataset": ds, **res}
 
 
 # ------------------------------------------------------------------

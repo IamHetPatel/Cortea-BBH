@@ -48,9 +48,11 @@ import type {
   AuthConfig,
   AutonomySettings,
   DatasetName,
+  DocumentSearchHit,
   Lead,
   NextRecommendedPull,
   OverviewData,
+  RecordSearchHit,
   StaffMember,
   SystemStatus,
 } from './types';
@@ -543,6 +545,9 @@ export const App: React.FC = () => {
     directEntryId: targetStep === 2 ? route.directEntryId : null,
     inspectEntryId: targetStep === 3 ? inspectEntryId : null,
     docId: targetStep === 3 ? route.docId : null,
+    find: null,
+    record: null,
+    recordFind: null,
     dossierMode: targetStep === 4 ? (extra?.dossierMode ?? 'dossier') : 'dossier',
     drawer: null,
     statsOpen: false,
@@ -556,6 +561,9 @@ export const App: React.FC = () => {
     directEntryId: null,
     inspectEntryId: null,
     docId: null,
+    find: null,
+    record: null,
+    recordFind: null,
     dossierMode: 'dossier',
     drawer: null,
     statsOpen: false,
@@ -664,7 +672,32 @@ export const App: React.FC = () => {
   };
 
   const setDrawer = (nextDrawer: DrawerMode) => {
-    navigate((prev) => ({ ...prev, drawer: nextDrawer, statsOpen: false }));
+    navigate((prev) => ({ ...prev, drawer: nextDrawer, record: null, recordFind: null, statsOpen: false }));
+  };
+
+  // File search results. The case draft (pins, cited entries) is kept: searching is part of building a case.
+  const handleOpenSearchDocument = (hit: DocumentSearchHit, query: string) => {
+    const entry = hit.transaction_ids.includes(inspectEntryId) ? inspectEntryId : hit.transaction_ids[0];
+    if (!entry) return;
+    navigate(
+      makeStepRoute(3, {
+        leadId: null,
+        inspectEntryId: entry,
+        docId: hit.document_id,
+        find: hit.content_matched ? query : null,
+        drawer: null,
+      }),
+    );
+  };
+
+  const handleOpenSearchRecord = (hit: RecordSearchHit, query: string) => {
+    navigate((prev) => ({
+      ...prev,
+      drawer: 'records',
+      record: hit.path,
+      recordFind: hit.content_matched ? query : null,
+      statsOpen: false,
+    }));
   };
 
   const setStatsOpen = (open: boolean) => {
@@ -1055,7 +1088,7 @@ export const App: React.FC = () => {
                       <Command className="h-3.5 w-3.5 text-stone-500" />
                       <div>
                         <div className="font-medium text-stone-900">Command Palette</div>
-                        <div className="text-[11px] text-stone-400">Jump to leads, staff &amp; tools</div>
+                        <div className="text-[11px] text-stone-400">Search files, leads &amp; tools</div>
                       </div>
                     </div>
                     <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
@@ -1351,6 +1384,8 @@ export const App: React.FC = () => {
                 dataset={dataset}
                 entryId={inspectEntryId}
                 selectedDocId={route.docId}
+                findQuery={route.find}
+                onClearFind={() => navigate((prev) => ({ ...prev, find: null }), { replace: true })}
                 activeLead={activeLead}
                 staffList={staffList}
                 pinnedDocIds={pinnedDocIds}
@@ -1375,7 +1410,13 @@ export const App: React.FC = () => {
                   setAssessments((prev) => ({ ...prev, [pid]: patch }))
                 }
                 onSelectDoc={(docId) =>
-                  navigate((prev) => ({ ...prev, step: 3, inspectEntryId, docId }))
+                  navigate((prev) => ({
+                    ...prev,
+                    step: 3,
+                    inspectEntryId,
+                    docId,
+                    find: docId === prev.docId ? prev.find : null,
+                  }))
                 }
                 onSwitchEntry={(id) =>
                   navigate(
@@ -1434,6 +1475,12 @@ export const App: React.FC = () => {
       <UtilityDrawers
         dataset={dataset}
         mode={drawer === 'ledger' || drawer === 'records' ? drawer : null}
+        record={route.record}
+        recordFind={route.recordFind}
+        onSelectRecord={(path) =>
+          navigate((prev) => ({ ...prev, record: path, recordFind: null }), { replace: true })
+        }
+        onClearRecordFind={() => navigate((prev) => ({ ...prev, recordFind: null }), { replace: true })}
         onClose={() => setDrawer(null)}
         onInvestigateEntry={handleInvestigateDirectEntry}
       />
@@ -1466,6 +1513,10 @@ export const App: React.FC = () => {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
+        dataset={dataset}
+        searchTxIds={hideApplies ? sessionRequestedTxIds : null}
+        onOpenDocument={handleOpenSearchDocument}
+        onOpenRecord={handleOpenSearchRecord}
         leads={effectiveLeads}
         staffList={staffList}
         presentationMode={presentationMode}
@@ -1482,7 +1533,8 @@ export const App: React.FC = () => {
         onOpenStats={() => setStatsOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectLead={handleSelectLead}
-        onInspectEntry={(id, leadId) =>
+        onInspectEntry={(id, leadId) => {
+          if (hideApplies) recordSessionRequestedTxs([id]);
           navigate(
             makeStepRoute(3, {
               leadId: leadId ?? null,
@@ -1490,8 +1542,8 @@ export const App: React.FC = () => {
               docId: null,
               drawer: null,
             }),
-          )
-        }
+          );
+        }}
       />
     </div>
   );

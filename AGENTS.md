@@ -35,6 +35,7 @@ Capture and honor these recurring patterns from our collaboration:
   - **Grounded Document Line Highlighting (Stage 3)**: When inspecting any document for a case (HTML, CSV, Text/OCR, PDF/Image), highlight **both** suspicious lines (`rose`/`amber`) and exculpatory/clearing lines on innocent look-alikes (`emerald`) across all corroborating case documents, with a `Highlights ON/OFF` toggle and `Prev/Next` jump. Auto-scroll smoothly *inside* the document viewer (never scrolling the outer page window) to the first highlighted line on open, and never flood correspondence headers with repeated suspect-name highlights.
   - **Newly Loaded Document Indicators & Multi-Entry Switcher (Stage 2 → Stage 3)**: When the user manually selects/loads entries in Stage 2, always open Stage 3 directly onto the **newly fetched/selected entry** (never dump them back on an older already-cached entry). Show a compact **Loaded entries** switcher strip at the top of Stage 3 whenever 2–3 entries were selected together, sort newly loaded documents to the top of the left rail with emerald **`New`** unread badges (and an `N new documents unviewed` bar with `Mark all seen`), and clear each document's `New` badge as soon as the auditor moves past it (unread-style).
   - **All Referenced Documents Listed + Full-Screen Person Profile (Stage 3)**: Whenever a smoking gun, verdict check, or 5-Slot Engine rule references a cached document from another entry (e.g., `personnel_file-p-00105.html` for a home-address match), include it directly in Stage 3's `Documents` rail with a **`Linked`** badge and its highlighted matching line so the auditor never sees an un-openable citation. In `People & Entry`, every person card is clickable to open a full-screen **Person Profile** dialog (`GET /api/datasets/{dataset}/staff/{person_id}`, 0 metered units) showing title/org/manager/direct reports, approval limit, access rights, disclosures, delegations, extracted home address & bank accounts, all held documents with inline preview, 5-slot hypotheses/KG collisions, and ledger activity.
+  - **Full-text File Search (`⌘K`)**: File search lives **inside the command palette** (not a new screen or drawer): `Documents` + `Company Records` groups, file name **and** content, snippets, ↑/↓/Enter. It costs 0 units and makes no API or LLM call. All words must match; `"quotes"` = phrase; `12500` also finds `12,500`. Ledger rows stay in `Ledger Explorer`. Opening a hit lands on the marked match (`?doc=&find=` on Stage 3, `?drawer=records&record=&recordFind=`) and keeps the case draft. **Search marks are sky-colored and a separate layer** (rose/amber/emerald are reserved for evidence). With **Hide API Accusations & Units** on, document results cover **only entries requested this session** (records are free, always searched), so a fresh manual run can't see evidence it hasn't counted.
   - Show **false accusations** transparently in the final Dossiers view (how many, who was accused, and the submitted reasoning) — never bury them.
 - **Strict honesty in labels & terminology**:
   - **ONLY use `"Confirmed"`** when the Audit Clue API literally returned `correct: true` for that accusation!
@@ -54,15 +55,17 @@ Capture and honor these recurring patterns from our collaboration:
   - Deterministic SQL + deterministic parsers drive core detection (`0` LLM calls needed for triage!). Any optional AI semantic read must use verbatim quote-offset grounding (discard ungrounded claims).
 - **Developer observability**:
   - Keep the **Dev Pipeline Inspector** (`⋮` → `Pipeline Inspector` / `?drawer=dev`) accurate with live per-detector telemetry (`rows_scanned`, `raw_hits`, `surviving_leads`, `elapsed_ms`, sample outputs, errors, and Empirical-Bayes posteriors). It already caught a real SQL syntax bug in Detector `#01` on first inspection!
-- **Always visually verify UI changes yourself**:
-  - Run Playwright golden screenshot tests and **inspect every updated PNG with `read_file`** to catch layout, contrast, truncation, flash-of-zero, or badge-accuracy bugs before reporting done.
+- **Playwright golden tests are on demand only**:
+  - **Don't run `test:golden` or `test:golden:update` after every change** — the suite now takes a long time and the screenshots rarely get looked at. Run it only when the user asks. If a change seems risky enough to warrant it (e.g., broad layout or routing/history changes), **ask first**.
+  - By default, check UI changes with `npm run build`, and say in the report that the golden suite was not run.
 
 ---
 
 ## 3. Architecture Map
 
 ### Backend (`backend/`)
-- [main.py](backend/main.py) — FastAPI REST API + static SPA fallback (`frontend/dist`). Key endpoints: `/status`, `/overview`, `/statistics`, `/pipeline`, `/leads`, `/ledger`, `/entries/{id}`, `/pbc/preview`, `/pbc`, `/documents`, `/records`, `/staff`, `/accusations`, `/autopilot/proposal`, `/autopilot/step`.
+- [main.py](backend/main.py) — FastAPI REST API + static SPA fallback (`frontend/dist`). Key endpoints: `/status`, `/overview`, `/statistics`, `/pipeline`, `/leads`, `/ledger`, `/entries/{id}`, `/pbc/preview`, `/pbc`, `/documents`, `/records`, `/search` (POST, file search), `/staff`, `/accusations`, `/autopilot/proposal`, `/autopilot/step`.
+- [file_search.py](backend/file_search.py) — Zero-unit full-text search over retrieved PBC document text and free record files (cached in-memory scan, no index table). Query parsing is mirrored in [searchTerms.ts](frontend/src/searchTerms.ts): **change both together**.
 - [dataset_loader.py](backend/dataset_loader.py) — DuckDB loader & SQL query helpers. **Always use `store.cursor()`** for independent concurrent queries (prevents DuckDB `ResourceInUseException`).
 - [forensic_engine.py](backend/forensic_engine.py) — **20 zero-cost DuckDB/statistical detectors** (`run_all()` & `run_with_trace()`), entity-level fusion (`_fuse_entity_leads`), dynamic policy threshold parser, MDL-Lite account-pair surprise (`−log₂ P`), covenant headroom detector, exclusive-preparer manual wire detector, and 1-unit VoI diagnosticity picker.
 - [voi_ranker.py](backend/voi_ranker.py) — Adaptive Empirical-Bayes `Beta(5,5)` VoI ranker (`apply_adaptive_voi_ranking`), separating `confirmed_culprit` (strictly API `correct: true`) from `filed_standing` (Final ungraded), `smoking_gun_ready`, `cleared_by_evidence`, and `pending`.
@@ -79,6 +82,7 @@ Capture and honor these recurring patterns from our collaboration:
 - [components/Step3InspectEvidence.tsx](frontend/src/components/Step3InspectEvidence.tsx) & [docHighlight.ts](frontend/src/docHighlight.ts) — Stage 3: Evidence Workbench (compact verdict strip with clickable document-jump check pills + tabbed `Documents | People & Entry` rail + spacious viewer with grounded HTML/CSV/Text line highlighting, auto-scroll inside viewer, `Prev/Next` navigation, and `Highlights ON/OFF` toggle).
 - [components/Step4Dossier.tsx](frontend/src/components/Step4Dossier.tsx) — Stage 4: Filed Dossiers (Conclusion → Source), full False Accusations & Withdrawn sections, and Draft Verdict builder.
 - [components/DevPipelineDrawer.tsx](frontend/src/components/DevPipelineDrawer.tsx) — Mini Dev Mode showing `rows → entries → 20 detectors → fusion → VoI leads` with live ms timings & expandable sample hits.
+- [components/CommandPalette.tsx](frontend/src/components/CommandPalette.tsx), [searchTerms.ts](frontend/src/searchTerms.ts) & [components/SearchMarks.tsx](frontend/src/components/SearchMarks.tsx) — `⌘K` palette with leads, file search, staff and tools; shared term matching and sky search marks.
 - [components/InfoTooltip.tsx](frontend/src/components/InfoTooltip.tsx) — Accessible hover/focus tooltip component.
 - [components/UtilityDrawers.tsx](frontend/src/components/UtilityDrawers.tsx) & [components/LedgerStatsModal.tsx](frontend/src/components/LedgerStatsModal.tsx) — Ledger Explorer, Company Records browser, and Ledger Statistics modal.
 
@@ -102,12 +106,15 @@ Capture and honor these recurring patterns from our collaboration:
 
 - **DuckDB write lock**: Never run standalone scripts or test servers directly against `data/practice/ledger.duckdb` while `uvicorn` is running on port `8000`. Copy `ledger.duckdb` to a temp directory (as [scripts/run_golden_server.py](scripts/run_golden_server.py) does on port `8011`).
 - **Server reload**: If `uvicorn` on port `8000` was started without `--reload`, restart it after backend or `frontend/dist` rebuilds.
-- **Git hygiene**: Never commit `.env`, `data/`, `frontend/dist/`, `frontend/test-results/`, or `frontend/tests/golden-screenshots/`. Keep Playwright golden baselines (`frontend/tests/__screenshots__/`) committed and up to date.
+- **Git hygiene**: Never commit `.env`, `data/`, `frontend/dist/`, `frontend/test-results/`, or `frontend/tests/golden-screenshots/`. Keep Playwright golden baselines (`frontend/tests/__screenshots__/`) committed; they may lag behind UI changes until a golden run is requested.
 - **Server accusation gate (never bypass in UI code)**: `POST /accusations` returns `409 {code, message, blockers, engine_status}` unless the 5-slot engine has an `accusable` case on the *cited* entries, the analyzer has no blocker, and the person was not already accused. A human override needs `override_reason` (20+ chars) and is logged. The autopilot auto-files only on engine `accusable`; an unavailable engine counts as "no".
 - **Login on a laptop**: without Vonage credentials, `require_auditor` signs in a browser on this machine as "Local Auditor" (and the dev-skip button works); a network visitor gets 401/403. Set `AUTH_DEV_SKIP_ENABLED=false` behind a reverse proxy, where every client looks local.
 - **Kill switch persists**: the ⋮ toggle writes `data/.block_api_requests`; `BLOCK_API_REQUESTS=true` in env/.env forces it on. `engine/cortea_client.py` obeys the same switch.
 - **Document requests**: max 3 entries per request, sent one entry per POST with key `sha256(dataset|entry)` (shared with the engine client) under a per-dataset lock, so nothing is paid twice.
 - **Gemini runs inside the refresh**: `het_engine.refresh_after_pbc` transcribes new PDFs/images (cached in `data/<ds>/llm_cache`) before the proof rules run. Without `GEMINI_API_KEY`, receipts and payslips stay unread and S3 contradictions from them never fill.
+- **File search must never call `extract_document_content` / `read_record_file`**: they can send a file to Gemini (semantic read picked by filename, Vision on PDF pages with little text). `file_search.py` uses local parsers only. (Opening a record in the drawer still goes through `read_record_file`.)
+- **Never merge search terms into `doc.highlights`**: the document rail counts them and the evidence banner falls back to emerald, so a search hit would look "cleared".
+- **HTML documents contain print-only running headers** that are hidden on screen. Search counts and scrolls to rendered matches only (checked in the iframe's `onLoad`). Evidence highlight counts still include hidden ones, so `Prev/Next` can land on an invisible line (open issue).
 - **Plain-language map for non-technical readers**: [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ### Standard Verification Commands
@@ -121,13 +128,16 @@ PYTHONPATH=. .venv/bin/python -m unittest tests/test_regression_suite.py -v
 # 2. Backend SOTA, attribution, verdict & cold-start VoI test suite (9 tests)
 PYTHONPATH=. .venv/bin/python tests/test_sota_upgrades.py
 
+# File search unit tests (synthetic data, LLM and network trapped)
+PYTHONPATH=. .venv/bin/python -m unittest tests/test_file_search.py -v
+
 # 3. Frontend TypeScript + Vite production build
 cd frontend && npm run build
 
-# 4. Playwright golden screenshot & browser-history regression suite (8 tests)
+# 4. ON DEMAND ONLY (slow; ask first): Playwright golden screenshot & browser-history regression suite (8 tests)
 cd frontend && npm run test:golden
 
-# 5. Update golden baselines after intentional UI changes (then visually inspect PNGs!)
+# 5. ON DEMAND ONLY: update golden baselines after intentional UI changes (then visually inspect the updated PNGs)
 cd frontend && npm run test:golden:update
 ```
 
@@ -142,3 +152,5 @@ cd frontend && npm run test:golden:update
 - **2026-11-29 (auditor UX polish)**: Extended **Hide API Accusations & Units** to also reset the Practice header unit counter to `0 units` per fresh session (`sessionStorage`) so manual runs track exact requests made; removed duplicate `Ledger Stats` button next to `Refresh` on Stage 1 and added an `InfoTooltip` clarifying what `Refresh` does (0 metered units); added deterministic cross-document suspicious (`rose`/`amber`) and exculpatory (`emerald`) line highlighting in Stage 3 (`compute_document_highlights` + `docHighlight.ts`) with contained auto-scroll inside the iframe/text viewer, `Prev/Next` jump, and `Highlights ON/OFF` toggle. Made updating `AGENTS.md` with user decisions & rationale automatic.
 - **2026-11-29 (manual multi-entry load & New doc indicators)**: Fixed Stage 2 → Stage 3 opening the old cached entry when a user manually selects additional entries; Stage 3 now opens the newly fetched/selected entry first, shows a compact **Loaded entries** switcher for multi-entry pulls, sorts newly loaded docs to the top of the rail with emerald unread **`New`** badges (cleared as each doc is viewed, plus `Mark all seen`).
 - **2026-11-29 (cross-referenced docs & full-screen Person Profile)**: Included all cross-referenced cached documents (e.g., `personnel_file-p-00105.html` for home-address matches, plus engine proof-slot/KG-collision docs) directly in Stage 3's `Documents` rail with `Linked` badges and line highlights; added zero-unit `GET /api/datasets/{dataset}/staff/{person_id}` and full-screen `PersonProfileModal` accessible by clicking any person in `People & Entry`.
+- **2026-11-29 (golden tests on demand)**: The Playwright golden suite is no longer part of routine verification; run it only when the user asks, or ask first. Why: it takes a long time and the screenshots rarely get looked at.
+- **2026-11-29 (full-text file search)**: Added file name + content search to `⌘K` (user's choice over a separate search view or drawer), with sky-colored marks in the opened document (user's choice: neutral, so it can't be read as evidence) and session-only document results in Hide mode (user's choice: keeps the manual unit count honest). The palette also gained ↑/↓/Enter, and opening a lead from it now counts toward the hide-mode session units like Stage 1 does. Golden tests 14–16 cover search. At that time the suite had 6 older failures (`auth.spec`, 01, 04, 05, 07, 08) that also happen without this change; baselines were not updated.

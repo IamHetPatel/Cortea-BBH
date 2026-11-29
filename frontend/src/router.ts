@@ -12,6 +12,11 @@ export interface RouteState {
   directEntryId: string | null;
   inspectEntryId: string | null;
   docId: string | null;
+  /** Search query to mark inside `docId` on Inspect. */
+  find: string | null;
+  /** Company record open in the records drawer, and the search query to mark inside it. */
+  record: string | null;
+  recordFind: string | null;
   dossierMode: DossierMode;
   drawer: DrawerMode;
   statsOpen: boolean;
@@ -59,13 +64,19 @@ export function parseRoute(pathname: string, search: string): RouteState {
     rawDrawer === 'ledger' || rawDrawer === 'records' || rawDrawer === 'dev' ? rawDrawer : null;
   const statsOpen = params.get('stats') === '1';
 
+  const docId = step === 3 ? params.get('doc') || null : null;
+  const record = drawer === 'records' ? params.get('record') || null : null;
+
   return {
     dataset,
     step,
     leadId: params.get('lead') || null,
     directEntryId: step === 2 ? params.get('entry') || null : null,
     inspectEntryId,
-    docId: step === 3 ? params.get('doc') || null : null,
+    docId,
+    find: docId ? params.get('find') || null : null,
+    record,
+    recordFind: record ? params.get('recordFind') || null : null,
     dossierMode,
     drawer,
     statsOpen,
@@ -85,12 +96,19 @@ export function buildUrl(route: RouteState): string {
     const entry = route.inspectEntryId || (ds === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
     path = entry ? `/${ds}/inspect/${encodeURIComponent(entry)}` : `/${ds}/inspect`;
     if (route.leadId) params.set('lead', route.leadId);
-    if (route.docId) params.set('doc', route.docId);
+    if (route.docId) {
+      params.set('doc', route.docId);
+      if (route.find) params.set('find', route.find);
+    }
   } else if (route.step === 4) {
     path = route.dossierMode === 'draft' ? `/${ds}/dossier/draft` : `/${ds}/dossier`;
   }
 
   if (route.drawer) params.set('drawer', route.drawer);
+  if (route.drawer === 'records' && route.record) {
+    params.set('record', route.record);
+    if (route.recordFind) params.set('recordFind', route.recordFind);
+  }
   if (route.statsOpen) params.set('stats', '1');
 
   const qs = params.toString();

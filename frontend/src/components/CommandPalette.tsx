@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
-  Command,
   Cpu,
   Database,
   FileSearch,
+  FileText,
   FolderCheck,
   Monitor,
   Search,
@@ -15,13 +15,31 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { api } from '../api';
 import { extractEntityName } from '../leadFormatter';
-import type { Lead, StaffMember } from '../types';
+import { buildSearchRegex, parseSearchTerms } from '../searchTerms';
+import type {
+  DatasetName,
+  DocumentSearchHit,
+  FileSearchResponse,
+  Lead,
+  RecordSearchHit,
+  StaffMember,
+} from '../types';
 import { ProofSlotsCompact } from './ProofSlotsBar';
+import { SearchMarks } from './SearchMarks';
+
+const SEARCH_DEBOUNCE_MS = 150;
+const GROUP_TITLE_CLASS = 'px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase';
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  dataset: DatasetName;
+  /** null searches every retrieved document; a list limits document results to those entries. */
+  searchTxIds: string[] | null;
+  onOpenDocument: (hit: DocumentSearchHit, query: string) => void;
+  onOpenRecord: (hit: RecordSearchHit, query: string) => void;
   leads: Lead[];
   staffList: StaffMember[];
   presentationMode: boolean;
@@ -38,6 +56,10 @@ interface Props {
 export const CommandPalette: React.FC<Props> = ({
   open,
   onClose,
+  dataset,
+  searchTxIds,
+  onOpenDocument,
+  onOpenRecord,
   leads,
   staffList,
   presentationMode,
@@ -50,7 +72,17 @@ export const CommandPalette: React.FC<Props> = ({
   onInspectEntry,
 }) => {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [fileResult, setFileResult] = useState<{
+    query: string;
+    dataset: DatasetName;
+    scope: string[] | null;
+    data: FileSearchResponse;
+  } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -95,6 +127,50 @@ export const CommandPalette: React.FC<Props> = ({
       .slice(0, 5);
   }, [staffList, q]);
 
+  const trimmed = query.trim();
+  const fileQuery = parseSearchTerms(trimmed).length > 0 ? trimmed : '';
+
+  useEffect(() => {
+    setSearchError(null);
+    if (!open || !fileQuery) {
+      setFileResult(null);
+      setSearching(false);
+      return;
+    }
+    let active = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchFiles(dataset, { q: fileQuery, tx_ids: searchTxIds })
+        .then((data) => {
+          if (active) setFileResult({ query: fileQuery, dataset, scope: searchTxIds, data });
+        })
+        .catch((e) => {
+          if (!active) return;
+          setFileResult(null);
+          setSearchError(e.message);
+        })
+        .finally(() => {
+          if (active) setSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, fileQuery, dataset, searchTxIds]);
+
+  // Results may trail the query while typing, but never cross a dataset or a change of search scope.
+  const files =
+    fileResult && fileResult.dataset === dataset && fileResult.scope === searchTxIds ? fileResult : null;
+  const filePattern = useMemo(() => buildSearchRegex(files?.query), [files?.query]);
+  const documentHits = files?.data.documents.hits ?? [];
+  const recordHits = files?.data.records.hits ?? [];
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query, files]);
+
   const navActions = useMemo(() => {
     const items = [
       { id: 'step-1', label: '1. Leads Queue', hint: '0-unit triage', icon: ShieldAlert, run: () => onNavigateStep(1) },
@@ -111,7 +187,85 @@ export const CommandPalette: React.FC<Props> = ({
     return items.filter((i) => `${i.label} ${i.hint}`.toLowerCase().includes(q));
   }, [q, onNavigateStep, onOpenDrawer, onOpenStats, onOpenSettings]);
 
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    if (activeIndex === 0) list.scrollTop = 0;
+    else list.querySelector(`[data-row-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex]);
+
   if (!open) return null;
+
+  const openLead = (lead: Lead) => {
+    const cachedEntry = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+    if (lead.cached_total_count > 0 && cachedEntry) {
+      onInspectEntry(cachedEntry, lead.lead_id);
+    } else {
+      onSelectLead(lead);
+    }
+  };
+
+  // Every clickable row in on-screen order, so that the arrow keys and Enter follow what the auditor sees.
+  const rowActions: (() => void)[] = [
+    ...matchingLeads.map((lead) => () => openLead(lead)),
+    ...documentHits.map((hit) => () => onOpenDocument(hit, files!.query)),
+    ...recordHits.map((hit) => () => onOpenRecord(hit, files!.query)),
+    ...navActions.map((item) => item.run),
+    onTogglePresentationMode,
+  ];
+  const documentStart = matchingLeads.length;
+  const recordStart = documentStart + documentHits.length;
+  const navStart = recordStart + recordHits.length;
+  const presentationIndex = navStart + navActions.length;
+  const selectedIndex = Math.min(activeIndex, rowActions.length - 1);
+
+  const runRow = (index: number) => {
+    const run = rowActions[index];
+    if (!run) return;
+    onClose();
+    run();
+  };
+
+  const rowProps = (index: number) => ({
+    type: 'button' as const,
+    'data-row-index': index,
+    'aria-selected': index === selectedIndex,
+    onClick: () => runRow(index),
+    onMouseMove: () => setActiveIndex(index),
+  });
+  const rowClass = (index: number) =>
+    `flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-800 transition ${
+      index === selectedIndex ? 'bg-stone-100' : ''
+    }`;
+
+  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      setActiveIndex((selectedIndex + step + rowActions.length) % rowActions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      runRow(selectedIndex);
+    } else if (e.key === 'Escape') {
+      // Close only the palette, not a drawer that is open underneath it.
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
+  const noFileMatch =
+    files && files.query === fileQuery && files.data.documents.total + files.data.records.total === 0;
+
+  const fileGroupTitle = (title: string, shown: number, total: number) => (
+    <div className={`flex items-center justify-between gap-2 ${GROUP_TITLE_CLASS}`}>
+      <span>{title}</span>
+      <span className="font-mono font-medium normal-case tabular-nums">
+        {total > shown ? `${shown} of ${total} · refine to narrow` : total}
+      </span>
+    </div>
+  );
 
   return (
     <div
@@ -121,7 +275,7 @@ export const CommandPalette: React.FC<Props> = ({
       <div
         role="dialog"
         aria-label="Command palette"
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
+        className="w-full max-w-2xl overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl animate-fp-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-stone-200 px-4 py-3">
@@ -130,7 +284,9 @@ export const CommandPalette: React.FC<Props> = ({
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to stage, lead, staff member, or tool..."
+            onKeyDown={onInputKeyDown}
+            maxLength={200}
+            placeholder="Search file names & contents, leads, staff, or tools..."
             className="w-full bg-transparent text-sm text-stone-900 placeholder-stone-400 focus:outline-none"
           />
           <button
@@ -143,30 +299,17 @@ export const CommandPalette: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="max-h-[420px] overflow-y-auto p-2 space-y-3">
+        <div ref={listRef} className="max-h-[min(520px,62vh)] overflow-y-auto p-2 space-y-3">
           {matchingLeads.length > 0 && (
             <div>
               <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
                 {q ? 'Matching Leads' : '5-Slot Engine Accusable Leads'}
               </div>
               <div className="space-y-0.5">
-                {matchingLeads.map((lead) => {
-                  const cachedEntry = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
+                {matchingLeads.map((lead, i) => {
                   const isCached = lead.cached_total_count > 0;
                   return (
-                    <button
-                      key={lead.lead_id}
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        if (isCached && cachedEntry) {
-                          onInspectEntry(cachedEntry, lead.lead_id);
-                        } else {
-                          onSelectLead(lead);
-                        }
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-stone-100"
-                    >
+                    <button key={lead.lead_id} {...rowProps(i)} className={rowClass(i)}>
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium text-stone-900">{extractEntityName(lead)}</div>
                         <div className="truncate text-[11px] text-stone-500">{lead.title}</div>
@@ -187,6 +330,80 @@ export const CommandPalette: React.FC<Props> = ({
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {documentHits.length > 0 && (
+            <div role="group" aria-label="Documents">
+              {fileGroupTitle('Documents', documentHits.length, files!.data.documents.total)}
+              <div className="space-y-0.5">
+                {documentHits.map((hit, i) => (
+                  <button key={hit.document_id} {...rowProps(documentStart + i)} className={rowClass(documentStart + i)}>
+                    <FileText className="h-3.5 w-3.5 shrink-0 self-start mt-0.5 text-stone-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-medium text-stone-900">
+                          <SearchMarks text={hit.filename} pattern={filePattern} />
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-stone-400">
+                          {hit.transaction_ids[0]}
+                          {hit.transaction_ids.length > 1 && ` +${hit.transaction_ids.length - 1}`}
+                        </span>
+                      </div>
+                      <div className="truncate text-[11px] text-stone-500">
+                        {hit.snippet ? <SearchMarks text={hit.snippet} pattern={filePattern} /> : 'Matched in file details'}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {recordHits.length > 0 && (
+            <div role="group" aria-label="Company records">
+              {fileGroupTitle('Company Records', recordHits.length, files!.data.records.total)}
+              <div className="space-y-0.5">
+                {recordHits.map((hit, i) => (
+                  <button key={hit.path} {...rowProps(recordStart + i)} className={rowClass(recordStart + i)}>
+                    <BookOpen className="h-3.5 w-3.5 shrink-0 self-start mt-0.5 text-stone-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-medium text-stone-900">
+                          <SearchMarks text={hit.path} pattern={filePattern} />
+                        </span>
+                        <span className="shrink-0 text-[10px] text-stone-400">Free record</span>
+                      </div>
+                      <div className="truncate text-[11px] text-stone-500">
+                        <span className="font-medium text-stone-600">
+                          <SearchMarks text={hit.title} pattern={filePattern} />
+                        </span>
+                        {hit.snippet && hit.snippet.toLowerCase() !== hit.title.toLowerCase() && (
+                          <>
+                            {' · '}
+                            <SearchMarks text={hit.snippet} pattern={filePattern} />
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {fileQuery && (searching || searchError || noFileMatch) && (
+            <div role="status" className="px-2.5 text-[11px]">
+              {searchError ? (
+                <span className="text-rose-700">File search failed: {searchError}</span>
+              ) : searching ? (
+                <span className="text-stone-400">Searching files…</span>
+              ) : (
+                <span className="text-stone-500">
+                  No file names or contents match <span className="font-mono text-stone-700">{fileQuery}</span>
+                  {searchTxIds && ' in company records or this session’s documents'}.
+                </span>
+              )}
             </div>
           )}
 
@@ -219,18 +436,10 @@ export const CommandPalette: React.FC<Props> = ({
                 Navigate &amp; Tools
               </div>
               <div className="space-y-0.5">
-                {navActions.map((item) => {
+                {navActions.map((item, i) => {
                   const Icon = item.icon;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        item.run();
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-800 transition hover:bg-stone-100"
-                    >
+                    <button key={item.id} {...rowProps(navStart + i)} className={rowClass(navStart + i)}>
                       <span className="flex items-center gap-2">
                         <Icon className="h-3.5 w-3.5 text-stone-500" />
                         <span className="font-medium">{item.label}</span>
@@ -248,14 +457,7 @@ export const CommandPalette: React.FC<Props> = ({
               Display
             </div>
             <div className="space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onTogglePresentationMode();
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-800 transition hover:bg-stone-100"
-              >
+              <button {...rowProps(presentationIndex)} className={rowClass(presentationIndex)}>
                 <span className="flex items-center gap-2">
                   <Monitor className="h-3.5 w-3.5 text-stone-600" />
                   <span className="font-medium">
@@ -270,11 +472,12 @@ export const CommandPalette: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-stone-100 bg-stone-50 px-4 py-2 text-[11px] text-stone-500">
-          <span className="inline-flex items-center gap-1">
-            <Command className="h-3 w-3" /> Press ⌘K / Ctrl+K anywhere
+        <div className="flex items-center justify-between gap-3 border-t border-stone-100 bg-stone-50 px-4 py-2 text-[11px] text-stone-500">
+          <span className="shrink-0">⌘K / Ctrl+K · ↑↓ Enter · Esc</span>
+          <span className="truncate">
+            File search: 0 units ·{' '}
+            {searchTxIds ? 'documents limited to this session’s requests' : 'retrieved documents + free records'}
           </span>
-          <span className="font-mono">Esc to close</span>
         </div>
       </div>
     </div>

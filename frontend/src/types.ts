@@ -903,3 +903,28 @@ export interface Accusation {
   cited_documents?: { document_id: string; filename: string; content_type: string }[];
   smoking_guns?: SmokingGun[];
 }
+
+export interface FileSearchHit {
+  filename: string;
+  match_in: 'name' | 'content';
+  content_matched: boolean;
+  snippet: string;
+  line_no: number | null;
+}
+
+export interface DocumentSearchHit extends FileSearchHit {
+  document_id: string;
+  transaction_ids: string[];
+}
+
+export interface RecordSearchHit extends FileSearchHit {
+  path: string;
+  title: string;
+}
+
+export interface FileSearchResponse {
+  dataset: DatasetName;
+  terms: string[];
+  documents: { total: number; hits: DocumentSearchHit[] };
+  records: { total: number; hits: RecordSearchHit[] };
+}

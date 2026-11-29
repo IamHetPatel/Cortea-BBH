@@ -1,11 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, ChevronLeft, ChevronRight, Database, FileText, Search, X } from 'lucide-react';
 import { api } from '../api';
+import { buildSearchRegex } from '../searchTerms';
+import { SearchMarks, scrollWithin } from './SearchMarks';
 import type { DatasetName, LedgerEntry } from '../types';
 
 interface Props {
   dataset: DatasetName;
   mode: 'ledger' | 'records' | null;
+  /** Record opened by URL (deep link or file search); wins over the list's own selection. */
+  record: string | null;
+  recordFind: string | null;
+  onSelectRecord: (path: string) => void;
+  onClearRecordFind: () => void;
   onClose: () => void;
   onInvestigateEntry: (entryId: string) => void;
 }
@@ -28,7 +35,18 @@ const SOURCES = [
   'Property',
 ];
 
-export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInvestigateEntry }) => {
+const recordPath = (r: Record<string, string>) => r.path || r.Path || Object.values(r)[0] || '';
+
+export const UtilityDrawers: React.FC<Props> = ({
+  dataset,
+  mode,
+  record,
+  recordFind,
+  onSelectRecord,
+  onClearRecordFind,
+  onClose,
+  onInvestigateEntry,
+}) => {
   // Ledger state
   const [q, setQ] = useState('');
   const [source, setSource] = useState('');
@@ -43,6 +61,14 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
   const [records, setRecords] = useState<Record<string, string>[]>([]);
   const [selectedPath, setSelectedPath] = useState('');
   const [recContent, setRecContent] = useState<{ path: string; text: string } | null>(null);
+  const [recError, setRecError] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLPreElement | null>(null);
+
+  const activePath =
+    record ||
+    (records.some((r) => recordPath(r) === selectedPath) ? selectedPath : records[0] ? recordPath(records[0]) : '');
+  const findRx = useMemo(() => buildSearchRegex(recordFind), [recordFind]);
 
   const searchLedger = (newOffset = 0) => {
     setLoadingLedger(true);
@@ -69,18 +95,50 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
     if (mode === 'ledger') {
       searchLedger(0);
     } else if (mode === 'records') {
+      let active = true;
+      setRecords([]);
       api.getRecords(dataset).then((res) => {
-        setRecords(res.records);
-        const first = res.records[0]?.path || res.records[0]?.Path || Object.values(res.records[0] || {})[0];
-        if (first && !selectedPath) openRecord(first);
+        if (active) setRecords(res.records);
       });
+      return () => {
+        active = false;
+      };
     }
   }, [mode, dataset]);
 
-  const openRecord = (path: string) => {
-    setSelectedPath(path);
-    api.readRecordFile(dataset, path).then((res) => setRecContent({ path: res.path, text: res.text }));
-  };
+  useEffect(() => {
+    if (mode !== 'records' || !activePath) return;
+    let active = true;
+    setSelectedPath(activePath);
+    setRecContent(null);
+    setRecError(null);
+    api
+      .readRecordFile(dataset, activePath)
+      .then((res) => {
+        if (active) setRecContent({ path: res.path, text: res.text });
+      })
+      .catch((e) => {
+        if (active) setRecError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, dataset, activePath]);
+
+  // Bring the open file into view in the list, and the first search match into view in the text.
+  useEffect(() => {
+    const list = listRef.current;
+    const item = list?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (list && item) scrollWithin(list, item, 'auto');
+  }, [mode, activePath, records.length]);
+
+  useEffect(() => {
+    const box = contentRef.current;
+    if (!box || !recContent) return;
+    const mark = findRx ? box.querySelector<HTMLElement>('[data-search-mark]') : null;
+    if (mark) scrollWithin(box, mark, 'auto');
+    else box.scrollTop = 0;
+  }, [mode, recContent, findRx]);
 
   if (!mode) return null;
 
@@ -251,14 +309,18 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
                 placeholder="Filter policies, disclosures..."
                 className="mb-2.5 w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm focus:border-stone-900 focus:outline-none"
               />
-              <div className="flex-1 space-y-0.5 overflow-y-auto">
+              <div ref={listRef} className="flex-1 space-y-0.5 overflow-y-auto">
                 {filteredRecords.map((r, i) => {
-                  const path = r.path || r.Path || Object.values(r)[0] || '';
-                  const active = selectedPath === path;
+                  const path = recordPath(r);
+                  const active = activePath === path;
                   return (
                     <button
                       key={i}
-                      onClick={() => openRecord(path)}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => {
+                        setSelectedPath(path);
+                        onSelectRecord(path);
+                      }}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition ${
                         active
                           ? 'bg-stone-900 font-medium text-white'
@@ -273,16 +335,40 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
               </div>
             </div>
             <div className="col-span-8 flex flex-col overflow-hidden p-5">
-              <div className="mb-3 flex items-center justify-between border-b border-stone-200 pb-2.5">
-                <span className="font-mono text-sm font-medium text-stone-900">
-                  {recContent?.path || 'Select a record'}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-2.5">
+                <span className="min-w-0 break-all font-mono text-sm font-medium text-stone-900">
+                  {activePath || 'Select a record'}
                 </span>
-                <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-700">
-                  Free record · 0 units
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  {recordFind && (
+                    <button
+                      type="button"
+                      onClick={onClearRecordFind}
+                      aria-label="Clear search highlight"
+                      className="inline-flex max-w-[220px] items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-sm font-medium text-sky-900 hover:bg-sky-200"
+                    >
+                      <span className="truncate">Search: {recordFind}</span>
+                      <X className="h-3 w-3 shrink-0" />
+                    </button>
+                  )}
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-sm font-medium text-emerald-700">
+                    Free record · 0 units
+                  </span>
+                </div>
               </div>
-              <pre className="flex-1 overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap text-stone-800">
-                {recContent?.text || 'Select a file from the left list.'}
+              <pre
+                ref={contentRef}
+                className="flex-1 overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-4 font-mono text-sm leading-relaxed whitespace-pre-wrap text-stone-800"
+              >
+                {recError ? (
+                  recError
+                ) : recContent?.text ? (
+                  <SearchMarks text={recContent.text} pattern={findRx} />
+                ) : activePath && !recContent ? (
+                  'Loading record...'
+                ) : (
+                  'Select a file from the left list.'
+                )}
               </pre>
             </div>
           </div>

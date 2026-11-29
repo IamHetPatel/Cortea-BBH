@@ -487,3 +487,191 @@ test.describe('Developer Option: Hide API Accusations & Units', () => {
     expect(errors).toEqual([]);
   });
 });
+
+async function openPalette(page: Page, query: string) {
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: /Command palette/i });
+  await expect(palette).toBeVisible();
+  await palette.getByRole('textbox').fill(query);
+  return palette;
+}
+
+async function reviewShot(page: Page, name: string) {
+  ensureReviewDir();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(REVIEW_DIR, `${name}.png`), fullPage: false });
+}
+
+async function signIn(page: Page, hideApiAccusations: boolean) {
+  const res = await page.request.post('/api/auth/dev-skip', { data: { name: 'Golden Test Auditor' } });
+  expect(res.ok()).toBeTruthy();
+  await page.addInitScript((hide) => {
+    localStorage.setItem('vouch_hide_api_accusations', String(hide));
+  }, hideApiAccusations);
+}
+
+test.describe('Full-text file search', () => {
+  test.beforeEach(async ({ page }) => signIn(page, false));
+
+  test('14 — ⌘K finds files by name & content and opens the matched text', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+    const spent: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && /\/pbc$/.test(new URL(r.url()).pathname)) spent.push(r.url());
+    });
+    const frame = page.frameLocator('iframe[title]').first();
+    const searchBar = page.getByTestId('doc-search-bar');
+
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
+
+    // Both groups, and arrow keys move one selection across rows
+    let palette = await openPalette(page, 'agreement');
+    await expect(palette.getByRole('group', { name: 'Documents' })).toBeVisible();
+    await expect(palette.getByRole('group', { name: 'Company records' })).toBeVisible();
+    await expect(palette.locator('mark[data-search-mark]').first()).toBeVisible();
+    await expect(palette.locator('[aria-selected="true"]')).toHaveAttribute('data-row-index', '0');
+    await page.keyboard.press('ArrowDown');
+    await expect(palette.locator('[aria-selected="true"]')).toHaveAttribute('data-row-index', '1');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('ArrowUp');
+    await expect(palette.locator('[aria-selected="true"]')).not.toHaveAttribute('data-row-index', '0');
+    await reviewShot(page, '14-palette-file-search');
+
+    // Enter opens the document on Stage 3 with the term marked and scrolled into the viewer
+    await palette.getByRole('textbox').fill('"Home address"');
+    await expect(palette.getByRole('group', { name: 'Documents' })).toBeVisible();
+    await expect(palette.getByRole('group', { name: 'Company records' })).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/practice\/inspect\/GJ-[\d-]+\?doc=doc-\w+&find=/);
+    await expect(frame.locator('mark.fp-find').first()).toBeVisible();
+    await expect(searchBar).toContainText(/\d+ match/);
+    await expect(frame.locator('mark.fp-find').first()).toBeInViewport();
+    await reviewShot(page, '14b-search-hit-html');
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+    // Clearing removes the marks; Back returns to where the search started
+    await searchBar.getByRole('button', { name: /Clear search highlight/i }).click();
+    await expect(page).not.toHaveURL(/find=/);
+    await expect(frame.locator('mark.fp-find')).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/practice\/leads/);
+
+    // A record hit opens that record in the drawer, survives refresh, and Escape closes it
+    palette = await openPalette(page, 'lease agreement');
+    const recordRow = palette.getByRole('group', { name: 'Company records' }).getByRole('button').first();
+    await recordRow.click();
+    await expect(page).toHaveURL(/drawer=records&record=.+&recordFind=lease/);
+    const drawerMark = page.locator('pre mark[data-search-mark]').first();
+    await expect(drawerMark).toBeInViewport();
+    await reviewShot(page, '14c-search-hit-record');
+    await page.reload();
+    await expect(drawerMark).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page).not.toHaveURL(/record/);
+
+    expect(spent).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test('15 — Search marks stay separate from evidence highlights in HTML, CSV, PDF and image files', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+    const frame = page.frameLocator('iframe[title]').first();
+    const searchBar = page.getByTestId('doc-search-bar');
+
+    // HTML: a term that evidence already highlights keeps both layers
+    await page.goto(
+      '/practice/inspect/GJ-2025-0010262?doc=doc-15b10ff06aa39e1ec7f1&find=ACCT-606419815288',
+    );
+    // (the first match sits in a print-only header, so the viewer must pick the first one on screen)
+    await expect(frame.locator('mark.fp-find-active')).toBeInViewport();
+    await expect(frame.locator('mark.fp-hl-mark:visible').first()).toBeVisible();
+    await expect(page.getByText(/highlighted line/i).first()).toBeVisible();
+    const onScreen = await frame.locator('mark.fp-find:visible').count();
+    await expect(searchBar).toContainText(new RegExp(`${onScreen} match`));
+    await reviewShot(page, '15-search-over-evidence');
+
+    // Highlights OFF removes evidence marks only
+    await page.getByRole('button', { name: /Highlights ON/i }).click();
+    await expect(frame.locator('mark.fp-hl-mark')).toHaveCount(0);
+    await expect(frame.locator('mark.fp-find:visible').first()).toBeVisible();
+    await page.getByRole('button', { name: /Highlights OFF/i }).click();
+
+    // Picking another document drops the search
+    await page.getByText(/purchase_order-10262\.html/i).first().click();
+    await expect(page).not.toHaveURL(/find=/);
+    await expect(searchBar).toHaveCount(0);
+
+    // CSV: text viewer scrolls to the match
+    await page.goto(
+      '/practice/inspect/GJ-2025-0010262?doc=doc-0628fd0eb33c24961553&find=GJ-2025-0010418',
+    );
+    await expect(page.locator('[data-fp-find-idx="0"]')).toBeInViewport();
+    await expect(searchBar).toContainText(/\d+ match/);
+    await reviewShot(page, '15b-search-csv');
+
+    // PDF original cannot be marked, so the extracted text opens; the next document is an original again
+    let palette = await openPalette(page, 'R-IN363730');
+    await palette.getByRole('button', { name: /supplier_invoice-28564\.pdf/i }).click();
+    await expect(page.locator('[data-fp-find-idx="0"]')).toBeVisible();
+    await expect(searchBar).toContainText(/\d+ match/);
+    await reviewShot(page, '15c-search-pdf-text');
+    const otherHtml = page.getByText(/\.html$/).first();
+    await otherHtml.click();
+    await expect(page.locator('iframe[title$=".html"]')).toBeVisible();
+
+    // Image: same rule
+    palette = await openPalette(page, '"DRIVEWELL CAR RENTAL" R7987094');
+    await palette.getByRole('button', { name: /expense_receipt-2721\.3\.jpg/i }).click();
+    await expect(page.locator('[data-fp-find-idx="0"]')).toBeVisible();
+
+    // A name-only hit opens the original and adds no search highlight
+    palette = await openPalette(page, 'supplier_invoice-28564.pdf');
+    await palette.getByRole('button', { name: /supplier_invoice-28564\.pdf/i }).first().click();
+    await expect(page).not.toHaveURL(/find=/);
+    await expect(page.locator('iframe[title="supplier_invoice-28564.pdf"]')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('Full-text file search in a hidden (fresh) session', () => {
+  test.beforeEach(async ({ page }) => signIn(page, true));
+
+  test('16 — Hide mode searches only this session’s documents plus free records', async ({ page }) => {
+    const errors = await attachErrorGuard(page);
+    await page.goto('/practice/leads');
+    await expect(page.getByRole('link', { name: /0\/6 confirmed · 0 units/i })).toBeVisible();
+
+    // Empty session: records only
+    let palette = await openPalette(page, 'agreement');
+    await expect(palette.getByRole('group', { name: 'Company records' })).toBeVisible();
+    await expect(palette.getByRole('group', { name: 'Documents' })).toHaveCount(0);
+    await expect(palette).toContainText(/documents limited to this session/i);
+    await palette.getByRole('textbox').fill('"Home address"');
+    await expect(palette.getByRole('status')).toContainText(/this session/i);
+    await reviewShot(page, '16-hide-mode-empty-session');
+
+    // Opening a lead from the palette counts its entry, and only that entry becomes searchable
+    const { leads } = await (await page.request.get('/api/datasets/practice/leads')).json();
+    const lead = leads.find((l: { cached_total_count: number }) => l.cached_total_count > 0);
+    await palette.getByRole('textbox').fill(lead.title);
+    await expect(palette.locator('[data-row-index="0"]')).toContainText('Inspect');
+    await palette.locator('[data-row-index="0"]').click();
+    await expect(page).toHaveURL(/\/practice\/inspect\//);
+    const entry = new URL(page.url()).pathname.split('/').pop() as string;
+    await expect(page.getByRole('link', { name: /0\/6 confirmed · 1 unit$/i })).toBeVisible();
+
+    palette = await openPalette(page, '.html');
+    const rows = palette.getByRole('group', { name: 'Documents' }).getByRole('button');
+    await expect(rows.first()).toBeVisible();
+    for (const row of await rows.all()) {
+      await expect(row).toContainText(entry);
+      await expect(row).not.toContainText(/\+\d+$/);
+    }
+
+    expect(errors).toEqual([]);
+  });
+});
