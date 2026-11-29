@@ -13,6 +13,9 @@ from pathlib import Path
 
 import uvicorn
 
+# Golden Playwright suite asserts populated Practice dossiers and pre-cached documents.
+os.environ.setdefault("PRACTICE_CLEAN_SLATE", "false")
+
 from backend.config import settings
 from backend.dataset_loader import DatasetStore
 
