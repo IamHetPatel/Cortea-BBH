@@ -1,14 +1,23 @@
 @import "tailwindcss";
 
 @layer base {
+  html[data-present="true"] {
+    font-size: 118%;
+  }
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
     background-color: #fafaf9;
+    background-image: radial-gradient(rgba(28, 25, 23, 0.045) 1px, transparent 1px);
+    background-size: 20px 20px;
     color: #1c1917;
   }
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
+}
+
+.font-editorial {
+  font-family: 'Newsreader', ui-serif, Georgia, serif;
 }
 
 .tabular-nums {

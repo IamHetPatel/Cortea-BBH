@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import time
 import uuid
@@ -33,8 +34,12 @@ class AuditClueClient:
         self.ds_dir = settings.dataset_dir(dataset)
         self.docs_dir = self.ds_dir / "pbc_docs"
         self.docs_dir.mkdir(parents=True, exist_ok=True)
+        # Shared ENGINE.md layout (`data/<ds>/pbc/<entry>.json` + `data/<ds>/pbc/docs/<doc_id>__<filename>`)
+        self.engine_pbc_dir = self.ds_dir / "pbc"
+        self.engine_docs_dir = self.engine_pbc_dir / "docs"
         self.db_path = self.ds_dir / "pbc_cache.db"
         self._init_db()
+        self.hydrate_from_engine_pbc()
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(str(self.db_path))
@@ -239,6 +244,7 @@ class AuditClueClient:
                             "INSERT OR IGNORE INTO tx_documents (transaction_id, document_id) VALUES (?, ?)",
                             (tx, doc["document_id"]),
                         )
+            self._mirror_response_to_engine(batch, data)
             return
 
         payload = resp.json() if "json" in resp.headers.get("content-type", "") else {"message": resp.text}
@@ -281,6 +287,7 @@ class AuditClueClient:
         safe_name = f"{document_id}__{Path(doc['filename']).name}"
         local_path = self.docs_dir / safe_name
         local_path.write_bytes(resp.content)
+        self._mirror_doc_to_engine(safe_name, resp.content)
         sha256 = resp.headers.get("X-Content-SHA256") or hashlib.sha256(resp.content).hexdigest()
         parsed = extract_document_content(local_path, doc["content_type"])
 
@@ -483,3 +490,132 @@ class AuditClueClient:
         with self._conn() as c:
             c.execute("UPDATE accusations SET withdrawn = 1 WHERE accusation_id = ?", (accusation_id,))
         return resp.json()
+
+    # ------------------------------------------------------------------
+    # Shared ENGINE.md PBC Cache Sync (zero extra Cortea API units)
+    # ------------------------------------------------------------------
+    def _mirror_response_to_engine(self, batch: list[str], data: dict[str, Any]) -> None:
+        """Write PBC JSON to `data/<ds>/pbc/<entry>.json` per ENGINE.md layout."""
+        try:
+            self.engine_pbc_dir.mkdir(parents=True, exist_ok=True)
+            for tx in batch:
+                target = self.engine_pbc_dir / f"{tx}.json"
+                if not target.exists():
+                    payload = dict(data)
+                    if len(batch) > 1:
+                        payload["transaction_ids"] = [tx]
+                    target.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _mirror_doc_to_engine(self, safe_name: str, content: bytes) -> None:
+        """Mirror downloaded document file to `data/<ds>/pbc/docs/<doc_id>__<filename>`."""
+        try:
+            self.engine_docs_dir.mkdir(parents=True, exist_ok=True)
+            target = self.engine_docs_dir / safe_name
+            if not target.exists():
+                target.write_bytes(content)
+        except Exception:
+            pass
+
+    def hydrate_from_engine_pbc(self) -> int:
+        """Import pre-cached `data/<ds>/pbc/<entry>.json` bundles into `pbc_cache.db` at 0 API cost."""
+        if not self.engine_pbc_dir.exists():
+            return 0
+        json_files = sorted(self.engine_pbc_dir.glob("*.json"))
+        if not json_files:
+            return 0
+        existing_tx = self.get_cached_tx_ids()
+        imported = 0
+        now = datetime.now(timezone.utc).isoformat()
+        with self._conn() as c:
+            existing_docs = {
+                r["document_id"]: (r["local_path"], r["parsed_json"])
+                for r in c.execute("SELECT document_id, local_path, parsed_json FROM documents").fetchall()
+            }
+            for jf in json_files:
+                tx_id = jf.stem
+                if tx_id in existing_tx:
+                    continue
+                try:
+                    data = json.loads(jf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(data, dict) or "documents" not in data:
+                    continue
+                req_id = str(data.get("request_id") or f"engine-import-{tx_id}")
+                unavail_json = json.dumps(data.get("unavailable", []))
+                c.execute(
+                    """INSERT OR IGNORE INTO pbc_requests
+                       (request_id, idempotency_key, transaction_ids_json, response_json, metered_units_delta, created_at)
+                       VALUES (?, ?, ?, ?, 0, ?)""",
+                    (req_id, f"engine-import-{tx_id}", json.dumps([tx_id]), json.dumps(data), now),
+                )
+                c.execute(
+                    """INSERT OR IGNORE INTO tx_pbc_map
+                       (transaction_id, request_id, status, unavailable_json, created_at)
+                       VALUES (?, ?, 'ready', ?, ?)""",
+                    (tx_id, req_id, unavail_json, now),
+                )
+                for doc in data.get("documents", []):
+                    did = doc.get("document_id")
+                    fname = doc.get("filename") or ""
+                    ctype = doc.get("content_type") or "application/octet-stream"
+                    if not did:
+                        continue
+                    safe_name = f"{did}__{Path(fname).name}"
+                    eng_file = self.engine_docs_dir / safe_name
+                    local_file = self.docs_dir / safe_name
+                    local_path_str: str | None = None
+                    parsed_str: str | None = None
+                    doc_bytes = doc.get("bytes")
+                    doc_sha = doc.get("sha256")
+
+                    prev = existing_docs.get(did)
+                    if prev and prev[0] and Path(prev[0]).exists() and prev[1]:
+                        local_path_str, parsed_str = prev
+                    elif eng_file.exists():
+                        if not local_file.exists():
+                            shutil.copy2(eng_file, local_file)
+                        local_path_str = str(local_file)
+                        raw_bytes = local_file.read_bytes()
+                        doc_bytes = doc_bytes or len(raw_bytes)
+                        doc_sha = doc_sha or hashlib.sha256(raw_bytes).hexdigest()
+                        try:
+                            parsed_str = json.dumps(extract_document_content(local_file, ctype))
+                        except Exception:
+                            parsed_str = json.dumps({"kind": "other", "text": "", "truncated": False})
+                        existing_docs[did] = (local_path_str, parsed_str)
+
+                    c.execute(
+                        """INSERT OR IGNORE INTO documents
+                           (document_id, filename, content_type, bytes, sha256, download_path, local_path, parsed_json, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            did,
+                            fname,
+                            ctype,
+                            doc_bytes,
+                            doc_sha,
+                            doc.get("download_path") or f"/api/{self.dataset}/documents/{did}",
+                            local_path_str,
+                            parsed_str,
+                            now,
+                        ),
+                    )
+                    if local_path_str and parsed_str:
+                        c.execute(
+                            """UPDATE documents
+                               SET local_path = COALESCE(local_path, ?),
+                                   bytes = COALESCE(bytes, ?),
+                                   sha256 = COALESCE(sha256, ?),
+                                   parsed_json = COALESCE(parsed_json, ?)
+                               WHERE document_id = ?""",
+                            (local_path_str, doc_bytes, doc_sha, parsed_str, did),
+                        )
+                    c.execute(
+                        "INSERT OR IGNORE INTO tx_documents (transaction_id, document_id) VALUES (?, ?)",
+                        (tx_id, did),
+                    )
+                imported += 1
+        return imported

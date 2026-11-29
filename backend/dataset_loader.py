@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import re
+import shutil
 import threading
 import zipfile
 from pathlib import Path
@@ -31,15 +33,34 @@ class DatasetStore:
     def __init__(self, dataset: str = "practice"):
         self.dataset = dataset
         self.ds_dir = settings.dataset_dir(dataset)
-        self.ledger_path = self.ds_dir / "ledger.csv.gz"
-        self.records_zip = self.ds_dir / "records.zip"
+        self.ledger_path = self._resolve_ledger_path()
+        self.records_zip = (
+            self.ds_dir / "records.zip"
+            if (self.ds_dir / "records.zip").exists()
+            else (
+                self.ds_dir / "raw" / "records.zip"
+                if (self.ds_dir / "raw" / "records.zip").exists()
+                else self.ds_dir / "records.zip"
+            )
+        )
         self.records_dir = self.ds_dir / "records"
         self.db_path = self.ds_dir / "ledger.duckdb"
         self._con: duckdb.DuckDBPyConnection | None = None
         self.lock = threading.RLock()
 
+    def _resolve_ledger_path(self) -> Path:
+        for candidate in (
+            self.ds_dir / "ledger.csv.gz",
+            self.ds_dir / "raw" / "ledger.csv.gz",
+            self.ds_dir / "ledger.csv",
+        ):
+            if candidate.exists():
+                return candidate
+        return self.ds_dir / "ledger.csv.gz"
+
     def ensure_downloaded(self) -> dict[str, Any]:
         """Download ledger.csv.gz and records.zip if not present locally (free, no token needed)."""
+        self.ledger_path = self._resolve_ledger_path()
         base = settings.audit_clue_base_url.rstrip("/")
         downloaded = []
         with httpx.Client(timeout=180.0, follow_redirects=True) as client:
@@ -48,7 +69,7 @@ class DatasetStore:
                 r.raise_for_status()
                 self.ledger_path.write_bytes(r.content)
                 downloaded.append("ledger")
-            if not self.records_zip.exists():
+            if not self.records_zip.exists() and not (self.records_dir / "index.csv").exists():
                 r = client.get(f"{base}/api/{self.dataset}/downloads/records")
                 r.raise_for_status()
                 self.records_zip.write_bytes(r.content)
@@ -57,9 +78,15 @@ class DatasetStore:
             self.records_dir.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(self.records_zip, "r") as zf:
                 zf.extractall(self.records_dir)
+        # Keep decompressed ledger.csv alongside ledger.csv.gz so engine.load works on the same folder
+        plain_csv = self.ds_dir / "ledger.csv"
+        if not plain_csv.exists() and self.ledger_path.exists() and self.ledger_path.suffix == ".gz":
+            with gzip.open(self.ledger_path, "rb") as src, plain_csv.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
         return {"dataset": self.dataset, "downloaded": downloaded, "ready": self.is_ready()}
 
     def is_ready(self) -> bool:
+        self.ledger_path = self._resolve_ledger_path()
         return self.ledger_path.exists() and (self.records_dir / "index.csv").exists()
 
     def connect(self) -> duckdb.DuckDBPyConnection:

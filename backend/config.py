@@ -14,6 +14,7 @@ class Settings(BaseSettings):
 
     audit_clue_base_url: str = "https://audit-clue.exe.xyz"
     audit_clue_token: str = ""
+    cortea_token: str = ""
     audit_clue_team_name: str = ""
     audit_clue_team_id: str = ""
     audit_clue_expires_at: str = ""
@@ -52,6 +53,10 @@ class Settings(BaseSettings):
     @property
     def auditor_allowlist_set(self) -> set[str]:
         return {p.strip() for p in self.auditor_allowlist.split(",") if p.strip()}
+
+    def model_post_init(self, __context: object) -> None:
+        if not self.audit_clue_token and self.cortea_token:
+            self.audit_clue_token = self.cortea_token
 
     def dataset_dir(self, dataset: str) -> Path:
         p = self.data_dir / dataset

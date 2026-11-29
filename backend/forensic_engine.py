@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -103,8 +104,157 @@ class ForensicEngine:
             if row[2]:
                 self._disclosures_by_person.setdefault(row[2], []).append(rec)
 
+    DETECTOR_SPECS: dict[str, dict[str, str]] = {
+        "_detect_goods_three_way_match_failures": {
+            "name": "3-Way Match Bypass & Fast-Pay",
+            "family": "Accounts Payable",
+            "method_type": "DuckDB SQL",
+            "scope_source": "Accounts Payable",
+            "summary": "Finds goods suppliers billed below the auto-match threshold requiring manual approval and paid significantly faster than 30-day standard terms.",
+        },
+        "_detect_hourly_flat_payroll": {
+            "name": "Flat-Pay Ghost Employee in Variable Role",
+            "family": "Payroll",
+            "method_type": "Variance Analysis",
+            "scope_source": "Payroll",
+            "summary": "Flags employees in hourly/variable job roles who receive identical flat gross pay across multiple payslips while same-role peers vary.",
+        },
+        "_detect_rush_supplier_payments": {
+            "name": "Within-Supplier Expedited Payment Lag",
+            "family": "Accounts Payable",
+            "method_type": "Median Baseline",
+            "scope_source": "Accounts Payable",
+            "summary": "Measures invoice-to-payment lag against each supplier's own historical median payment terms to isolate sudden rush disbursements.",
+        },
+        "_detect_duplicate_payments": {
+            "name": "Duplicate Invoice & Suffix-Tweak Matcher",
+            "family": "Accounts Payable",
+            "method_type": "Relational Join",
+            "scope_source": "Accounts Payable",
+            "summary": "Normalizes invoice numbers (stripping R/-A/-1/2 suffixes), filters out voided pairs in O(N), and links duplicate unvoided AP bills to cash outflows.",
+        },
+        "_detect_off_schedule_payments": {
+            "name": "Off-Schedule Payment Run Outlier",
+            "family": "Cash Disbursements",
+            "method_type": "Temporal Filter",
+            "scope_source": "Cash Disbursements",
+            "summary": "Detects manual or ad-hoc cash disbursements posted outside the company's regular batch payment run days.",
+        },
+        "_detect_split_purchases": {
+            "name": "Split Purchase Orders Under Authority Limit",
+            "family": "Accounts Payable",
+            "method_type": "Policy Cliff",
+            "scope_source": "Accounts Payable",
+            "summary": "Groups weekly supplier invoices clustered just below authority_matrix tiers ($10k, $25k, $50k) to catch PO splitting.",
+        },
+        "_detect_unknown_or_spiking_vendors": {
+            "name": "Unlisted or Sudden-Spike Supplier",
+            "family": "Accounts Payable",
+            "method_type": "Master-File Diff",
+            "scope_source": "Accounts Payable",
+            "summary": "Cross-checks AP counterparties against supplier-list.csv and flags unlisted payees or abrupt monthly spend spikes.",
+        },
+        "_detect_ghost_or_anomalous_payroll": {
+            "name": "Payroll Jump & Off-Cycle Wage Anomaly",
+            "family": "Payroll",
+            "method_type": "Time-Series Ratio",
+            "scope_source": "Payroll",
+            "summary": "Detects abrupt month-over-month gross wage surges, unlisted payroll recipients, and off-cycle salary entries.",
+        },
+        "_detect_payroll_salary_outliers": {
+            "name": "Same-Role Peer Salary Z-Score",
+            "family": "Payroll",
+            "method_type": "Peer Z-Score",
+            "scope_source": "Payroll",
+            "summary": "Computes per-job-title peer mean and standard deviation of monthly gross wages to flag statistically extreme earners.",
+        },
+        "_detect_expense_claim_anomalies": {
+            "name": "Per-Person Expense Policy-Cliff Structuring",
+            "family": "Expenses",
+            "method_type": "Policy Cliff",
+            "scope_source": "Expense Claims",
+            "summary": "Uses thresholds parsed from POL-EXP.html, filters round-dollar per-diems, and flags non-round claims bunched just below the $500 second-approval cliff.",
+        },
+        "_detect_period_end_revenue_reversals": {
+            "name": "Period-End Cutoff & Post-Close Reversals",
+            "family": "Revenue",
+            "method_type": "Cross-Period Link",
+            "scope_source": "Sales",
+            "summary": "Pairs late-December revenue entries with January credit notes for the same customer to expose channel stuffing or cutoff manipulation.",
+        },
+        "_detect_unshipped_or_spike_revenue": {
+            "name": "Late-Period Revenue Surge & Sales Spike",
+            "family": "Revenue",
+            "method_type": "Peer Z-Score",
+            "scope_source": "Sales",
+            "summary": "Compares each customer's and rep's late-period invoice volume against their normal monthly run rate.",
+        },
+        "_detect_expense_capitalization": {
+            "name": "Improper OpEx-to-Fixed-Asset Capitalization",
+            "family": "General Ledger",
+            "method_type": "Account Graph",
+            "scope_source": "General",
+            "summary": "Scans manual journals moving recurring operating expenses into Fixed Asset / CapEx accounts, especially near period close.",
+        },
+        "_detect_inventory_shrinkage_and_stock_counts": {
+            "name": "Inventory Write-Off & Shrinkage Outlier",
+            "family": "Inventory",
+            "method_type": "DuckDB SQL",
+            "scope_source": "Inventory",
+            "summary": "Isolates abnormal inventory adjustment, shrinkage, and write-off journals by site, account, and posting timing.",
+        },
+        "_detect_doa_and_delegation_violations": {
+            "name": "Self-Approval & Delegation Window Violation",
+            "family": "Controls & Wires",
+            "method_type": "Control Join",
+            "scope_source": "ALL",
+            "summary": "Joins every ledger entry's preparer/approver against authority_matrix/all.csv and delegations/all.csv date windows to catch unauthorized overrides.",
+        },
+        "_detect_exclusive_preparer_manual_wires": {
+            "name": "Exclusive Unlisted Direct Manual Wires",
+            "family": "Controls & Wires",
+            "method_type": "Behavioral Graph",
+            "scope_source": "General",
+            "summary": "Flags employees who exclusively prepare 100% of direct General wires to an unlisted, undisclosed payee on a single account outside delegation windows.",
+        },
+        "_detect_unusual_manual_journals_and_wires": {
+            "name": "Unusual Manual Journal & Direct Wire",
+            "family": "Controls & Wires",
+            "method_type": "DuckDB SQL",
+            "scope_source": "General",
+            "summary": "Detects manual journals hitting Cash/Bank directly, weekend/after-hours postings, and large round-dollar adjustments.",
+        },
+        "_detect_price_drift_suppliers": {
+            "name": "Supplier Unit-Price Escalation Drift",
+            "family": "Accounts Payable",
+            "method_type": "Trend Slope",
+            "scope_source": "Accounts Payable",
+            "summary": "Tracks average invoice amounts per supplier over time to detect gradual price inflation or kickback creep.",
+        },
+        "_detect_mdl_account_pair_surprise": {
+            "name": "MDL-Lite Account-Pair Surprise (Bits)",
+            "family": "Statistical / MDL",
+            "method_type": "MDL-Lite Bits",
+            "scope_source": "ALL",
+            "summary": "Computes −log₂ P(account pair | source, preparer) across all double-entry postings to surface rare contra-account combinations unseen by rules.",
+        },
+        "_detect_covenant_pressure_and_distance": {
+            "name": "Loan Covenant Ratio Distance & Motive",
+            "family": "Motive & Governance",
+            "method_type": "Ratio Headroom",
+            "scope_source": "ALL",
+            "summary": "Parses debt-to-EBITDA / covenant certificates from company records and checks whether capitalization/cutoff journals rescue a razor-thin breach.",
+        },
+    }
+
     def run_all(self) -> list[dict[str, Any]]:
-        leads: list[dict[str, Any]] = []
+        return self.run_with_trace()["leads"]
+
+    def run_with_trace(self) -> dict[str, Any]:
+        """Run all 20 zero-cost detectors and capture live per-method telemetry for the Dev Pipeline Inspector."""
+        t_start = time.perf_counter()
+        raw_leads: list[dict[str, Any]] = []
+        detector_traces: list[dict[str, Any]] = []
         detectors = [
             self._detect_goods_three_way_match_failures,
             self._detect_hourly_flat_payroll,
@@ -128,19 +278,42 @@ class ForensicEngine:
             self._detect_covenant_pressure_and_distance,
         ]
         with self.store.lock:
-            for det in detectors:
+            total_lines = int((self.con.execute("SELECT COUNT(*) FROM ledger").fetchone() or [0])[0])
+            total_entries = int((self.con.execute("SELECT COUNT(*) FROM entries").fetchone() or [0])[0])
+            source_counts = {
+                str(r[0]): int(r[1])
+                for r in self.con.execute("SELECT source, COUNT(*) FROM entries GROUP BY source").fetchall()
+            }
+
+            raw_by_detector: dict[str, list[dict[str, Any]]] = {}
+            for idx, det in enumerate(detectors, start=1):
+                fn_name = det.__name__
+                spec = self.DETECTOR_SPECS.get(
+                    fn_name,
+                    {
+                        "name": fn_name.replace("_detect_", "").replace("_", " ").title(),
+                        "family": "General",
+                        "method_type": "DuckDB SQL",
+                        "scope_source": "ALL",
+                        "summary": "Zero-cost ledger screening rule.",
+                    },
+                )
+                d_t0 = time.perf_counter()
+                err_msg = None
                 try:
-                    leads.extend(det())
+                    hits = det()
                 except Exception as exc:
-                    leads.append(
+                    err_msg = str(exc)
+                    hits = []
+                    raw_leads.append(
                         {
-                            "lead_id": _lead_id("detector_error", det.__name__),
+                            "lead_id": _lead_id("detector_error", fn_name),
                             "category": "detector_error",
-                            "title": f"Detector error in {det.__name__}",
+                            "title": f"Detector error in {fn_name}",
                             "severity": "low",
                             "score": 1,
                             "materiality": 0.0,
-                            "description": str(exc),
+                            "description": err_msg,
                             "involved_entities": {},
                             "declared_disclosure": None,
                             "recommended_pbc_ids": [],
@@ -148,17 +321,91 @@ class ForensicEngine:
                             "free_records_refs": [],
                         }
                     )
+                elapsed_ms = round((time.perf_counter() - d_t0) * 1000, 1)
+                for h in hits:
+                    h["_origin_detector"] = fn_name
+                raw_leads.extend(hits)
+                raw_by_detector[fn_name] = hits
 
-            # Fuse multi-detector leads targeting the same canonical entity (log-odds corroboration boost
-            # + eliminates duplicate lead cards that would waste extra PBC requests on the same entity!)
-            leads = self._fuse_entity_leads(leads)
+                scope_src = spec.get("scope_source", "ALL")
+                rows_scanned = total_entries if scope_src == "ALL" else source_counts.get(scope_src, total_entries)
+                sorted_hits = sorted(hits, key=lambda x: (-float(x.get("score") or 0), -float(x.get("materiality") or 0)))
 
-            # Value-of-Information (VoI) Diagnosticity Entry Picker:
-            # Ensure recommended_pbc_ids[0] is the single most informative 1-unit entry (never burn 2 units upfront!)
+                detector_traces.append(
+                    {
+                        "index": idx,
+                        "fn_name": fn_name,
+                        "name": spec["name"],
+                        "family": spec["family"],
+                        "method_type": spec["method_type"],
+                        "scope_source": scope_src,
+                        "rows_scanned": rows_scanned,
+                        "summary": spec["summary"],
+                        "raw_hits": len(hits),
+                        "elapsed_ms": elapsed_ms,
+                        "error": err_msg,
+                        "top_samples": [
+                            {
+                                "lead_id": h.get("lead_id"),
+                                "title": h.get("title"),
+                                "category": h.get("category"),
+                                "score": h.get("score"),
+                                "materiality": round(float(h.get("materiality") or 0), 2),
+                                "tx_count": len(h.get("all_transaction_ids") or []),
+                                "sample_entry_id": (h.get("recommended_pbc_ids") or h.get("all_transaction_ids") or [None])[0],
+                            }
+                            for h in sorted_hits[:4]
+                        ],
+                    }
+                )
+
+            raw_hits_total = len(raw_leads)
+
+            # Fuse multi-detector leads targeting the same canonical entity (log-odds corroboration boost)
+            t_fuse = time.perf_counter()
+            leads = self._fuse_entity_leads(raw_leads)
+            fuse_ms = round((time.perf_counter() - t_fuse) * 1000, 1)
+
+            # Value-of-Information (VoI) Diagnosticity Entry Picker
+            t_voi = time.perf_counter()
             self._apply_voi_diagnosticity_picker(leads)
+            voi_ms = round((time.perf_counter() - t_voi) * 1000, 1)
+
+        # Count surviving primary leads per detector and strip internal tracking key
+        survivor_counts: dict[str, int] = {}
+        corroborated_count = 0
+        for l in leads:
+            origin = l.pop("_origin_detector", None)
+            if origin:
+                survivor_counts[origin] = survivor_counts.get(origin, 0) + 1
+            if l.get("corroborating_detectors"):
+                corroborated_count += 1
+
+        for dt in detector_traces:
+            dt["surviving_leads"] = survivor_counts.get(dt["fn_name"], 0)
 
         leads.sort(key=lambda x: (-x["score"], -x["materiality"]))
-        return leads
+        total_elapsed_ms = round((time.perf_counter() - t_start) * 1000, 1)
+
+        return {
+            "leads": leads,
+            "funnel": {
+                "ledger_lines": total_lines,
+                "journal_entries": total_entries,
+                "detectors_run": len(detectors),
+                "detectors_with_hits": sum(1 for dt in detector_traces if dt["raw_hits"] > 0),
+                "raw_detector_hits": raw_hits_total,
+                "merged_duplicates": max(0, raw_hits_total - len(leads)),
+                "corroborated_leads": corroborated_count,
+                "final_leads": len(leads),
+                "fusion_ms": fuse_ms,
+                "voi_picker_ms": voi_ms,
+                "total_elapsed_ms": total_elapsed_ms,
+            },
+            "source_counts": source_counts,
+            "policy_thresholds": self._policy_thresholds,
+            "detectors": detector_traces,
+        }
 
     def _fuse_entity_leads(self, leads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Merge multiple detector hits on the exact same entity into one corroborated lead (log-odds boost)."""
@@ -336,7 +583,7 @@ class ForensicEngine:
                 FROM entries
                 WHERE source = 'Cash Disbursements' AND memo LIKE 'AP pymt - % inv %'
                 GROUP BY 1, 2
-            )
+            ),
             all_lags AS (
                 SELECT
                     TRIM(REGEXP_EXTRACT(e.memo, '^(.*?)\\s+inv\\s+', 1)) AS supp,
@@ -367,8 +614,8 @@ class ForensicEngine:
             GROUP BY a.supp
             HAVING COUNT(*) >= 2
                AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 10
-               AND COALESCE(MAX(al.supplier_med_lag), 30) >= 14
-               AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 0.50 * COALESCE(MAX(al.supplier_med_lag), 30)
+               AND COALESCE(MAX(al.supplier_med_lag), 30) >= 20
+               AND COALESCE(AVG(DATEDIFF('day', a.posting_date, p.pay_dt)), 30) <= 0.25 * COALESCE(MAX(al.supplier_med_lag), 30)
             ORDER BY avg_lag ASC NULLS LAST, fail_cnt DESC
             LIMIT 12
             """

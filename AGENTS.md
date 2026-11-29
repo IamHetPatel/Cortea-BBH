@@ -1,0 +1,126 @@
+# AGENTS.md — ForensicPulse Working Guide & User Taste Profile
+
+> **Living Document Rule:** Keep this file up to date whenever architecture, verification workflows, or patterns in the user's preferences change. Read this at the start of every session before making design, copy, or engineering decisions.
+
+---
+
+## 1. Mission & Core Product Goal
+
+**ForensicPulse** is an interactive forensic audit workbench built for **Cortea "Audit Clue: Who Cooked the Books?"** (`https://audit-clue.exe.xyz`).
+
+Every product, UI, and algorithmic decision must directly serve the three official goals:
+1. **Find the people**: Identify who knowingly committed fraud, separate them from innocent employees doing their job, and quantify each scheme (`6` culprits on Practice, `20` on Final).
+2. **Prove it**: Trace every conclusion back to original ledger entries and PBC source documents. Accusing innocent people penalizes points — exculpatory evidence must rule out innocent look-alikes before accusing.
+3. **Ask for less**: Minimize metered PBC document requests per culprit found (1-unit surgical probes instead of bulk pulls).
+
+**Live Demo Standard**: A judge or auditor must be able to follow the product effortlessly from **Conclusion → Source Document**, with a clear, generalizable forensic idea behind it.
+
+---
+
+## 2. User Taste, Preferences & Design Principles
+
+Capture and honor these recurring patterns from our collaboration:
+
+### Visual & UX Taste
+- **Keep the warm-stone editorial aesthetic**: `#FAFAF9` canvas, `white` cards, `stone-900` ink/primary, `stone-500` muted secondary, `emerald` cleared/API-confirmed, `rose` fraud/smoking-gun, `amber` caution/metered cost, `Inter` + `JetBrains Mono` (`tabular-nums` for amounts/counts).
+- **Aggressively eliminate clutter**:
+  - Avoid walls of heavy bordered cards, redundant summary boxes, wrapping rows of 12+ pill filters, unrequested extra knobs/budget caps, and blocking intermediate popups/modals.
+  - Prefer calm spacing, clean horizontal scannable rows with inline expand-on-click details, centered single-column confirmation screens (Stage 2), and spacious 2-column reading workbenches (Stage 3).
+  - Tuck power-user & developer tools neatly inside the top-right **`⋮` (3-dots) menu** (`Ledger Explorer`, `Company Records`, `Ledger Statistics`, `Dev Pipeline Inspector`) rather than crowding the main navigation bar.
+- **Browser-native navigation always works**:
+  - Maintain real `<a href>` links and History API URL routing (`/:dataset/leads`, `/:dataset/request`, `/:dataset/inspect/:entryId`, `/:dataset/dossier`, `/:dataset/dossier/draft`, plus `?lead=`, `?doc=`, `?drawer=`, `?stats=1`) so browser Back/Forward, refresh, and deep links always work.
+- **Crystal-clear glass-box explanations (especially for innocent look-alikes!)**:
+  - When a flagged entry is **NOT** fraud (e.g., Torwick duplicate-check operational error), the UI must immediately explain *why* it is innocent (e.g., emerald verdict strip + clickable check pills that jump directly to the verifying document).
+  - Show **false accusations** transparently in the final Dossiers view (how many, who was accused, and the submitted reasoning) — never bury them.
+- **Strict honesty in labels & terminology**:
+  - **ONLY use `"Confirmed"`** when the Audit Clue API literally returned `correct: true` for that accusation!
+  - On `Final` (ungraded until scoring), use **`Filed`** / **`Standing`** — never `"Confirmed"`.
+  - For local cross-document checks, use **`Fraud Indicated`**, **`Evidence ready`**, **`Verified`**, or **`Logged`** — never `"Confirmed"`.
+  - Always attach a clear **hover tooltip** (`InfoTooltip`) to status badges explaining what `"Confirmed"` / `"Standing"` / `"False"` means (and when multiple leads map to one confirmed person, explicitly show `→ <Culprit Name>` and the lead-to-accusation mapping!).
+  - Never show raw `"cached"` jargon in user-facing UI copy (use `"Available to inspect"` / `"Already retrieved"`).
+
+### Engineering & Research Rigor
+- **Zero overfitting, zero hardcoding, zero brute-forcing**:
+  - Never hardcode Practice names, supplier names, or policy dollar thresholds; parse limits dynamically from `records/policy/POL-*.html` and `authority_matrix/all.csv`.
+  - Assume the Final dataset is ~10× larger (~1M ledger rows, 20 unknown culprits, different fraud mix) and starts with **zero cache**.
+- **Optimize metered PBC units scientifically**:
+  - Enforce the **1-Unit Probe Rule** (1 diagnostic entry per entity cluster first), **entity-level multi-detector fusion**, **evidence/culprit propagation**, and **Empirical-Bayes `Beta(5,5)` VoI ranking** with untested-category exploration.
+- **No silent LLM hallucinations**:
+  - Deterministic SQL + deterministic parsers drive core detection (`0` LLM calls needed for triage!). Any optional AI semantic read must use verbatim quote-offset grounding (discard ungrounded claims).
+- **Developer observability**:
+  - Keep the **Dev Pipeline Inspector** (`⋮` → `Pipeline Inspector` / `?drawer=dev`) accurate with live per-detector telemetry (`rows_scanned`, `raw_hits`, `surviving_leads`, `elapsed_ms`, sample outputs, errors, and Empirical-Bayes posteriors). It already caught a real SQL syntax bug in Detector `#01` on first inspection!
+- **Always visually verify UI changes yourself**:
+  - Run Playwright golden screenshot tests and **inspect every updated PNG with `read_file`** to catch layout, contrast, truncation, flash-of-zero, or badge-accuracy bugs before reporting done.
+
+---
+
+## 3. Architecture Map
+
+### Backend (`backend/`)
+- [main.py](backend/main.py) — FastAPI REST API + static SPA fallback (`frontend/dist`). Key endpoints: `/status`, `/overview`, `/statistics`, `/pipeline`, `/leads`, `/ledger`, `/entries/{id}`, `/pbc/preview`, `/pbc`, `/documents`, `/records`, `/staff`, `/accusations`, `/autopilot/proposal`, `/autopilot/step`.
+- [dataset_loader.py](backend/dataset_loader.py) — DuckDB loader & SQL query helpers. **Always use `store.cursor()`** for independent concurrent queries (prevents DuckDB `ResourceInUseException`).
+- [forensic_engine.py](backend/forensic_engine.py) — **20 zero-cost DuckDB/statistical detectors** (`run_all()` & `run_with_trace()`), entity-level fusion (`_fuse_entity_leads`), dynamic policy threshold parser, MDL-Lite account-pair surprise (`−log₂ P`), covenant headroom detector, exclusive-preparer manual wire detector, and 1-unit VoI diagnosticity picker.
+- [voi_ranker.py](backend/voi_ranker.py) — Adaptive Empirical-Bayes `Beta(5,5)` VoI ranker (`apply_adaptive_voi_ranking`), separating `confirmed_culprit` (strictly API `correct: true`) from `filed_standing` (Final ungraded), `smoking_gun_ready`, `cleared_by_evidence`, and `pending`.
+- [evidence_analyzer.py](backend/evidence_analyzer.py) — Cross-document smoking-gun engine (`payroll_account_match`, `employee_home_address_match`, `payee_address_mismatch`, `spoofed_approval_override`, `receipt_overstatement`, `registry_employee_match`), weighted Fellegi-Sunter address matcher, per-person `Benefit + Knowledge + Opportunity` attribution (instigator vs. keyer-only), and Glass-Box Exculpatory Verdict engine (`evaluate_evidence_verdict`).
+- [pbc_client.py](backend/pbc_client.py) — SQLite-cached (`pbc_cache.db`) metered PBC API client with idempotency, retry, and `422 too_broad` splitting.
+- [doc_parser.py](backend/doc_parser.py) — Deterministic HTML/CSV/PDF/OCR parsers + optional grounded Gemini Vision/Semantic extraction with quote-offset verification.
+
+### Frontend (`frontend/src/`)
+- [App.tsx](frontend/src/App.tsx) — Shell, minimal top bar, `⋮` Tools & Developer menu, URL-synced route state.
+- [router.ts](frontend/src/router.ts) — Zero-dependency History API SPA router (`parseRoute`, `buildUrl`, `getDocumentTitle`).
+- [components/Step1Leads.tsx](frontend/src/components/Step1Leads.tsx) & [components/AutopilotCard.tsx](frontend/src/components/AutopilotCard.tsx) — Stage 1: Investigation Queue with 3-level Autonomy Control (`Manual Co-Pilot` proposing next doc + evidence chain, `Assisted` auto-loading docs & pausing for human accusation approval, `Full Autopilot` with strict guardrails), `To Review | Fraud Leads | Cleared | All`, inline expandable rows, and API-confirmed tooltips.
+- [components/AutonomySettingsModal.tsx](frontend/src/components/AutonomySettingsModal.tsx) — Settings dialog (accessible from `⋮` menu & Stage 1 `Change mode`) to configure autonomy level, auto-clear look-alikes, and ≥2 independent doc-type guardrails.
+- [components/Step2RequestPBC.tsx](frontend/src/components/Step2RequestPBC.tsx) — Stage 2: Focused 1-Unit Request Gate with free-record checks and collapsible cluster entry picker.
+- [components/Step3InspectEvidence.tsx](frontend/src/components/Step3InspectEvidence.tsx) — Stage 3: Evidence Workbench (compact verdict strip with clickable document-jump check pills + tabbed `Documents | People & Entry` rail + spacious viewer).
+- [components/Step4Dossier.tsx](frontend/src/components/Step4Dossier.tsx) — Stage 4: Filed Dossiers (Conclusion → Source), full False Accusations & Withdrawn sections, and Draft Verdict builder.
+- [components/DevPipelineDrawer.tsx](frontend/src/components/DevPipelineDrawer.tsx) — Mini Dev Mode showing `rows → entries → 20 detectors → fusion → VoI leads` with live ms timings & expandable sample hits.
+- [components/InfoTooltip.tsx](frontend/src/components/InfoTooltip.tsx) — Accessible hover/focus tooltip component.
+- [components/UtilityDrawers.tsx](frontend/src/components/UtilityDrawers.tsx) & [components/LedgerStatsModal.tsx](frontend/src/components/LedgerStatsModal.tsx) — Ledger Explorer, Company Records browser, and Ledger Statistics modal.
+
+---
+
+## 4. Verified Practice Benchmarks (`Anron Manufacturing, Inc.`)
+
+- **Data reduction**: `107,930` raw lines → `45,165` journal entries → `90` raw hits across `13/20` fired detectors → `83` fused leads in `~0.44s` at `0` PBC units (`1,300:1` compression).
+- **Cold-start PBC efficiency**: `5/6` culprits in **7 units (`1.40 u/culprit`)**, `6/6` culprits in **11 units (`1.83 u/culprit`)**; unseen Final 20-FP stress test: `28 → 9` units (`-68%`).
+- **6/6 API-confirmed (`correct: true`) culprits**:
+  1. **Clara N. Merwell** (`p-00293`, `#286351`) — Self-approved mid-month wires to own payroll account (`Lorford Counsel`).
+  2. **Callum E. Northwood** (`p-00019`, `#685615`) — Fraudulent supplier `bank_notice` diversion (`Yarview Consulting Ltd`).
+  3. **Emil K. Merwood** (`p-00339`, `#414196`) — Non-round inflated expense claims bunched under `$500` cliff.
+  4. **Lucas K. Fairmore** (`p-00343`, `#170658`) — 2 flat-pay ghost employees (`Kenji W. Everford` & `Wei T. Cromwood`) paid into his own payroll account.
+  5. **Nora S. Keston** (`p-00105`, `#903900`) — Fictitious goods receipts (`Ostmark Actuators Inc`) paid to account matching her home address.
+  6. **Cyrus C. Halworth** (`p-00326`, `#361099`) — 7 exclusive direct manual wires (`Jorbrook Architects`) with spoofed manager approval (`approved as p-00197`).
+
+---
+
+## 5. Operational Gotchas & Verification Commands
+
+- **DuckDB write lock**: Never run standalone scripts or test servers directly against `data/practice/ledger.duckdb` while `uvicorn` is running on port `8000`. Copy `ledger.duckdb` to a temp directory (as [scripts/run_golden_server.py](scripts/run_golden_server.py) does on port `8011`).
+- **Server reload**: If `uvicorn` on port `8000` was started without `--reload`, restart it after backend or `frontend/dist` rebuilds.
+- **Git hygiene**: Never commit `.env`, `data/`, `frontend/dist/`, `frontend/test-results/`, or `frontend/tests/golden-screenshots/`. Keep Playwright golden baselines (`frontend/tests/__screenshots__/`) committed and up to date.
+
+### Standard Verification Commands
+```bash
+# 1. Full Backend & Analysis Merge-Safety Regression Suite (21 unittest checks, 0 API calls)
+PYTHONPATH=. .venv/bin/python -m unittest tests/test_regression_suite.py -v
+
+# 2. Backend SOTA, attribution, verdict & cold-start VoI test suite (9 tests)
+PYTHONPATH=. .venv/bin/python tests/test_sota_upgrades.py
+
+# 3. Frontend TypeScript + Vite production build
+cd frontend && npm run build
+
+# 4. Playwright golden screenshot & browser-history regression suite (8 tests)
+cd frontend && npm run test:golden
+
+# 5. Update golden baselines after intentional UI changes (then visually inspect PNGs!)
+cd frontend && npm run test:golden:update
+```
+
+---
+
+## 6. Evolution Log (Notes & Patterns Learned)
+- **2026-11-28**: Adopted SOTA forensic upgrades (per-person Benefit/Knowledge/Opportunity attribution, MDL-Lite bit-surprise, Fellegi-Sunter address matching, quote-offset grounding, dynamic policy threshold parsing, covenant headroom).
+- **2026-11-28**: Discovered Culprit #6 (`Cyrus C. Halworth`) via generalizable exclusive-preparer manual wire detector (`#20`) + spoofed approval override check.
+- **2026-11-28**: Redesigned UI for calm editorial clarity, added History API URL routing, strict API-only `"Confirmed"` wording with `InfoTooltip`, full False Accusations reporting in Dossiers, consolidated `⋮` tools/dev menu, and live `Dev Pipeline Inspector` + Playwright golden visual regression tests.
+- **2026-11-28**: Added 3-level configurable **Autonomy Settings** (`Manual Co-Pilot` with evidence-chain doc proposals & 1-click step loading, `Assisted` auto-loading docs & pausing for human accusation approval, and `Full Autopilot` with strict multi-doc guardrails) via `⋮` → `Autonomy Settings` and `/autopilot/proposal` + `/autopilot/step`, plus hard Factual-Contradiction/Keyer-Only pre-submission safety gate and collusion-safe convergence detector.

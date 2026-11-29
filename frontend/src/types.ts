@@ -126,7 +126,15 @@ export type LeadResolutionStatus =
   | 'pulled_needs_review'
   | 'smoking_gun_ready'
   | 'cleared_by_evidence'
+  | 'filed_standing'
   | 'confirmed_culprit';
+
+export interface MatchedAccusation {
+  accusation_id: string;
+  name: string;
+  employee_id?: string;
+  correct: boolean | null;
+}
 
 export interface NextRecommendedPull {
   lead_id: string;
@@ -164,9 +172,157 @@ export interface Lead {
   smoking_guns: { code: string; label: string }[];
   corroborating_detectors?: string[];
   resolution_status?: LeadResolutionStatus;
+  matched_accusation?: MatchedAccusation | null;
   entity_key?: string;
   voi_score?: number;
   voi_reason?: string;
+  engine_proof?: EngineProofBadge | null;
+}
+
+export interface EngineSlotEvidenceItem {
+  id: number;
+  kind: string;
+  entry_number: string | null;
+  document_id: string | null;
+  field_label: string | null;
+  field_value: string | null;
+  note: string | null;
+}
+
+export interface EngineSlotDetail {
+  filled: boolean;
+  label: string;
+  desc: string;
+  count: number;
+  items: EngineSlotEvidenceItem[];
+}
+
+export interface EngineVetoDetail {
+  id: number;
+  kind: string;
+  entry_number: string | null;
+  document_id: string | null;
+  note: string | null;
+}
+
+export interface EnginePersonRef {
+  id: string;
+  name: string | null;
+  title: string | null;
+}
+
+export interface EngineProofBadge {
+  hypothesis_id: number;
+  status: 'accusable' | 'open' | 'vetoed' | 'accused' | 'dropped';
+  slots_filled: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  vetoes: number;
+  score_db: number;
+  act: string;
+  party: string;
+  person: EnginePersonRef | null;
+  next_empty_slot: string | null;
+}
+
+export interface EngineHypothesis {
+  id: number;
+  rank?: number;
+  person: EnginePersonRef | null;
+  act: string;
+  party: string;
+  score_db: number;
+  probability: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  slots_filled: number;
+  slot_details: Record<'S1' | 'S2' | 'S3' | 'S4' | 'S5', EngineSlotDetail>;
+  vetoes: number;
+  veto_details: EngineVetoDetail[];
+  status: 'accusable' | 'open' | 'vetoed' | 'accused' | 'dropped';
+  next_empty_slot: string | null;
+  entry_numbers: string[];
+  document_ids: string[];
+  role_records: {
+    person: EnginePersonRef | null;
+    role_on_case: string;
+    verdict: string;
+    reason: string;
+  }[];
+}
+
+export interface EngineKGCollision {
+  key: { id: string; type: string; label: string };
+  kind: string;
+  strength: 'doc' | 'inferred' | string;
+  flags: string[];
+  score: number;
+  staff_ids: string[];
+  entries: string[];
+  documents: string[];
+  summary: string;
+  staff?: any[];
+  counterparties?: any[];
+}
+
+export interface EnginePlanRow {
+  entry_number: string;
+  hypothesis_id: number;
+  slot: string;
+  reason: string;
+  score: number;
+  kinds_expected?: string[];
+  person: EnginePersonRef | null;
+  act: string | null;
+  party: string | null;
+  hypothesis_status: string | null;
+  slots_filled: number;
+  pbc_cached?: boolean;
+}
+
+export interface EngineSummary {
+  ready: boolean;
+  dataset: DatasetName;
+  entries: number;
+  persons: number;
+  documents_held: number;
+  documents_parsed: number;
+  units_spent: number;
+  hypotheses: { total: number; by_status: Record<string, number> };
+  accusable_count: number;
+  vetoed_count: number;
+  open_count: number;
+  kg_counts: {
+    nodes: Record<string, number>;
+    edges: Record<string, number>;
+    edge_sources: Record<string, number>;
+  };
+  kg_collisions_count: number;
+  kg_doc_collisions_count: number;
+  plan_count?: number;
+  final_only_detectors: { name: string; label: string; desc: string }[];
+}
+
+export interface EngineEntryContext {
+  ready: boolean;
+  hypotheses: EngineHypothesis[];
+  kg_collisions: EngineKGCollision[];
+}
+
+export interface EngineVerification {
+  available: boolean;
+  matched_hypothesis_id?: number | null;
+  status: 'accusable' | 'open' | 'vetoed' | 'no_hypothesis' | 'unavailable';
+  slots_filled: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  slot_details?: Record<'S1' | 'S2' | 'S3' | 'S4' | 'S5', EngineSlotDetail>;
+  vetoes: EngineVetoDetail[];
+  score_db?: number | null;
+  probability?: number | null;
+  act?: string | null;
+  party?: string | null;
+  next_empty_slot?: string | null;
+  entry_numbers?: string[];
+  document_ids?: string[];
+  summary: string;
 }
 
 export interface LeadsResponse {
@@ -177,6 +333,171 @@ export interface LeadsResponse {
   next_recommended_pull?: NextRecommendedPull | null;
   category_posteriors?: Record<string, CategoryPosterior>;
   pending_leads_count?: number;
+}
+
+export interface DetectorSample {
+  lead_id: string;
+  title: string;
+  category: string;
+  score: number;
+  materiality: number;
+  tx_count: number;
+  sample_entry_id: string | null;
+}
+
+export interface DetectorTrace {
+  index: number;
+  fn_name: string;
+  name: string;
+  family: string;
+  method_type: string;
+  scope_source: string;
+  rows_scanned: number;
+  summary: string;
+  raw_hits: number;
+  surviving_leads: number;
+  elapsed_ms: number;
+  error: string | null;
+  top_samples: DetectorSample[];
+}
+
+export interface PipelineTrace {
+  dataset: DatasetName;
+  funnel: {
+    ledger_lines: number;
+    journal_entries: number;
+    detectors_run: number;
+    detectors_with_hits: number;
+    raw_detector_hits: number;
+    merged_duplicates: number;
+    corroborated_leads: number;
+    final_leads: number;
+    fusion_ms: number;
+    voi_picker_ms: number;
+    total_elapsed_ms: number;
+  };
+  source_counts: Record<string, number>;
+  policy_thresholds: Record<string, any>;
+  detectors: DetectorTrace[];
+  category_posteriors: Record<string, CategoryPosterior>;
+  next_recommended_pull?: NextRecommendedPull | null;
+  pending_leads_count?: number;
+  het_engine?: EngineSummary;
+}
+
+export type AutonomyMode = 'manual' | 'assisted' | 'autonomous';
+
+export interface AutonomySettings {
+  mode: AutonomyMode;
+  autoClearLookalikes: boolean;
+  requireMultiDocForAutoAccuse: boolean;
+}
+
+export interface EvidenceChainItem {
+  step: string;
+  detail: string;
+}
+
+export interface DocumentProposal {
+  lead_id: string;
+  entity_name: string;
+  category: string;
+  score: number;
+  voi_score: number;
+  voi_reason: string;
+  materiality: number;
+  entry_id: string;
+  posting_date: string;
+  source: string;
+  doc_num?: string;
+  memo: string;
+  preparer?: string;
+  approver?: string;
+  total_debit: number;
+  lines?: { account: string; debit: number; credit: number }[];
+  doa_check?: {
+    self_approved: boolean;
+    over_limit: boolean;
+    approver_limit: number | null;
+  };
+  already_retrieved: boolean;
+  cost_units: number;
+  has_disclosure: boolean;
+  evidence_chain: EvidenceChainItem[];
+}
+
+export interface AccusationProposal {
+  lead_id: string | null;
+  entity_name: string;
+  category: string;
+  entry_id: string;
+  suspect: {
+    person_id: string;
+    employee_no: string;
+    name: string;
+    title: string;
+    department: string;
+    classification: string;
+    classification_label: string;
+    independent_doc_types: number;
+    benefit: string[];
+    knowledge: string[];
+  };
+  innocent_staff: {
+    person_id: string;
+    name: string;
+    title: string;
+    classification_label: string;
+  }[];
+  transaction_ids: string[];
+  document_ids: string[];
+  cited_documents: { document_id: string; filename: string; content_type: string }[];
+  total_amount: number;
+  draft_reasoning: string;
+  evidence_chain: EvidenceChainItem[];
+  checks: EvidenceCheck[];
+  auto_accuse_eligible: boolean;
+  auto_accuse_reason: string;
+}
+
+export interface AutopilotProposalResponse {
+  dataset: DatasetName;
+  pending_leads_count: number;
+  pending_accusations: AccusationProposal[];
+  next_document: DocumentProposal | null;
+}
+
+export interface AccusationSafetyCheck {
+  verdict: 'safe_to_submit' | 'caution' | 'high_false_accusation_risk';
+  can_auto_accuse: boolean;
+  person_id: string;
+  person_name: string;
+  has_factual_contradiction: boolean;
+  contradictions: { code: string; label: string; detail: string; filename: string }[];
+  person_classification: string;
+  person_classification_label: string;
+  is_keyer_only: boolean;
+  independent_doc_types: number;
+  collusion_signals: { code: string; severity: string; label: string; detail: string; linked_actors?: string[] }[];
+  blockers: string[];
+  warnings: string[];
+  exculpatory_notes: string[];
+  engine_verification?: EngineVerification;
+}
+
+export interface AutopilotStepResponse {
+  done: boolean;
+  outcome: 'cleared_innocent' | 'proposal_ready' | 'auto_accused' | 'needs_review' | 'no_more_leads';
+  lead_id?: string | null;
+  entity_name?: string;
+  category?: string;
+  entry_id?: string;
+  metered_units_spent: number;
+  documents_count?: number;
+  message?: string;
+  verdict?: EvidenceVerdict;
+  proposal?: AccusationProposal | null;
+  accusation_result?: any;
 }
 
 export interface LedgerEntry {
@@ -317,6 +638,7 @@ export interface EntryDetail {
   trap_warnings: { type: string; code: string; label: string; detail: string }[];
   person_attributions?: PersonAttribution[];
   evidence_verdict?: EvidenceVerdict;
+  engine_context?: EngineEntryContext;
 }
 
 export interface GraphNode {

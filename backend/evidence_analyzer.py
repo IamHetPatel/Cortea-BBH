@@ -838,8 +838,8 @@ class EvidenceAnalyzer:
                 {
                     "code": "delivery_substance",
                     "status": "pass" if "none recorded" not in disp_txt.lower() else "caution",
-                    "label": "Warehouse Shipment Confirmed" if "none recorded" not in disp_txt.lower() else "No Shipment Logged Yet",
-                    "detail": "Warehouse dispatch log confirms physical shipment of goods." if "none recorded" not in disp_txt.lower() else "Check whether advance-billing or bill-and-hold contract covers this invoice.",
+                    "label": "Warehouse Shipment Logged" if "none recorded" not in disp_txt.lower() else "No Shipment Logged Yet",
+                    "detail": "Warehouse dispatch log verifies physical shipment of goods." if "none recorded" not in disp_txt.lower() else "Check whether advance-billing or bill-and-hold contract covers this invoice.",
                     "document_id": disp_doc["document_id"],
                     "filename": disp_doc["filename"],
                 }
@@ -850,7 +850,7 @@ class EvidenceAnalyzer:
                 {
                     "code": "stage_billing_ok",
                     "status": "pass",
-                    "label": "Stage Billing Confirmed",
+                    "label": "Stage Billing Verified",
                     "detail": "Correspondence confirms the supplier bills equal instalments across completed stages of the same order.",
                     "document_id": corr_doc["document_id"],
                     "filename": corr_doc["filename"],
@@ -1006,7 +1006,7 @@ class EvidenceAnalyzer:
             reasons = "; ".join(c["label"] for c in fail_checks[:2])
             return {
                 "status": "fraud_indicated",
-                "headline": "Fraud Indicators Confirmed — Smoking-Gun Evidence Found",
+                "headline": "Fraud Indicated — Smoking-Gun Evidence Found",
                 "summary": (
                     f"{top_names + ': ' if top_names else ''}{reasons}. "
                     "Verify the failed checks below and pin the supporting documents before drafting an accusation."
@@ -1499,4 +1499,338 @@ class EvidenceAnalyzer:
             "total_amount": total_amt,
             "smoking_gun_count": len(sgs),
             "reasoning": "\n".join(parts),
+        }
+
+    # ------------------------------------------------------------------
+    # Safeguard #2: Collusion-Safe Cross-Person Convergence Detector
+    # ------------------------------------------------------------------
+    def detect_collusion_convergence(
+        self,
+        docs: list[dict[str, Any]] | None = None,
+        *,
+        peer_events: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Detect shared-beneficiary or shared-instigator convergence across >=2 distinct people/entities.
+
+        Never uses peer prevalence to clear a factual contradiction; instead, if multiple staff
+        converge on a shared destination bank account, shared payee address, or common instigator,
+        this escalates all linked people as potential collusive/systemic fraud.
+        """
+        signals: list[dict[str, Any]] = []
+
+        # Path A: Structured peer events (used for both live attribution batches and unit tests)
+        if peer_events:
+            by_acct: dict[str, set[str]] = defaultdict(set)
+            by_addr: dict[str, set[str]] = defaultdict(set)
+            by_instigator: dict[str, set[str]] = defaultdict(set)
+            for ev in peer_events:
+                actor = str(ev.get("person_id") or ev.get("entity") or "").strip()
+                if not actor:
+                    continue
+                if ev.get("destination_account"):
+                    by_acct[str(ev["destination_account"]).strip().upper()].add(actor)
+                if ev.get("payee_address"):
+                    by_addr[_normalize_address(str(ev["payee_address"]))].add(actor)
+                if ev.get("instigator_id") and ev.get("instigator_id") != actor:
+                    by_instigator[str(ev["instigator_id"]).strip()].add(actor)
+
+            for acct, actors in by_acct.items():
+                if len(actors) >= 2:
+                    signals.append(
+                        {
+                            "code": "collusion_shared_account",
+                            "severity": "critical",
+                            "label": f"Cross-Person Beneficiary Convergence on {acct}",
+                            "detail": (
+                                f"{len(actors)} distinct actors ({', '.join(sorted(actors)[:5])}) converged on the "
+                                f"same destination bank account {acct} — indicates coordinated/collusive diversion, "
+                                "not an innocent department habit."
+                            ),
+                            "linked_actors": sorted(actors),
+                        }
+                    )
+            for addr, actors in by_addr.items():
+                if addr and len(actors) >= 2:
+                    signals.append(
+                        {
+                            "code": "collusion_shared_address",
+                            "severity": "high",
+                            "label": "Cross-Person Payee Address Convergence",
+                            "detail": (
+                                f"{len(actors)} distinct actors ({', '.join(sorted(actors)[:5])}) routed payments to "
+                                f"the same payee address ('{addr}')."
+                            ),
+                            "linked_actors": sorted(actors),
+                        }
+                    )
+            for inst, actors in by_instigator.items():
+                if len(actors) >= 2:
+                    signals.append(
+                        {
+                            "code": "collusion_shared_instigator",
+                            "severity": "critical",
+                            "label": f"Common Instigator Across {len(actors)} Staff/Entries ({inst})",
+                            "detail": (
+                                f"{inst} directed or overrode controls across {len(actors)} distinct actors "
+                                f"({', '.join(sorted(actors)[:5])}), indicating management override or department collusion."
+                            ),
+                            "linked_actors": sorted(actors | {inst}),
+                        }
+                    )
+            return signals
+
+        # Path B: Scan cached PBC documents for shared destination accounts across distinct payees/employees
+        scan_docs = docs if docs is not None else self.client.get_all_cached_documents()
+        acct_to_actors: dict[str, set[str]] = defaultdict(set)
+        acct_to_txs: dict[str, set[str]] = defaultdict(set)
+        for d in scan_docs:
+            fn = d["filename"].lower()
+            if not any(k in fn for k in ("payee_setup", "wire_instruction", "payment_instruction", "account_holder")):
+                continue
+            txt = (d.get("parsed") or {}).get("text", "")
+            accts = set(RE_ACCT.findall(txt))
+            if not accts:
+                continue
+            # Identify distinct payees / employees tied to this doc
+            pids = set(RE_PID.findall(txt))
+            m_holder = re.search(r"Account\s*holder\s*[:\t|\n]+\s*([^\n]+)", txt, re.I)
+            holder = m_holder.group(1).strip() if m_holder else ""
+            for acct in accts:
+                for pid in pids:
+                    st = self._staff_by_pid.get(pid)
+                    acct_to_actors[acct].add(f"{st['name']} ({pid})" if st else pid)
+                if holder and holder.lower() not in ("anron manufacturing, inc.", "anron manufacturing"):
+                    acct_to_actors[acct].add(holder)
+                for tx in d.get("transaction_ids") or []:
+                    acct_to_txs[acct].add(tx)
+
+        for acct, actors in acct_to_actors.items():
+            # 2..6 distinct actors sharing one destination account (excludes company's main operating account)
+            if 2 <= len(actors) <= 6 and len(acct_to_txs[acct]) >= 2:
+                signals.append(
+                    {
+                        "code": "collusion_shared_account",
+                        "severity": "high",
+                        "label": f"Shared Destination Account Convergence ({acct})",
+                        "detail": (
+                            f"{len(actors)} distinct entities/people ({', '.join(sorted(actors)[:4])}) converge on "
+                            f"account {acct} across {len(acct_to_txs[acct])} ledger entries."
+                        ),
+                        "linked_actors": sorted(actors),
+                        "transaction_ids": sorted(acct_to_txs[acct])[:20],
+                    }
+                )
+        return signals
+
+    # ------------------------------------------------------------------
+    # Safeguard #1: Hard Pre-Submission False-Accusation Safety Gate
+    # ------------------------------------------------------------------
+    def evaluate_accusation_safety(
+        self,
+        *,
+        person_id: str,
+        transaction_ids: list[str],
+        document_ids: list[str] | None = None,
+        require_multi_doc: bool = True,
+    ) -> dict[str, Any]:
+        """Pre-submission false-accusation gate requiring factual contradiction + knowing involvement.
+
+        Prevents both:
+          - Statistical/policy-exception false accusations (e.g., valid per-diem allowances with no receipt mismatch)
+          - Execution-only clerk false accusations (e.g., AP clerk overriding dup_check with zero personal benefit)
+        While remaining 100% collusion-safe (never suppresses factual contradictions even if multiple peers share them).
+        """
+        staff = self._staff_by_pid.get(person_id, {})
+        person_name = staff.get("name", person_id)
+        cached_tx = self.client.get_cached_tx_ids()
+        pulled_txs = [tx for tx in transaction_ids if tx in cached_tx][:15]
+
+        blockers: list[str] = []
+        warnings: list[str] = []
+        contradictions: list[dict[str, str]] = []
+        exculpatory_notes: list[str] = []
+
+        if not pulled_txs:
+            warnings.append(
+                "None of the cited ledger entries have retrieved PBC source documents yet — inspect source documents before accusing."
+            )
+            return {
+                "verdict": "caution",
+                "can_auto_accuse": False,
+                "person_id": person_id,
+                "person_name": person_name,
+                "has_factual_contradiction": False,
+                "contradictions": [],
+                "person_classification": "unreviewed",
+                "person_classification_label": "No PBC documents inspected",
+                "is_keyer_only": False,
+                "independent_doc_types": 0,
+                "collusion_signals": [],
+                "blockers": blockers,
+                "warnings": warnings,
+                "exculpatory_notes": exculpatory_notes,
+            }
+
+        graph = self.build_evidence_graph()
+        sg_by_tx: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for sg in graph["smoking_guns"]:
+            for tx in sg.get("transaction_ids") or []:
+                sg_by_tx[tx].append(sg)
+        all_cached_docs = self.client.get_all_cached_documents()
+        home_idx = self._extract_personnel_home_addresses(all_cached_docs)
+
+        CLASS_RANK = {
+            "strong_suspect": 4,
+            "suspect": 3,
+            "investigate": 2,
+            "keyer_only": 1,
+            "referenced": 0,
+        }
+        best_attr: dict[str, Any] | None = None
+        seen_contradictions: set[str] = set()
+        verdict_statuses: list[str] = []
+        disclosed_trap_found = False
+        per_diem_trap_found = False
+        cited_docs_all: list[dict[str, Any]] = []
+
+        for tx_id in pulled_txs:
+            det = self.store.get_entry_detail(tx_id)
+            if not det:
+                continue
+            tx_docs = self.client.get_documents_for_transactions([tx_id])
+            cited_docs_all.extend(tx_docs)
+            tx_sgs = list(sg_by_tx.get(tx_id, []))
+            tx_sgs.extend(self._check_expense_receipt_delta(tx_id, tx_docs))
+            tx_sgs.extend(self._check_payee_address_mismatch(tx_id, tx_docs, home_idx))
+            tx_traps = self.evaluate_transaction_traps(tx_id, tx_docs)
+            tx_attrs = self.compute_person_attribution(det, tx_docs, tx_sgs)
+            verdict = self.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+            verdict_statuses.append(verdict.get("status", "needs_review"))
+
+            if any(t.get("code") == "disclosed_related_party" for t in tx_traps):
+                disclosed_trap_found = True
+            if any(t.get("code") == "per_diem_allowance" for t in tx_traps):
+                per_diem_trap_found = True
+
+            # Record concrete factual contradictions (fail checks excluding pure person-tag rollups)
+            for chk in verdict.get("checks") or []:
+                if chk.get("status") == "fail":
+                    key = f"{chk.get('code')}:{chk.get('label')}"
+                    if key not in seen_contradictions:
+                        seen_contradictions.add(key)
+                        contradictions.append(
+                            {
+                                "code": str(chk.get("code") or ""),
+                                "label": str(chk.get("label") or ""),
+                                "detail": str(chk.get("detail") or ""),
+                                "filename": str(chk.get("filename") or ""),
+                            }
+                        )
+                elif chk.get("status") == "pass" and chk.get("label") not in exculpatory_notes:
+                    exculpatory_notes.append(str(chk["label"]))
+
+            for attr in tx_attrs:
+                if attr.get("person_id") == person_id:
+                    if best_attr is None or CLASS_RANK.get(attr["classification"], -1) > CLASS_RANK.get(
+                        best_attr["classification"], -1
+                    ):
+                        best_attr = attr
+
+        # Check cross-person collusion convergence (escalates, NEVER suppresses!)
+        collusion_signals = [
+            sig
+            for sig in self.detect_collusion_convergence(all_cached_docs)
+            if set(sig.get("transaction_ids") or []) & set(pulled_txs)
+        ]
+
+        has_factual_contradiction = len(contradictions) > 0
+        person_cls = best_attr["classification"] if best_attr else "not_linked"
+        person_cls_label = (
+            best_attr["classification_label"]
+            if best_attr
+            else "Not linked to cited entries or documents"
+        )
+        is_keyer_only = person_cls in ("keyer_only", "referenced")
+        indep_docs = int((best_attr or {}).get("independent_doc_types") or 0)
+        if document_ids:
+            # Also count distinct doc-type prefixes explicitly cited by the auditor
+            cited_prefixes = {
+                d["filename"].split("-", 1)[0].lower()
+                for d in cited_docs_all
+                if d["document_id"] in set(document_ids)
+            }
+            indep_docs = max(indep_docs, len(cited_prefixes))
+
+        # --- Evaluate Hard Blockers (Prevents Leslie & Mei-type False Accusations) ---
+        if not has_factual_contradiction:
+            if per_diem_trap_found:
+                blockers.append(
+                    "No factual contradiction found: cited claims match policy-permitted daily travel allowances (no receipt overstatement or bank diversion)."
+                )
+            else:
+                blockers.append(
+                    "No factual contradiction found across cited source documents (statistical outlier or control override alone is not proof of fraud)."
+                )
+
+        if is_keyer_only:
+            blockers.append(
+                f"{person_name} is classified as '{person_cls_label}' across cited entries — no personal financial benefit or knowing instigation proven."
+            )
+        elif person_cls == "not_linked":
+            blockers.append(
+                f"{person_name} ({person_id}) does not appear as preparer, approver, or evidence-linked suspect on the cited transactions."
+            )
+
+        if verdict_statuses and all(s == "likely_not_fraud" for s in verdict_statuses):
+            blockers.append(
+                "Every inspected transaction in this draft evaluated as 'Likely Not Fraud' (verified bank account, legitimate delivery/policy basis, and zero personal gain)."
+            )
+
+        if disclosed_trap_found and not any(
+            c["code"] in ("bank_integrity", "approval_override", "expense_receipts") for c in contradictions
+        ):
+            blockers.append(
+                "A formal related-party disclosure exists in disclosures/all.csv and no separate bank diversion or falsification was proven."
+            )
+
+        # --- Evaluate Softer Warnings ---
+        min_docs = 2 if require_multi_doc else 1
+        if indep_docs < min_docs:
+            warnings.append(
+                f"Only {indep_docs} independent document type(s) linked (recommended: ≥{min_docs} independent sources)."
+            )
+        if person_cls == "investigate":
+            warnings.append(
+                f"{person_name} has partial signals ('Needs Review') — verify knowing involvement before submitting."
+            )
+
+        if blockers:
+            verdict_code = "high_false_accusation_risk"
+        elif warnings:
+            verdict_code = "caution"
+        else:
+            verdict_code = "safe_to_submit"
+
+        can_auto_accuse = (
+            not blockers
+            and has_factual_contradiction
+            and person_cls == "strong_suspect"
+            and indep_docs >= min_docs
+        )
+
+        return {
+            "verdict": verdict_code,
+            "can_auto_accuse": can_auto_accuse,
+            "person_id": person_id,
+            "person_name": person_name,
+            "has_factual_contradiction": has_factual_contradiction,
+            "contradictions": contradictions,
+            "person_classification": person_cls,
+            "person_classification_label": person_cls_label,
+            "is_keyer_only": is_keyer_only,
+            "independent_doc_types": indep_docs,
+            "collusion_signals": collusion_signals,
+            "blockers": blockers,
+            "warnings": warnings,
+            "exculpatory_notes": exculpatory_notes[:5],
         }

@@ -1,0 +1,19 @@
+{
+  "_read_me": "Validation only. The engine must never read this file, and no name, id or counterparty below may appear in engine/ (tests/test_no_practice_strings.py fails if one does). Source: Cortea practice feedback on teammates' accusations (five confirmed culprits, two false accusations) and FORENSIC_PLAYBOOK.md on the dominik branch (the sixth culprit).",
+  "dataset": "practice",
+  "culprits": {
+    "p-00293": {"name": "Clara N. Merwell", "scheme": "wires to a payee whose account was first used for her own payroll", "counterparty": "Lorford Counsel"},
+    "p-00343": {"name": "Lucas K. Fairmore", "scheme": "ghost employees paid into his account", "counterparty": ""},
+    "p-00326": {"name": "Cyrus C. Halworth", "scheme": "wires approved under another manager's identity", "counterparty": "Jorbrook Architects"},
+    "p-00339": {"name": "Emil K. Merwood", "scheme": "expense claim above its receipts", "counterparty": ""},
+    "p-00105": {"name": "Nora S. Keston", "scheme": "supplier account keyed at the employee's home address; requested and accepted the goods", "counterparty": "Ostmark Actuators Inc"},
+    "p-00019": {"name": "Callum E. Northwood", "scheme": "supplier bank account switched to another holder", "counterparty": "Yarview Consulting Ltd"}
+  },
+  "innocent_decoys": {
+    "p-00169": {"name": "Mei P. Hartson", "why": "overrode a duplicate check, but the money went to the real supplier's account (false accusation on practice)", "counterparty": "Torwick Power Systems Inc"},
+    "p-00115": {"name": "Leslie K. Dunman", "why": "claim lines are allowances, not receipt items (false accusation on practice)", "counterparty": ""},
+    "p-00197": {"name": "Kofi D. Mercombe", "why": "self-approved wires with no benefit link; his identity was used by the impersonator", "counterparty": "Lormont Planning"},
+    "p-00064": {"name": "Kenji W. Everford", "why": "ghost employee record, not a person to accuse", "counterparty": ""},
+    "p-00082": {"name": "Wei T. Cromwood", "why": "ghost employee record, not a person to accuse", "counterparty": ""}
+  }
+}
