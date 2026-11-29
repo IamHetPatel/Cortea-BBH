@@ -7,13 +7,16 @@ import {
   Cpu,
   Database,
   EyeOff,
+  LogOut,
   Monitor,
   MoreVertical,
   Play,
+  ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
 } from 'lucide-react';
-import { api } from './api';
+import { api, setAuthToken, setUnauthorizedHandler } from './api';
+import { AuditorLogin } from './components/AuditorLogin';
 import { AutonomySettingsModal } from './components/AutonomySettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
@@ -39,6 +42,8 @@ import {
 import type {
   Accusation,
   AccusationProposal,
+  AuditorUser,
+  AuthConfig,
   AutonomySettings,
   DatasetName,
   Lead,
@@ -70,7 +75,10 @@ export const App: React.FC = () => {
     parseRoute(window.location.pathname, window.location.search),
   );
   const [lastInspectEntryId, setLastInspectEntryId] = useState<string>(
-    () => parseRoute(window.location.pathname, window.location.search).inspectEntryId || DEFAULT_INSPECT_ENTRY,
+    () => {
+      const initial = parseRoute(window.location.pathname, window.location.search);
+      return initial.inspectEntryId || (initial.dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
+    },
   );
 
   const navigate = useCallback(
@@ -122,8 +130,19 @@ export const App: React.FC = () => {
   const drawer = route.drawer;
   const statsOpen = route.statsOpen;
   const directEntryId = route.directEntryId;
-  const inspectEntryId = route.inspectEntryId || lastInspectEntryId || DEFAULT_INSPECT_ENTRY;
+  const inspectEntryId =
+    route.inspectEntryId ||
+    lastInspectEntryId ||
+    (dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
   const dossierMode = route.dossierMode;
+
+  useEffect(() => {
+    setLastInspectEntryId(dataset === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
+  }, [dataset]);
+
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+  const [auditor, setAuditor] = useState<AuditorUser | null>(null);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [overview, setOverview] = useState<OverviewData | null>(null);
@@ -274,6 +293,56 @@ export const App: React.FC = () => {
     };
   }, [menuOpen]);
 
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuditor(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [cfgRes, meRes] = await Promise.allSettled([api.auth.getConfig(), api.auth.me()]);
+        if (!active) return;
+        if (cfgRes.status === 'fulfilled') {
+          setAuthConfig(cfgRes.value);
+        }
+        if (meRes.status === 'fulfilled' && meRes.value.authenticated) {
+          setAuditor(meRes.value.user);
+        } else {
+          setAuditor(null);
+        }
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleAuthenticated = useCallback((user: AuditorUser, accessToken: string) => {
+    setAuthToken(accessToken);
+    setAuditor(user);
+    setError(null);
+  }, []);
+
+  const handleSignOut = async () => {
+    try {
+      await api.auth.logout();
+    } catch {
+      // clear local state regardless
+    } finally {
+      setAuthToken(null);
+      setAuditor(null);
+      setStatus(null);
+      setOverview(null);
+      setLeads([]);
+    }
+  };
+
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
   const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
@@ -351,8 +420,9 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!auditor) return;
     loadDataset(dataset);
-  }, [dataset, loadDataset]);
+  }, [auditor, dataset, loadDataset]);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -556,6 +626,18 @@ export const App: React.FC = () => {
   const homeRoute = makeStepRoute(1, { leadId: null, directEntryId: null });
   const dossiersRoute = makeStepRoute(4, { dossierMode: 'dossier', leadId: null, directEntryId: null });
 
+  if (authLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAF9] text-sm text-stone-500">
+        Checking auditor session...
+      </div>
+    );
+  }
+
+  if (!auditor) {
+    return <AuditorLogin authConfig={authConfig} onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen text-stone-900">
       {/* Calm, Minimal Header */}
@@ -639,10 +721,10 @@ export const App: React.FC = () => {
                 position="bottom"
                 content={
                   hideApiAccusations
-                    ? `Developer Mode: Hide API Accusations is ON — showing only accusations submitted in this session (${dataset === 'practice' ? `${confirmedCount}/${targetCulprits} confirmed` : `${standingCount}/${targetCulprits} filed`}). Toggle off in ⋮ menu to view prior API runs.`
+                    ? `Developer Mode: Hide API Accusations is ON — showing only accusations submitted in this session (${dataset === 'practice' ? `${confirmedCount}/${targetCulprits} confirmed` : `${standingCount}/${targetCulprits} filed`}). Metered units (${meteredUnits}) come live from Cortea /usage. Toggle off in ⋮ menu to view prior API runs.`
                     : dataset === 'practice'
-                      ? `Confirmed means the Audit Clue API graded the accusation correct: true (${confirmedCount} of ${targetCulprits} practice culprits).`
-                      : `${standingCount} of ${targetCulprits} standing accusations submitted to the Final API (ungraded until final scoring).`
+                      ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
+                      : `${standingCount} of ${targetCulprits} standing accusations submitted to Final (ungraded until scoring). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC.`
                 }
               >
                 <a
@@ -912,6 +994,29 @@ export const App: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <div className="ml-1 flex items-center gap-1.5 border-l border-stone-200 pl-2">
+              <span
+                title={`Signed in as ${auditor.name} (${auditor.role})`}
+                className="hidden items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-700 xl:inline-flex"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                <span className="max-w-[120px] truncate font-medium">{auditor.name}</span>
+                <span className="rounded bg-stone-200/80 px-1 py-0.2 text-[10px] font-medium uppercase tracking-wide text-stone-600">
+                  Auditor
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1166,9 +1271,21 @@ export const App: React.FC = () => {
         open={guidedDemoOpen}
         onClose={() => setGuidedDemoOpen(false)}
         onJumpLeads={() => navigate(makeStepRoute(1, { drawer: null }))}
-        onJumpInspectCulprit={() =>
-          navigate(makeStepRoute(3, { inspectEntryId: 'GJ-2025-0000884', docId: null, drawer: null }))
-        }
+        onJumpInspectCulprit={() => {
+          const bestLead =
+            leads.find((l) => l.engine_proof?.status === 'accusable' && l.cached_total_count > 0) ||
+            leads.find((l) => l.cached_total_count > 0) ||
+            leads[0];
+          const eid =
+            bestLead?.recommended_pbc_ids[0] ||
+            bestLead?.all_transaction_ids[0] ||
+            (dataset === 'practice' ? 'GJ-2025-0000884' : '');
+          if (eid) {
+            navigate(makeStepRoute(3, { inspectEntryId: eid, docId: null, drawer: null }));
+          } else {
+            navigate(makeStepRoute(1, { drawer: null }));
+          }
+        }}
         onJumpPipelineEngine={() => setDrawer('dev')}
         onJumpDraft={() => navigate(makeStepRoute(4, { dossierMode: 'draft', drawer: null }))}
         onJumpDossiers={() => navigate(makeStepRoute(4, { dossierMode: 'dossier', drawer: null }))}

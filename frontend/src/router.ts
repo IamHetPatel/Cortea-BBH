@@ -82,8 +82,8 @@ export function buildUrl(route: RouteState): string {
     if (route.leadId) params.set('lead', route.leadId);
     if (route.directEntryId) params.set('entry', route.directEntryId);
   } else if (route.step === 3) {
-    const entry = route.inspectEntryId || DEFAULT_INSPECT_ENTRY;
-    path = `/${ds}/inspect/${encodeURIComponent(entry)}`;
+    const entry = route.inspectEntryId || (ds === 'practice' ? DEFAULT_INSPECT_ENTRY : '');
+    path = entry ? `/${ds}/inspect/${encodeURIComponent(entry)}` : `/${ds}/inspect`;
     if (route.leadId) params.set('lead', route.leadId);
     if (route.docId) params.set('doc', route.docId);
   } else if (route.step === 4) {

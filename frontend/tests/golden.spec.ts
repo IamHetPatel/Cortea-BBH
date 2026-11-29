@@ -31,12 +31,16 @@ async function captureGolden(page: Page, name: string) {
 
 test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
   test.beforeEach(async ({ page }) => {
+    // Authenticate via the central auth layer before visiting protected workbench routes
+    const res = await page.request.post('/api/auth/dev-skip', {
+      data: { name: 'Golden Test Auditor' },
+    });
+    expect(res.ok()).toBeTruthy();
     // Existing golden suite verifies the populated Practice API dossiers, badges & false-accusations view.
     await page.addInitScript(() => {
       localStorage.setItem('forensicpulse_hide_api_accusations', 'false');
     });
   });
-
   test('01 — Leads Queue: clean goal header, tabs, inline expansion, no modal clutter', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 
@@ -286,6 +290,13 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
 });
 
 test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
+  test.beforeEach(async ({ page }) => {
+    const res = await page.request.post('/api/auth/dev-skip', {
+      data: { name: 'Golden Test Auditor' },
+    });
+    expect(res.ok()).toBeTruthy();
+  });
+
   test('09 — Hides prior API accusations (confirmed & false) by default, toggleable in ⋮ menu', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 

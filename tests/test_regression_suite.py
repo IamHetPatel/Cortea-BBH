@@ -645,6 +645,8 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
         cls._p_acc.start()
         cls._p_use.start()
         cls.http = TestClient(main_mod.app)
+        auth_resp = cls.http.post("/api/auth/dev-skip", json={"name": "Regression Test Auditor"})
+        assert auth_resp.status_code == 200, auth_resp.text
 
     @classmethod
     def tearDownClass(cls) -> None:
