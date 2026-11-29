@@ -114,6 +114,15 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
 
   useEffect(() => {
     if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
     let active = true;
     setLoading(true);
     setError(null);

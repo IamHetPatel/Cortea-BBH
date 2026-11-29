@@ -57,6 +57,15 @@ export const UtilityDrawers: React.FC<Props> = ({ dataset, mode, onClose, onInve
   };
 
   useEffect(() => {
+    if (!mode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mode, onClose]);
+
+  useEffect(() => {
     if (mode === 'ledger') {
       searchLedger(0);
     } else if (mode === 'records') {

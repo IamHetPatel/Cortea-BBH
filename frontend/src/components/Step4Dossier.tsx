@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -77,6 +78,15 @@ export const Step4Dossier: React.FC<Props> = ({
   const [overrideRisk, setOverrideRisk] = useState(false);
   const [filedStamp, setFiledStamp] = useState<{ label: string; tone: 'emerald' | 'stone' | 'rose' } | null>(null);
   const { motionEnabled } = useMotion();
+
+  useEffect(() => {
+    if (!previewDoc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewDoc(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [previewDoc]);
 
   useEffect(() => {
     setPreviewHtml(null);
@@ -1224,56 +1234,63 @@ export const Step4Dossier: React.FC<Props> = ({
         </form>
       )}
 
-      {/* Clean Source Document Preview Modal */}
-      {previewDoc && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-6 backdrop-blur-[1px]"
-          onClick={() => setPreviewDoc(null)}
-        >
+      {/* Clean Source Document Preview Modal (portaled to body to escape ancestor transform containing block) */}
+      {previewDoc &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            className="flex h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Source document preview: ${previewDoc.filename}`}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-6 backdrop-blur-[1px]"
+            onClick={() => setPreviewDoc(null)}
           >
-            <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
-              <div>
-                <div className="font-mono text-sm font-semibold text-stone-900">{previewDoc.filename}</div>
-                <div className="font-mono text-xs text-stone-500">{previewDoc.document_id}</div>
+            <div
+              className="flex h-[84vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-stone-200 bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
+                <div>
+                  <div className="font-mono text-sm font-semibold text-stone-900">{previewDoc.filename}</div>
+                  <div className="font-mono text-xs text-stone-500">{previewDoc.document_id}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={api.documentRawUrl(dataset, previewDoc.document_id)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
+                  >
+                    Open Raw <ExternalLink className="h-3 w-3" />
+                  </a>
+                  <button
+                    type="button"
+                    aria-label="Close document preview"
+                    onClick={() => setPreviewDoc(null)}
+                    className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={api.documentRawUrl(dataset, previewDoc.document_id)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-400"
-                >
-                  Open Raw <ExternalLink className="h-3 w-3" />
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
+              {previewHtml ? (
+                <iframe
+                  title={previewDoc.filename}
+                  srcDoc={previewHtml}
+                  sandbox="allow-same-origin"
+                  className="flex-1 bg-white"
+                />
+              ) : (
+                <iframe
+                  title={previewDoc.filename}
+                  src={api.documentRawUrl(dataset, previewDoc.document_id)}
+                  className="flex-1 bg-white"
+                />
+              )}
             </div>
-            {previewHtml ? (
-              <iframe
-                title={previewDoc.filename}
-                srcDoc={previewHtml}
-                sandbox="allow-same-origin"
-                className="flex-1 bg-white"
-              />
-            ) : (
-              <iframe
-                title={previewDoc.filename}
-                src={api.documentRawUrl(dataset, previewDoc.document_id)}
-                className="flex-1 bg-white"
-              />
-            )}
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

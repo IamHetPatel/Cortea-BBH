@@ -481,6 +481,9 @@ class ForensicEngine:
                 key = f"expense_person:{str(ent['person_id']).strip().lower()}"
             elif ent.get("person_id") and cat in ("doa_violation", "spoofed_wire"):
                 key = f"doa_person:{str(ent['person_id']).strip().lower()}:{cat}"
+            elif cat == "unusual_journal" and (ent.get("preparer_id") or ent.get("approver_id")):
+                pid = str(ent.get("preparer_id") or ent.get("approver_id")).strip().lower()
+                key = f"unusual_journal_person:{pid}"
             else:
                 key = f"unique:{l['lead_id']}"
             if key not in by_key:
