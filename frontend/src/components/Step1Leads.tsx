@@ -358,7 +358,7 @@ export const Step1Leads: React.FC<Props> = ({
                 <div
                   key={lead.lead_id}
                   style={{ animationDelay: `${Math.min(idx * 22, 260)}ms` }}
-                  className="fp-row-hover animate-fp-fade-up"
+                  className={`fp-row-hover animate-fp-fade-up ${isCleared ? 'fp-cleared-retract' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-4 px-4 py-3.5">
                     {/* Left: Expandable summary */}
@@ -459,7 +459,7 @@ export const Step1Leads: React.FC<Props> = ({
                         </InfoTooltip>
                       ) : (
                         <span
-                          className={`hidden w-28 text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-block ${
+                          className={`hidden w-28 text-center rounded-full px-2.5 py-0.5 text-xs font-medium md:inline-flex md:items-center md:justify-center md:gap-1 ${
                             isCleared
                               ? 'bg-stone-100 text-stone-600'
                               : docsReady
@@ -467,6 +467,9 @@ export const Step1Leads: React.FC<Props> = ({
                                 : 'bg-stone-100 text-stone-600'
                           }`}
                         >
+                          {isCleared && (
+                            <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 fp-shield-settle" aria-hidden="true" />
+                          )}
                           {isCleared ? 'Cleared' : docsReady ? 'Docs ready' : '1 unit'}
                         </span>
                       )}
@@ -549,20 +552,32 @@ export const Step1Leads: React.FC<Props> = ({
                         </div>
                       )}
 
-                      {userClearNote && (
-                        <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-emerald-900">
-                          <span>
-                            <strong>Cleared note:</strong> {userClearNote}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onRestoreCleared(lead.lead_id)}
-                            className="inline-flex items-center gap-1 font-medium text-stone-700 hover:text-stone-900"
-                          >
-                            <RotateCcw className="h-3 w-3" /> Restore
-                          </button>
+                      <div className="fp-cleared-grid" data-open={isCleared ? 'true' : 'false'}>
+                        <div>
+                          {isCleared && (
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 text-emerald-950">
+                              <span className="inline-flex items-start gap-2">
+                                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700 fp-shield-settle" />
+                                <span>
+                                  <strong>Why not them:</strong>{' '}
+                                  {userClearNote ||
+                                    lead.voi_reason ||
+                                    'Cleared by exculpatory source evidence — no knowing fraud indicated.'}
+                                </span>
+                              </span>
+                              {userClearNote && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRestoreCleared(lead.lead_id)}
+                                  className="inline-flex shrink-0 items-center gap-1 font-medium text-stone-700 hover:text-stone-900"
+                                >
+                                  <RotateCcw className="h-3 w-3" /> Restore
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      )}
+                      </div>
 
                       {!isCleared && !isConfirmed && (
                         <div className="flex items-center justify-between pt-1">
