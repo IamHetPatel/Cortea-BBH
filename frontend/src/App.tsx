@@ -21,6 +21,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
 import { InfoTooltip } from './components/InfoTooltip';
 import { useMotion } from './components/MotionContext';
+import { OdometerCounter } from './components/OdometerCounter';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
 import { Step2RequestPBC } from './components/Step2RequestPBC';
@@ -738,7 +739,7 @@ export const App: React.FC = () => {
                   </span>
                   <span className="text-stone-300">·</span>
                   <span className="font-mono tabular-nums text-stone-600">
-                    {meteredUnits} {meteredUnits === 1 ? 'unit' : 'units'}
+                    <OdometerCounter value={meteredUnits} /> {meteredUnits === 1 ? 'unit' : 'units'}
                   </span>
                 </a>
               </InfoTooltip>
@@ -1117,6 +1118,8 @@ export const App: React.FC = () => {
                 dataset={dataset}
                 lead={activeLead}
                 directEntryId={directEntryId}
+                totalEntries={overview?.total_entries ?? 0}
+                requestedCount={meteredUnits}
                 onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
                 onClearLead={handleClearLead}
                 onProceedToInspect={(primaryId, selectedIds) => {

@@ -13,11 +13,14 @@ import {
 import { api } from '../api';
 import { CATEGORY_LABELS, expandShorthand, extractEntityName } from '../leadFormatter';
 import type { DatasetName, EntryDetail, Lead } from '../types';
+import { RequestEfficiencyMeter } from './RequestEfficiencyMeter';
 
 interface Props {
   dataset: DatasetName;
   lead: Lead | null;
   directEntryId: string | null;
+  totalEntries?: number;
+  requestedCount?: number;
   onBack: () => void;
   onClearLead: (leadId: string, note: string) => void;
   onProceedToInspect: (entryId: string, allSelectedIds: string[]) => void;
@@ -44,6 +47,8 @@ export const Step2RequestPBC: React.FC<Props> = ({
   dataset,
   lead,
   directEntryId,
+  totalEntries = 0,
+  requestedCount = 0,
   onBack,
   onClearLead,
   onProceedToInspect,
@@ -235,6 +240,11 @@ export const Step2RequestPBC: React.FC<Props> = ({
 
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>
+      )}
+
+      {/* Display-only Request Efficiency Meter ("N of TOTAL entries requested") */}
+      {totalEntries > 0 && (
+        <RequestEfficiencyMeter requestedCount={requestedCount} totalEntries={totalEntries} />
       )}
 
       {/* Primary Focused Request Card ("Ask for Less: 1 Entry First") */}
