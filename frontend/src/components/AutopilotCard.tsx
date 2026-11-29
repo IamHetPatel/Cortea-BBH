@@ -16,7 +16,8 @@ import {
   Square,
   Zap,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, getAccusationGateBlock } from '../api';
+import type { AccusationGateDetail } from '../api';
 import { CATEGORY_LABELS, expandShorthand } from '../leadFormatter';
 import type {
   AccusationProposal,
@@ -154,6 +155,41 @@ const ProposedEntryHover: React.FC<{ doc: DocumentProposal; children: React.Reac
   </span>
 );
 
+const proposalKey = (p: AccusationProposal) => `${p.suspect.person_id}:${p.entry_id}`;
+
+/**
+ * One-click filing is allowed only when every eligibility flag the server sent is true and the
+ * safety check lists no blockers. Missing flags count as "not eligible".
+ */
+function getProposalGate(p: AccusationProposal): { eligible: boolean; reasons: string[] } {
+  const sc = p.safety_check ?? null;
+  const flags: unknown[] = [p.auto_accuse_eligible];
+  if (sc && typeof sc.auto_accuse_eligible === 'boolean') flags.push(sc.auto_accuse_eligible);
+  if (sc && typeof sc.eligible === 'boolean') flags.push(sc.eligible);
+  const blockers = (sc?.blockers ?? []).filter((b) => typeof b === 'string' && b.trim() !== '');
+  const eligible = flags.every((f) => f === true) && blockers.length === 0;
+  if (eligible) return { eligible, reasons: [] };
+  let reasons = blockers.length > 0 ? blockers : (sc?.warnings ?? []).filter((w) => w && w.trim() !== '');
+  if (reasons.length === 0) {
+    reasons = (p.auto_accuse_reason || '')
+      .split(/;\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  if (reasons.length === 0) reasons = ['Needs a human review before filing.'];
+  return { eligible, reasons };
+}
+
+/** Error text including any structured blockers the server attached. */
+function describeError(e: any): string {
+  const msg = String(e?.message || 'Request failed.');
+  const blockers: string[] = Array.isArray(e?.blockers) ? e.blockers : [];
+  return blockers.length > 0 ? `${msg} — ${blockers.join(' · ')}` : msg;
+}
+
+const isCaseClosed = (e: any) =>
+  e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''));
+
 const MODE_META = {
   manual: {
     label: 'Manual Co-Pilot',
@@ -192,7 +228,10 @@ export const AutopilotCard: React.FC<Props> = ({
   const [proposalData, setProposalData] = useState<AutopilotProposalResponse | null>(null);
   const [loadingProposal, setLoadingProposal] = useState(false);
   const [activeProposal, setActiveProposal] = useState<AccusationProposal | null>(null);
-  const [dismissedKeys, setDismissedKeys] = useState<string[]>([]);
+  // Refs (not state) so a refresh right after dismissing/filing already sees the new keys.
+  const dismissedRef = useRef<Set<string>>(new Set());
+  const filedSuspectsRef = useRef<Set<string>>(new Set());
+  const [gateBlock, setGateBlock] = useState<{ key: string; detail: AccusationGateDetail } | null>(null);
   const [showChain, setShowChain] = useState(true);
   const [showReasoning, setShowReasoning] = useState(false);
 
@@ -206,25 +245,35 @@ export const AutopilotCard: React.FC<Props> = ({
 
   const clearedKey = clearedLeadIds.join(',');
 
+  const caseClosedNote =
+    dataset === 'practice'
+      ? `All ${targetCulprits} practice culprits are already confirmed by the API. Turn off "Hide API Accusations" in ⋮ to see every filed dossier.`
+      : `The API says every culprit on ${dataset} is already accounted for. Open Filed Dossiers to review what was filed.`;
+
   const refreshProposal = useCallback(async () => {
     setLoadingProposal(true);
     try {
       const res = await api.getAutopilotProposal(dataset, clearedLeadIds);
       setProposalData(res);
+      // Never re-offer a dismissed proposal or a person already filed from this card.
       const firstUnseen = res.pending_accusations.find(
-        (p) => !dismissedKeys.includes(`${p.suspect.person_id}:${p.entry_id}`),
+        (p) => !dismissedRef.current.has(proposalKey(p)) && !filedSuspectsRef.current.has(p.suspect.person_id),
       );
+      // Only fill an empty slot; never swap out the proposal the user is currently reading.
       if (firstUnseen) {
-        setActiveProposal(firstUnseen);
+        setActiveProposal((prev) => prev ?? firstUnseen);
       }
     } catch {
       // ignore background proposal fetch error
     } finally {
       setLoadingProposal(false);
     }
-  }, [dataset, clearedKey, dismissedKeys.join(',')]);
+  }, [dataset, clearedKey]);
 
   useEffect(() => {
+    dismissedRef.current = new Set();
+    filedSuspectsRef.current = new Set();
+    setGateBlock(null);
     setActiveProposal(null);
     setTraceLog([]);
     setFeedback(null);
@@ -276,14 +325,11 @@ export const AutopilotCard: React.FC<Props> = ({
       await onDataChanged();
       await refreshProposal();
     } catch (e: any) {
-      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
-        setFeedback({
-          ok: true,
-          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
-        });
+      if (isCaseClosed(e)) {
+        setFeedback({ ok: true, msg: `${e.message} (${caseClosedNote})` });
         setActiveProposal(null);
       } else {
-        setFeedback({ ok: false, msg: e.message });
+        setFeedback({ ok: false, msg: describeError(e) });
       }
     } finally {
       setStepping(false);
@@ -330,12 +376,16 @@ export const AutopilotCard: React.FC<Props> = ({
 
         if (res.outcome === 'proposal_ready' && res.proposal) {
           setActiveProposal(res.proposal);
+          const autoFileError =
+            res.accusation_result && typeof res.accusation_result.error === 'string'
+              ? ` Autopilot did not file: ${res.accusation_result.error}`
+              : '';
           setFeedback({
-            ok: true,
+            ok: !autoFileError,
             msg:
-              settings.mode === 'assisted'
+              (settings.mode === 'assisted'
                 ? `Paused for your approval: review the evidence chain for ${res.proposal.suspect.name}.`
-                : `Paused for human review: ${res.proposal.auto_accuse_reason}`,
+                : `Paused for human review: ${res.proposal.auto_accuse_reason}`) + autoFileError,
           });
           break;
         }
@@ -344,6 +394,7 @@ export const AutopilotCard: React.FC<Props> = ({
           if (res.accusation_result?.accusation_id) {
             onRecordSessionAccusation?.(res.accusation_result.accusation_id);
           }
+          if (res.proposal) filedSuspectsRef.current.add(res.proposal.suspect.person_id);
           setFeedback({
             ok: true,
             msg: `Autopilot filed accusation for ${res.proposal?.suspect.name || res.entity_name}.`,
@@ -351,14 +402,12 @@ export const AutopilotCard: React.FC<Props> = ({
         }
       }
     } catch (e: any) {
-      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
-        setFeedback({
-          ok: true,
-          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
-        });
+      if (isCaseClosed(e)) {
+        setFeedback({ ok: true, msg: `${e.message} (${caseClosedNote})` });
         setActiveProposal(null);
       } else {
-        setFeedback({ ok: false, msg: e.message });
+        // Stop the loop on any error (including a 409 from the accusation gate) and show why.
+        setFeedback({ ok: false, msg: describeError(e) });
       }
     } finally {
       setRunningLoop(false);
@@ -371,8 +420,11 @@ export const AutopilotCard: React.FC<Props> = ({
   };
 
   const handleApproveAccusation = async (prop: AccusationProposal) => {
+    // Hard client-side guard: the button is disabled too, but never file an ineligible proposal.
+    if (!getProposalGate(prop).eligible || filedSuspectsRef.current.has(prop.suspect.person_id)) return;
     setSubmittingAcc(true);
     setFeedback(null);
+    setGateBlock(null);
     try {
       const res = await api.submitAccusation(dataset, {
         name: prop.suspect.name,
@@ -384,6 +436,8 @@ export const AutopilotCard: React.FC<Props> = ({
       if (res.accusation_id) {
         onRecordSessionAccusation?.(res.accusation_id);
       }
+      filedSuspectsRef.current.add(prop.suspect.person_id);
+      dismissedRef.current.add(proposalKey(prop));
       setFeedback({
         ok: res.correct !== false,
         msg:
@@ -396,14 +450,16 @@ export const AutopilotCard: React.FC<Props> = ({
       await onDataChanged();
       await refreshProposal();
     } catch (e: any) {
-      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
-        setFeedback({
-          ok: true,
-          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
-        });
+      const block = getAccusationGateBlock(e);
+      if (block) {
+        // Keep the proposal open, show the server's message + blockers next to the disabled button.
+        if (block.code === 'already_accused') filedSuspectsRef.current.add(prop.suspect.person_id);
+        setGateBlock({ key: proposalKey(prop), detail: block });
+      } else if (isCaseClosed(e)) {
+        setFeedback({ ok: true, msg: `${e.message} (${caseClosedNote})` });
         setActiveProposal(null);
       } else {
-        setFeedback({ ok: false, msg: e.message });
+        setFeedback({ ok: false, msg: describeError(e) });
       }
     } finally {
       setSubmittingAcc(false);
@@ -415,9 +471,20 @@ export const AutopilotCard: React.FC<Props> = ({
   const nextDoc = proposalData?.next_document || null;
   const nextLeadObj = nextDoc ? leads.find((l) => l.lead_id === nextDoc.lead_id) || null : null;
 
+  const activeGate = activeProposal ? getProposalGate(activeProposal) : null;
+  const activeServerBlock =
+    activeProposal && gateBlock && gateBlock.key === proposalKey(activeProposal) ? gateBlock.detail : null;
+  const activeAlreadyFiled = activeProposal ? filedSuspectsRef.current.has(activeProposal.suspect.person_id) : false;
+  const canApprove = Boolean(activeGate?.eligible) && !activeServerBlock && !activeAlreadyFiled;
+  const approveBlockReasons: string[] = activeServerBlock
+    ? activeServerBlock.blockers
+    : activeAlreadyFiled
+      ? ['This person was already filed from this card.']
+      : activeGate?.reasons ?? [];
+
   return (
     <section className="rounded-xl border border-stone-200 bg-white">
-      {/* Optional Goal Complete Slim Banner inside the card when Practice 6/6 API-confirmed */}
+      {/* Optional Goal Complete Slim Banner inside the card when every target is API-confirmed (practice only) */}
       {allTargetsConfirmed && !activeProposal && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-xl border-b border-emerald-200 bg-emerald-50/70 px-5 py-3">
           <div className="flex items-center gap-2 text-xs text-emerald-900">
@@ -425,7 +492,7 @@ export const AutopilotCard: React.FC<Props> = ({
             <InfoTooltip
               align="left"
               position="bottom"
-              content="Confirmed means the Audit Clue API returned correct: true for all 6 practice accusations."
+              content={`Confirmed means the Audit Clue API returned correct: true for all ${targetCulprits} ${dataset} accusations.`}
             >
               <span className="cursor-help font-semibold underline decoration-emerald-400/70 decoration-dotted underline-offset-4">
                 Goal Complete on {dataset} · {confirmedCount} of {targetCulprits} Accusations Confirmed by API
@@ -547,14 +614,47 @@ export const AutopilotCard: React.FC<Props> = ({
             </pre>
           )}
 
+          {/* Why one-click filing is off: plain blockers from the safety check or the server's 409 */}
+          {!canApprove && (
+            <div
+              role={activeServerBlock ? 'alert' : undefined}
+              className="space-y-1 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950"
+            >
+              <div className="font-semibold">
+                {activeServerBlock
+                  ? activeServerBlock.code === 'already_accused'
+                    ? 'Not filed: this person is already accused'
+                    : 'Not filed: the server safety gate blocked it'
+                  : activeAlreadyFiled
+                    ? 'Already filed'
+                    : 'Not ready to file yet'}
+              </div>
+              {activeServerBlock?.message && (
+                <p className="leading-relaxed text-amber-900">{activeServerBlock.message}</p>
+              )}
+              {approveBlockReasons.length > 0 && (
+                <ul className="space-y-0.5 leading-relaxed text-amber-900">
+                  {approveBlockReasons.map((r, i) => (
+                    <li key={i}>• {r}</li>
+                  ))}
+                </ul>
+              )}
+              {!activeAlreadyFiled && activeServerBlock?.code !== 'already_accused' && (
+                <p className="text-[11px] text-amber-900/80">
+                  To file anyway, use Edit in Draft and write down why.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Approval Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rose-200/60 pt-3">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={submittingAcc}
+                disabled={submittingAcc || !canApprove}
                 onClick={() => handleApproveAccusation(activeProposal)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Send className="h-3.5 w-3.5" />
                 {submittingAcc ? 'Submitting to API...' : `Approve & File Accusation (${dataset.toUpperCase()})`}
@@ -578,7 +678,7 @@ export const AutopilotCard: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
-                setDismissedKeys((prev) => [...prev, `${activeProposal.suspect.person_id}:${activeProposal.entry_id}`]);
+                dismissedRef.current.add(proposalKey(activeProposal));
                 setActiveProposal(null);
               }}
               className="text-xs text-stone-500 hover:text-stone-900"

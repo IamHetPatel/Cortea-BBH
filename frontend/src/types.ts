@@ -478,6 +478,16 @@ export interface DetectorTrace {
   top_samples: DetectorSample[];
 }
 
+/** One "just under a policy limit" band from /statistics (band_low <= amount < threshold). */
+export interface NearThresholdBand {
+  key: string;
+  threshold: number;
+  band_low: number;
+  entries: number;
+  /** "parsed" = read from the company's policy/authority files; "inferred"/"default" = fallback. */
+  source: 'parsed' | 'inferred' | 'default' | string;
+}
+
 export interface PipelineTrace {
   dataset: DatasetName;
   funnel: {
@@ -575,6 +585,8 @@ export interface AccusationProposal {
   checks: EvidenceCheck[];
   auto_accuse_eligible: boolean;
   auto_accuse_reason: string;
+  /** Server-side false-accusation safety check for this proposal (same shape as /accusations/preflight). */
+  safety_check?: AccusationSafetyCheck | null;
 }
 
 export interface AutopilotProposalResponse {
@@ -587,6 +599,9 @@ export interface AutopilotProposalResponse {
 export interface AccusationSafetyCheck {
   verdict: 'safe_to_submit' | 'caution' | 'high_false_accusation_risk';
   can_auto_accuse: boolean;
+  /** Optional explicit eligibility flags (newer backend builds); treated as extra vetoes when false. */
+  auto_accuse_eligible?: boolean;
+  eligible?: boolean;
   person_id: string;
   person_name: string;
   has_factual_contradiction: boolean;
