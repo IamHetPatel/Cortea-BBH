@@ -1118,8 +1118,6 @@ export const App: React.FC = () => {
                 dataset={dataset}
                 lead={activeLead}
                 directEntryId={directEntryId}
-                totalEntries={overview?.total_entries ?? 0}
-                requestedCount={meteredUnits}
                 onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
                 onClearLead={handleClearLead}
                 onProceedToInspect={(primaryId, selectedIds) => {
