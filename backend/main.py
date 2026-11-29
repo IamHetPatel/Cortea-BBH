@@ -2104,7 +2104,8 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="Selected lead has no ledger entries to request.")
         target_entry_id = pool[0]
 
-    assert target_entry_id is not None
+    if target_entry_id is None:
+        raise AssertionError
 
     # 1. Fetch 1-unit PBC bundle (cache-first)
     try:

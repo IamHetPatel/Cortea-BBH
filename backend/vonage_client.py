@@ -81,7 +81,8 @@ class VonageVerifyClient:
         mode = self.auth_mode()
         if mode == "jwt":
             pem = self._resolve_private_key_pem()
-            assert pem is not None
+            if pem is None:
+                raise AssertionError
             now = int(time.time())
             payload = {
                 "application_id": self._cfg.vonage_application_id.strip(),
