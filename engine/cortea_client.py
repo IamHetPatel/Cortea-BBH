@@ -1,0 +1,84 @@
+"""Minimal Cortea Audit Clue client: cached, idempotent PBC requests.
+
+Usage: python3 engine/cortea_client.py --live practice GJ-2025-0000006 [more ids]
+One entry per request so each response maps documents to exactly one entry.
+Never re-requests an entry already in the cache (each ID costs 1 unit every time).
+"""
+import hashlib, json, os, pathlib, sys, time, urllib.request, urllib.error
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BASE = "https://audit-clue.exe.xyz"
+
+
+def _token():
+    for line in (ROOT / ".env").read_text().splitlines():
+        if line.startswith("CORTEA_TOKEN="):
+            return line.split("=", 1)[1].strip().strip('"')
+    raise SystemExit("CORTEA_TOKEN missing in .env")
+
+
+def _call(method, path, body=None, headers=None, raw=False):
+    req = urllib.request.Request(BASE + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("Authorization", "Bearer " + _token())
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read()
+                return (r.status, data if raw else json.loads(data), dict(r.headers))
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503):
+                time.sleep(int(e.headers.get("Retry-After", "2")) + 1)
+                continue
+            return (e.code, json.loads(e.read() or b"{}"), dict(e.headers))
+    raise SystemExit("gave up after retries: " + path)
+
+
+def cache_dir(dataset):
+    d = ROOT / "data" / dataset / "pbc"
+    (d / "docs").mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def pbc(dataset, entry):
+    """Request one entry's documents. Returns the cached response if we hold it."""
+    d = cache_dir(dataset)
+    f = d / f"{entry}.json"
+    if f.exists():
+        return json.loads(f.read_text()), False
+    key = hashlib.sha256(f"{dataset}|{entry}".encode()).hexdigest()
+    status, resp, _ = _call("POST", f"/api/{dataset}/pbc", {"transaction_ids": [entry]},
+                            {"Idempotency-Key": key})
+    resp["_http_status"] = status
+    f.write_text(json.dumps(resp, indent=1))
+    for doc in resp.get("documents", []):
+        out = d / "docs" / f"{doc['document_id']}__{doc['filename'].replace('/', '_')}"
+        if not out.exists():
+            s, data, h = _call("GET", doc["download_path"], raw=True)
+            if s == 200:
+                out.write_bytes(data)
+    return resp, True
+
+
+def usage(dataset):
+    return _call("GET", f"/api/{dataset}/usage")[1]
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4 or sys.argv[1] != "--live":
+        raise SystemExit(__doc__)
+    ds = sys.argv[2]
+    for e in sys.argv[3:]:
+        r, fresh = pbc(ds, e)
+        docs = r.get("documents", [])
+        print(f"{e} http={r['_http_status']} {'NEW' if fresh else 'cached'} docs={len(docs)} "
+              f"unavailable={len(r.get('unavailable', []))} {r.get('code', '')} {r.get('reason', '')}")
+        for x in docs:
+            print(f"    {x['document_id']}  {x['content_type']:24} {x['filename']}")
+        for u in r.get("unavailable", []):
+            print(f"    UNAVAILABLE {u['status']}: {u['reference']} | {u['reason']}")
+    print("usage:", usage(ds))

@@ -125,6 +125,153 @@ export interface Lead {
   entity_key?: string;
   voi_score?: number;
   voi_reason?: string;
+  engine_proof?: EngineProofBadge | null;
+}
+
+export interface EngineSlotEvidenceItem {
+  id: number;
+  kind: string;
+  entry_number: string | null;
+  document_id: string | null;
+  field_label: string | null;
+  field_value: string | null;
+  note: string | null;
+}
+
+export interface EngineSlotDetail {
+  filled: boolean;
+  label: string;
+  desc: string;
+  count: number;
+  items: EngineSlotEvidenceItem[];
+}
+
+export interface EngineVetoDetail {
+  id: number;
+  kind: string;
+  entry_number: string | null;
+  document_id: string | null;
+  note: string | null;
+}
+
+export interface EnginePersonRef {
+  id: string;
+  name: string | null;
+  title: string | null;
+}
+
+export interface EngineProofBadge {
+  hypothesis_id: number;
+  status: 'accusable' | 'open' | 'vetoed' | 'accused' | 'dropped';
+  slots_filled: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  vetoes: number;
+  score_db: number;
+  act: string;
+  party: string;
+  person: EnginePersonRef | null;
+  next_empty_slot: string | null;
+}
+
+export interface EngineHypothesis {
+  id: number;
+  rank?: number;
+  person: EnginePersonRef | null;
+  act: string;
+  party: string;
+  score_db: number;
+  probability: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  slots_filled: number;
+  slot_details: Record<'S1' | 'S2' | 'S3' | 'S4' | 'S5', EngineSlotDetail>;
+  vetoes: number;
+  veto_details: EngineVetoDetail[];
+  status: 'accusable' | 'open' | 'vetoed' | 'accused' | 'dropped';
+  next_empty_slot: string | null;
+  entry_numbers: string[];
+  document_ids: string[];
+  role_records: {
+    person: EnginePersonRef | null;
+    role_on_case: string;
+    verdict: string;
+    reason: string;
+  }[];
+}
+
+export interface EngineKGCollision {
+  key: { id: string; type: string; label: string };
+  kind: string;
+  strength: 'doc' | 'inferred' | string;
+  flags: string[];
+  score: number;
+  staff_ids: string[];
+  entries: string[];
+  documents: string[];
+  summary: string;
+  staff?: any[];
+  counterparties?: any[];
+}
+
+export interface EnginePlanRow {
+  entry_number: string;
+  hypothesis_id: number;
+  slot: string;
+  reason: string;
+  score: number;
+  kinds_expected?: string[];
+  person: EnginePersonRef | null;
+  act: string | null;
+  party: string | null;
+  hypothesis_status: string | null;
+  slots_filled: number;
+  pbc_cached?: boolean;
+}
+
+export interface EngineSummary {
+  ready: boolean;
+  dataset: DatasetName;
+  entries: number;
+  persons: number;
+  documents_held: number;
+  documents_parsed: number;
+  units_spent: number;
+  hypotheses: { total: number; by_status: Record<string, number> };
+  accusable_count: number;
+  vetoed_count: number;
+  open_count: number;
+  kg_counts: {
+    nodes: Record<string, number>;
+    edges: Record<string, number>;
+    edge_sources: Record<string, number>;
+  };
+  kg_collisions_count: number;
+  kg_doc_collisions_count: number;
+  plan_count?: number;
+  final_only_detectors: { name: string; label: string; desc: string }[];
+}
+
+export interface EngineEntryContext {
+  ready: boolean;
+  hypotheses: EngineHypothesis[];
+  kg_collisions: EngineKGCollision[];
+}
+
+export interface EngineVerification {
+  available: boolean;
+  matched_hypothesis_id?: number | null;
+  status: 'accusable' | 'open' | 'vetoed' | 'no_hypothesis' | 'unavailable';
+  slots_filled: number;
+  slots: { S1: boolean; S2: boolean; S3: boolean; S4: boolean; S5: boolean };
+  slot_details?: Record<'S1' | 'S2' | 'S3' | 'S4' | 'S5', EngineSlotDetail>;
+  vetoes: EngineVetoDetail[];
+  score_db?: number | null;
+  probability?: number | null;
+  act?: string | null;
+  party?: string | null;
+  next_empty_slot?: string | null;
+  entry_numbers?: string[];
+  document_ids?: string[];
+  summary: string;
 }
 
 export interface LeadsResponse {
@@ -184,6 +331,7 @@ export interface PipelineTrace {
   category_posteriors: Record<string, CategoryPosterior>;
   next_recommended_pull?: NextRecommendedPull | null;
   pending_leads_count?: number;
+  het_engine?: EngineSummary;
 }
 
 export type AutonomyMode = 'manual' | 'assisted' | 'autonomous';
@@ -283,6 +431,7 @@ export interface AccusationSafetyCheck {
   blockers: string[];
   warnings: string[];
   exculpatory_notes: string[];
+  engine_verification?: EngineVerification;
 }
 
 export interface AutopilotStepResponse {
@@ -438,6 +587,7 @@ export interface EntryDetail {
   trap_warnings: { type: string; code: string; label: string; detail: string }[];
   person_attributions?: PersonAttribution[];
   evidence_verdict?: EvidenceVerdict;
+  engine_context?: EngineEntryContext;
 }
 
 export interface GraphNode {

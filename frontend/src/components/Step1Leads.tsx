@@ -20,6 +20,7 @@ import type {
 } from '../types';
 import { AutopilotCard } from './AutopilotCard';
 import { InfoTooltip } from './InfoTooltip';
+import { ProofSlotsCompact } from './ProofSlotsBar';
 
 interface Props {
   dataset: DatasetName;
@@ -364,6 +365,25 @@ export const Step1Leads: React.FC<Props> = ({
                               Disclosed
                             </span>
                           )}
+                          {lead.engine_proof &&
+                            (lead.engine_proof.status === 'accusable' || lead.engine_proof.status === 'vetoed') && (
+                              <InfoTooltip
+                                align="left"
+                                content={
+                                  lead.engine_proof.status === 'accusable'
+                                    ? `5-Slot Proof Engine: all 5/5 proof slots (S1–S5) filled with 0 vetoes (${lead.engine_proof.score_db > 0 ? '+' : ''}${lead.engine_proof.score_db.toFixed(1)} dB).`
+                                    : `5-Slot Proof Engine: vetoed by an exculpatory control or explanation (${lead.engine_proof.slots_filled}/5 slots).`
+                                }
+                              >
+                                <span tabIndex={0} className="inline-flex cursor-help">
+                                  <ProofSlotsCompact
+                                    slots={lead.engine_proof.slots}
+                                    vetoes={lead.engine_proof.vetoes}
+                                    status={lead.engine_proof.status}
+                                  />
+                                </span>
+                              </InfoTooltip>
+                            )}
                         </div>
                         <p className="mt-0.5 truncate text-xs text-stone-500">
                           {isSmokingGun && lead.smoking_guns[0]
@@ -444,6 +464,26 @@ export const Step1Leads: React.FC<Props> = ({
                           <span className="text-stone-500">· {lead.voi_reason}</span>
                         )}
                       </div>
+
+                      {lead.engine_proof && (
+                        <div className="flex flex-wrap items-center gap-2 rounded-md border border-stone-200 bg-white px-3 py-2 text-stone-700">
+                          <span className="font-medium text-stone-800">5-Slot Engine:</span>
+                          <ProofSlotsCompact
+                            slots={lead.engine_proof.slots}
+                            vetoes={lead.engine_proof.vetoes}
+                            status={lead.engine_proof.status}
+                          />
+                          <span className="font-mono text-[11px] text-stone-500">
+                            {lead.engine_proof.score_db > 0 ? '+' : ''}
+                            {lead.engine_proof.score_db.toFixed(1)} dB · {lead.engine_proof.act}
+                          </span>
+                          {lead.engine_proof.next_empty_slot && lead.engine_proof.status === 'open' && (
+                            <span className="text-[11px] text-stone-500">
+                              · Next slot: <strong className="font-mono text-stone-700">{lead.engine_proof.next_empty_slot}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {hasDisclosure && (
                         <div className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-900">

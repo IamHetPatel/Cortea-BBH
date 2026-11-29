@@ -15,3 +15,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "uvicorn[standard]>=0.55.0",
 ]
+
+[project.optional-dependencies]
+# Aikido Zen in-app firewall for `python3 -m engine.secure` (AGPL-3.0-or-later, not vendored).
+security = ["aikido_zen>=1.2.38"]

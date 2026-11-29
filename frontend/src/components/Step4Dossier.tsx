@@ -15,6 +15,7 @@ import {
 import { api } from '../api';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
 import { InfoTooltip } from './InfoTooltip';
+import { ProofSlotsCompact } from './ProofSlotsBar';
 import type { PersonAssessment } from './Step3InspectEvidence';
 
 interface Props {
@@ -189,6 +190,28 @@ export const Step4Dossier: React.FC<Props> = ({
             .join('\n');
       }
       setReasoning(text);
+    } catch (e: any) {
+      setFeedback({ ok: false, msg: e.message });
+    } finally {
+      setDrafting(false);
+    }
+  };
+
+  const handleEngineDraft = async () => {
+    const hid = safetyCheck?.engine_verification?.matched_hypothesis_id;
+    if (!hid) return;
+    setDrafting(true);
+    setFeedback(null);
+    try {
+      const isAcc = safetyCheck?.engine_verification?.status === 'accusable';
+      const res = await api.getEngineReasoning(dataset, hid, !isAcc);
+      setReasoning(res.reasoning);
+      if (res.entry_numbers.length > 0 && txList.length === 0) {
+        setTxInput(res.entry_numbers.join(', '));
+      }
+      if (res.document_ids.length > 0 && docList.length === 0) {
+        setDocInput(res.document_ids.join(', '));
+      }
     } catch (e: any) {
       setFeedback({ ok: false, msg: e.message });
     } finally {
@@ -743,18 +766,30 @@ export const Step4Dossier: React.FC<Props> = ({
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-semibold text-stone-800">
                   Written Reasoning (50–4,000 chars)
                 </label>
-                <button
-                  type="button"
-                  disabled={!selectedPerson || drafting}
-                  onClick={handleSuggestDraft}
-                  className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-900 disabled:opacity-40"
-                >
-                  <Sparkles className="h-3 w-3" /> {drafting ? 'Drafting...' : 'Auto-Draft from Evidence'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {safetyCheck?.engine_verification?.matched_hypothesis_id && (
+                    <button
+                      type="button"
+                      disabled={drafting}
+                      onClick={handleEngineDraft}
+                      className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-900 disabled:opacity-40"
+                    >
+                      <ShieldCheck className="h-3 w-3" /> 5-Slot Engine Draft
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!selectedPerson || drafting}
+                    onClick={handleSuggestDraft}
+                    className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:border-stone-900 disabled:opacity-40"
+                  >
+                    <Sparkles className="h-3 w-3" /> {drafting ? 'Drafting...' : 'Auto-Draft from Evidence'}
+                  </button>
+                </div>
               </div>
               <textarea
                 rows={7}
@@ -840,6 +875,22 @@ export const Step4Dossier: React.FC<Props> = ({
                         <li key={i}>• {b}</li>
                       ))}
                     </ul>
+                  )}
+
+                  {safetyCheck.engine_verification?.available && (
+                    <div className="rounded-md border border-stone-200/80 bg-white/85 px-2.5 py-2 text-[11px] text-stone-700 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-stone-800">5-Slot Proof Engine Gate</span>
+                        <ProofSlotsCompact
+                          slots={safetyCheck.engine_verification.slots}
+                          vetoes={safetyCheck.engine_verification.vetoes.length}
+                          status={safetyCheck.engine_verification.status}
+                        />
+                      </div>
+                      <p className="leading-relaxed text-stone-600">
+                        {safetyCheck.engine_verification.summary}
+                      </p>
+                    </div>
                   )}
 
                   {safetyCheck.warnings.length > 0 && (

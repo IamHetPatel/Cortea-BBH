@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend import het_engine
 from backend.config import settings
 from backend.dataset_loader import DatasetStore
 from backend.evidence_analyzer import EvidenceAnalyzer
@@ -21,13 +22,13 @@ from backend.voi_ranker import apply_adaptive_voi_ranking
 
 app = FastAPI(
     title="ForensicPulse — Audit Clue Investigation Workbench",
-    version="1.0.0",
-    description="High-precision forensic audit workbench for Cortea Audit Clue (scales to 1M+ ledger rows).",
+    version="1.1.0",
+    description="High-precision forensic audit workbench combining DuckDB VoI triage with a deterministic 5-slot proof engine and Knowledge Graph.",
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -166,11 +167,17 @@ def sync_dataset(dataset: str, rebuild: bool = False) -> dict[str, Any]:
     else:
         store.connect()
     _LEADS_CACHE.pop(ds, None)
+    engine_ready = False
+    try:
+        engine_ready = het_engine.ensure_engine_db(ds, rebuild=rebuild)
+    except Exception:
+        engine_ready = False
     overview = store.get_company_overview()
     return {
         "sync": dl,
         "elapsed_seconds": round(time.perf_counter() - t0, 2),
         "overview": overview,
+        "engine_ready": engine_ready,
     }
 
 
@@ -291,6 +298,7 @@ def get_pipeline_trace(dataset: str) -> dict[str, Any]:
         "category_posteriors": voi_meta["category_posteriors"],
         "next_recommended_pull": voi_meta["next_recommended_pull"],
         "pending_leads_count": voi_meta["pending_leads_count"],
+        "het_engine": het_engine.get_engine_summary(ds),
     }
 
 
@@ -353,6 +361,7 @@ def list_leads(
                 "uncached_rec_cost": len(uncached_rec),
                 "cached_total_count": len(cached_any),
                 "smoking_guns": lead_sgs,
+                "engine_proof": het_engine.match_lead_proof(ds, lead),
             }
         )
 
@@ -497,6 +506,24 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
     for rel in detail["related_entries"]:
         rel["pbc_cached"] = rel["entry_id"] in cached_tx
 
+    entry_pids = list(
+        dict.fromkeys(
+            pid
+            for pid in (
+                [detail["entry"].get("preparer_id"), detail["entry"].get("approver_id")]
+                + [a.get("person_id") for a in person_attributions]
+                + [p for d in analyzed_docs for p in (d.get("person_ids") or [])]
+            )
+            if isinstance(pid, str) and pid.startswith("p-")
+        )
+    )
+    engine_context = het_engine.get_engine_for_entry(
+        ds,
+        entry_id,
+        person_ids=entry_pids,
+        memo=detail["entry"].get("memo", ""),
+    )
+
     return {
         **detail,
         "pbc_cached": pbc_cached,
@@ -507,6 +534,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         "trap_warnings": traps,
         "person_attributions": person_attributions,
         "evidence_verdict": evidence_verdict,
+        "engine_context": engine_context,
     }
 
 
@@ -567,12 +595,20 @@ def fetch_pbc(dataset: str, body: PBCRequestBody) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    engine_refresh = None
+    if res.get("fetched_from_api"):
+        try:
+            engine_refresh = het_engine.refresh_after_pbc(ds)
+        except Exception:
+            engine_refresh = None
+
     analyzer = EvidenceAnalyzer(store, client)
     graph = analyzer.build_evidence_graph(tx_filter=res["requested_ids"])
     return {
         **res,
         "smoking_guns": graph["smoking_guns"],
         "shared_accounts": graph["shared_accounts"],
+        "engine_refresh": engine_refresh,
     }
 
 
@@ -1039,18 +1075,28 @@ def draft_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
 
 @app.post("/api/datasets/{dataset}/accusations/preflight")
 def preflight_accusation(dataset: str, body: DraftReasoningBody) -> dict[str, Any]:
-    """Run the hard Factual-Contradiction + Keyer-Only + Collusion-Safe pre-submission safety check."""
+    """Run the hard Factual-Contradiction + Keyer-Only + Collusion-Safe + 5-Slot Proof Engine safety check."""
     ds = _validate_dataset(dataset)
     store = _get_store(ds)
     if not store.is_ready():
         raise HTTPException(status_code=404, detail=f"Dataset '{ds}' not downloaded yet.")
     client = _get_client(ds)
     analyzer = EvidenceAnalyzer(store, client)
-    return analyzer.evaluate_accusation_safety(
+    res = analyzer.evaluate_accusation_safety(
         person_id=body.person_id,
         transaction_ids=body.transaction_ids,
         document_ids=body.document_ids,
     )
+    engine_ver = het_engine.verify_accusation_with_engine(ds, body.person_id, body.transaction_ids)
+    res["engine_verification"] = engine_ver
+    if engine_ver.get("status") == "vetoed":
+        veto_reasons = ", ".join(v.get("kind", "veto") for v in (engine_ver.get("vetoes") or [])) or "exculpatory veto"
+        res.setdefault("blockers", []).append(
+            f"5-Slot Proof Engine vetoed this case ({veto_reasons}): an exculpatory explanation blocks accusing."
+        )
+        res["can_auto_accuse"] = False
+        res["verdict"] = "high_false_accusation_risk"
+    return res
 
 
 @app.post("/api/datasets/{dataset}/accusations")
@@ -1463,6 +1509,12 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     except PBCClientError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.payload) from exc
 
+    if pbc_res.get("fetched_from_api"):
+        try:
+            het_engine.refresh_after_pbc(ds)
+        except Exception:
+            pass
+
     # 2. Analyze the newly retrieved documents
     analyzer = EvidenceAnalyzer(store, client)
     det = store.get_entry_detail(target_entry_id)
@@ -1556,6 +1608,85 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
         "proposal": proposal,
         "accusation_result": accusation_result,
     }
+
+
+# ------------------------------------------------------------------
+# Deterministic 5-Slot Proof Engine & Knowledge Graph (`engine/`)
+# ------------------------------------------------------------------
+@app.get("/api/datasets/{dataset}/engine/summary")
+def engine_summary(dataset: str) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    return het_engine.get_engine_summary(ds)
+
+
+@app.get("/api/datasets/{dataset}/engine/hypotheses")
+def engine_hypotheses(
+    dataset: str,
+    status: str = Query("", description="Comma-separated statuses: accusable, open, vetoed"),
+    limit: int = Query(100, ge=1, le=500),
+    include_evidence: bool = False,
+) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    return het_engine.get_engine_hypotheses(ds, status=status, limit=limit, include_evidence=include_evidence)
+
+
+@app.get("/api/datasets/{dataset}/engine/hypotheses/{hypothesis_id}")
+def engine_hypothesis_detail(dataset: str, hypothesis_id: int) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    detail = het_engine.get_engine_hypothesis_detail(ds, hypothesis_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail=f"Engine hypothesis {hypothesis_id} not found for '{ds}'")
+    return detail
+
+
+@app.post("/api/datasets/{dataset}/engine/hypotheses/{hypothesis_id}/reasoning")
+def engine_hypothesis_reasoning(
+    dataset: str,
+    hypothesis_id: int,
+    draft: bool = Query(False, description="Allow drafting even before all 5 proof slots are filled"),
+) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    try:
+        return het_engine.write_engine_reasoning(ds, hypothesis_id, draft=draft)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Engine hypothesis {hypothesis_id} not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/datasets/{dataset}/engine/plan")
+def engine_plan(dataset: str, n: int = Query(15, ge=1, le=100)) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    client = _get_client(ds)
+    return het_engine.get_engine_plan(ds, n=n, cached_tx=client.get_cached_tx_ids())
+
+
+@app.get("/api/datasets/{dataset}/engine/kg/collisions")
+def engine_kg_collisions(
+    dataset: str,
+    person_id: str = Query("", description="Optional staff person_id filter"),
+    limit: int = Query(20, ge=1, le=100),
+    doc_only: bool = False,
+) -> dict[str, Any]:
+    ds = _validate_dataset(dataset)
+    return het_engine.get_engine_kg_collisions(
+        ds,
+        person_id=person_id or None,
+        limit=limit,
+        doc_only=doc_only,
+    )
+
+
+@app.post("/api/datasets/{dataset}/engine/refresh")
+def engine_refresh(dataset: str, rebuild: bool = False) -> dict[str, Any]:
+    """Refresh (or rebuild) Het's deterministic SQLite proof engine & Knowledge Graph locally (0 API units)."""
+    ds = _validate_dataset(dataset)
+    if rebuild:
+        ok = het_engine.ensure_engine_db(ds, rebuild=True)
+        return {"ready": ok, "dataset": ds, "summary": het_engine.get_engine_summary(ds)}
+    return het_engine.refresh_after_pbc(ds)
 
 
 # ------------------------------------------------------------------

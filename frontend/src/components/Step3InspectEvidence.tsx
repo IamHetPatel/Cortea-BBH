@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileCode2,
   FileText,
+  GitBranch,
   Pin,
   ShieldCheck,
   Sparkles,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { DatasetName, EntryDetail, EvidenceCheck, Lead, PBCDocument, StaffMember } from '../types';
+import { ProofSlotsCompact, ProofSlotsInteractive } from './ProofSlotsBar';
 
 export interface PersonAssessment {
   person_id: string;
@@ -77,6 +79,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const [railTab, setRailTab] = useState<'docs' | 'people'>('docs');
   const [activeCheck, setActiveCheck] = useState<EvidenceCheck | null>(null);
   const [showLines, setShowLines] = useState(false);
+  const [showEnginePanel, setShowEnginePanel] = useState(false);
   const [analyzingDoc, setAnalyzingDoc] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [htmlSrcDoc, setHtmlSrcDoc] = useState<string | null>(null);
@@ -458,6 +461,116 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           )}
         </section>
       )}
+
+      {/* Deterministic 5-Slot Proof Engine & Knowledge Graph Verification Strip (Collapsible, zero clutter) */}
+      {detail.engine_context?.ready &&
+        (detail.engine_context.hypotheses.length > 0 || detail.engine_context.kg_collisions.length > 0) && (
+          <section className="rounded-xl border border-stone-200 bg-white px-4 py-3 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setShowEnginePanel((v) => !v)}
+              className="flex w-full flex-wrap items-center justify-between gap-2 text-left"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-stone-900">
+                  Deterministic 5-Slot Proof Engine
+                </span>
+                {detail.engine_context.hypotheses[0] && (
+                  <ProofSlotsCompact
+                    slots={detail.engine_context.hypotheses[0].slots}
+                    vetoes={detail.engine_context.hypotheses[0].vetoes}
+                    status={detail.engine_context.hypotheses[0].status}
+                  />
+                )}
+                {detail.engine_context.hypotheses[0]?.person?.name && (
+                  <span className="text-xs text-stone-600">
+                    {detail.engine_context.hypotheses[0].person.name}{' '}
+                    <span className="font-mono text-[11px] text-stone-400">
+                      ({detail.engine_context.hypotheses[0].act})
+                    </span>
+                  </span>
+                )}
+                {detail.engine_context.kg_collisions.length > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-800">
+                    <GitBranch className="h-3 w-3" />
+                    {detail.engine_context.kg_collisions.length} KG{' '}
+                    {detail.engine_context.kg_collisions.length === 1 ? 'collision' : 'collisions'}
+                  </span>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-stone-500">
+                {showEnginePanel ? 'Hide details' : 'Inspect S1–S5 & KG'}
+                {showEnginePanel ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </span>
+            </button>
+
+            {showEnginePanel && (
+              <div className="space-y-3 border-t border-stone-100 pt-3">
+                {detail.engine_context.hypotheses.slice(0, 3).map((hyp) => (
+                  <div key={hyp.id} className="rounded-lg border border-stone-200/80 bg-stone-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-stone-900">
+                          {hyp.person?.name || hyp.person?.id || 'Unattributed'}
+                        </span>
+                        {hyp.person?.title && <span className="text-stone-500">{hyp.person.title}</span>}
+                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-stone-600 border border-stone-200">
+                          {hyp.act}
+                          {hyp.party ? ` · ${hyp.party}` : ''}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[11px] text-stone-600 tabular-nums">
+                        {hyp.score_db > 0 ? '+' : ''}
+                        {hyp.score_db.toFixed(1)} dB · {Math.round(hyp.probability * 100)}% ·{' '}
+                        <strong className="uppercase">{hyp.status}</strong>
+                      </span>
+                    </div>
+
+                    <ProofSlotsInteractive
+                      slots={hyp.slots}
+                      slotDetails={hyp.slot_details}
+                      vetoDetails={hyp.veto_details}
+                      onSelectDocument={(docId) => {
+                        const found = detail.documents.find((d) => d.document_id === docId);
+                        if (found) {
+                          setSelectedDoc(found);
+                          onSelectDoc?.(found.document_id);
+                        }
+                      }}
+                      onSelectEntry={(eid) => {
+                        if (eid !== detail.entry.entry_id) onSwitchEntry(eid);
+                      }}
+                    />
+                  </div>
+                ))}
+
+                {detail.engine_context.kg_collisions.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold tracking-wide text-stone-500 uppercase">
+                      Knowledge Graph Collisions (Shared Bank Accounts / Addresses)
+                    </div>
+                    {detail.engine_context.kg_collisions.slice(0, 4).map((c, idx) => (
+                      <div
+                        key={`${c.key.id}-${idx}`}
+                        className="rounded-lg border border-rose-200/70 bg-rose-50/40 px-3 py-2 text-xs text-stone-700 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-rose-950">
+                            [{c.kind}] {c.key.label}
+                          </span>
+                          <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-stone-600 border border-rose-200">
+                            {c.strength} · score {c.score}
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-stone-700">{c.summary}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
 
       {/* Spacious 2-Column Workspace */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">

@@ -6,6 +6,7 @@ ForensicPulse is an interactive forensic audit workbench built around the three 
 
 > For agent instructions, architectural conventions, and user taste guidelines, see [AGENTS.md](./AGENTS.md).
 > For the complete forensic methodology, see [FORENSIC_PLAYBOOK.md](./FORENSIC_PLAYBOOK.md).
+> For the deterministic 5-slot proof engine contract and anti-overfitting rules, see [ENGINE.md](./ENGINE.md) and [SECURITY.md](./SECURITY.md).
 
 ---
 
@@ -15,19 +16,24 @@ ForensicPulse is an interactive forensic audit workbench built around the three 
    - Screens `107,930` raw lines (`45,165` journal entries) into `83` prioritized leads in `~0.44s` at **0 metered units** (`1,300:1` compression), scaling to 1M+ rows.
    - Combines relational SQL tests, dynamic policy-cliff parsing (`POL-EXP.html`, `authority_matrix/all.csv`), **MDL-Lite account-pair surprise** (`−log₂ P(account pair | source, preparer)`), **within-supplier payment lag baselines**, **exclusive-preparer unlisted wire detection**, **covenant ratio headroom**, and **entity-level multi-detector fusion**.
 
-2. **Adaptive Empirical-Bayes VoI Request Optimizer (`backend/voi_ranker.py`)**
+2. **Deterministic 5-Slot Proof Engine, Final-Only Detectors & Knowledge Graph (`engine/` + `backend/het_engine.py`)**
+   - Stdlib-only forensic proof engine integrated in-process (`ENGINE.md` Option B) with bidirectional zero-cost PBC cache sync (`data/<ds>/pbc/` ↔ `pbc_cache.db`).
+   - Enforces **5 proof slots (`S1` Acted · `S2` Benefit/Control · `S3` Contradiction · `S4` Innocents Tested · `S5` Citable)** + exculpatory **Vetoes** (declared interest, reversed duplicate, covering delegation, documented bank change) that hard-block false accusations in preflight.
+   - Adds **8 Final-only scheme detectors** (`engine/detect_more.py`: threshold splits, price drift, costs booked as assets, unexplained asset reliefs, round-trip payments, purchase cut-off, reciprocal approvals, out-of-scope delegations), a **Knowledge Graph (`engine/kg.py`)** surfacing shared bank accounts/addresses with field provenance, a deterministic slot-filling **Request Planner (`engine/planner.py`)**, and optional **Aikido Zen** runtime firewall (`engine/secure.py`).
+
+3. **Adaptive Empirical-Bayes VoI Request Optimizer (`backend/voi_ranker.py`)**
    - Enforces the **1-Unit Probe Rule** (1 diagnostic entry per entity cluster first), propagates entity/culprit resolutions across sibling leads, and updates per-category `Beta(5, 5)` precision posteriors online to minimize metered units per culprit (`5/6` Practice culprits in **7 units**, `6/6` in **11 units**; `-68%` units on 20-FP unseen Final stress tests).
 
-3. **Glass-Box Evidence Engine & Guilty-vs-Innocent Attribution (`backend/evidence_analyzer.py`)**
+4. **Glass-Box Evidence Engine & Guilty-vs-Innocent Attribution (`backend/evidence_analyzer.py`)**
    - Automated cross-document smoking guns: `payroll_account_match`, `employee_home_address_match` (weighted Fellegi-Sunter address matching), `payee_address_mismatch`, `spoofed_approval_override`, `receipt_overstatement`, and `registry_employee_match`.
-   - Separates **Strong Suspects (Benefit + Knowledge)** from **Keyer Only — Likely Innocent** clerks, and renders an explicit exculpatory verdict checklist (`Likely Not Fraud` vs `Fraud Indicated`) so innocent look-alikes are cleared rather than wrongly accused.
+   - Separates **Strong Suspects (Benefit + Knowledge)** from **Keyer Only — Likely Innocent** clerks, and renders an explicit exculpatory verdict checklist (`Likely Not Fraud` vs `Fraud Indicated`) alongside Het's `S1`–`S5` proof slots and KG collisions.
 
-4. **Calm 4-Stage URL-Routed Workbench + Dev Pipeline Inspector (`frontend/`)**
-   - **Stage 1 — Leads (`/:dataset/leads`)**: Goal-focused queue, contextual spotlight banner, `To Review | Fraud Leads | Cleared | All` tabs, inline expandable rows, and strict API-only `Confirmed` badges with hover tooltips.
+5. **Calm 4-Stage URL-Routed Workbench + Dev Pipeline & Proof Inspector (`frontend/`)**
+   - **Stage 1 — Leads (`/:dataset/leads`)**: Goal-focused queue with inline `S1`–`S5` proof badges on engine-verified cases, `To Review | Fraud Leads | Cleared | All` tabs, inline expandable rows, and strict API-only `Confirmed` badges with hover tooltips.
    - **Stage 2 — Request (`/:dataset/request`)**: Focused 1-unit request confirmation gate with zero-cost disclosure/delegation checks and collapsible cluster entry picker.
-   - **Stage 3 — Inspect (`/:dataset/inspect/:entryId`)**: Compact verdict strip with clickable check pills that jump directly to the cited source document, tabbed `Documents | People & Entry` rail, and distraction-free Original/Text/AI viewer.
-   - **Stage 4 — Dossiers (`/:dataset/dossier`)**: Conclusion → Source presentation cards, transparent **False Accusations** & **Withdrawn** breakdowns, and Draft Verdict builder.
-   - **Top-Right `⋮` Menu**: Houses `Ledger Explorer`, `Company Records`, `Ledger Statistics`, and **Dev Pipeline Inspector** (`?drawer=dev`) showing live per-detector timing, scanned rows, hit counts, fusion stats, and Empirical-Bayes posteriors.
+   - **Stage 3 — Inspect (`/:dataset/inspect/:entryId`)**: Compact verdict strip, collapsible **Deterministic 5-Slot Proof Engine & KG** panel with clickable `S1`–`S5` citations, tabbed `Documents | People & Entry` rail, and distraction-free Original/Text/AI viewer.
+   - **Stage 4 — Dossiers (`/:dataset/dossier`)**: Conclusion → Source presentation cards, transparent **False Accusations** & **Withdrawn** breakdowns, and Draft Verdict builder with dual Safety Gate + 1-click **5-Slot Engine Draft**.
+   - **Top-Right `⋮` Menu & `⌘K` Command Palette**: Houses `Ledger Explorer`, `Company Records`, `Ledger Statistics`, `Autonomy Settings`, 3-tab **Pipeline & 5-Slot Proof Inspector** (`DuckDB 20` | `5-Slot Engine & KG` | `Engine Planner`), **Guided 2-Min Demo**, and **Presentation Mode (118% zoom)**.
 
 ---
 
@@ -59,12 +65,19 @@ Open **http://127.0.0.1:8000** in your browser.
 cd frontend && npm run build
 ```
 
-### 3. Run Backend & Playwright Golden Tests
+### 3. Run Engine, Backend & Playwright Tests
 ```bash
-# Backend SOTA attribution, verdict, MDL-Lite & cold-start VoI suite (8 tests)
+# Deterministic 5-slot engine eval suite (427 unit tests + 11 planted-innocent groups + 6/6 practice + label synonyms)
+python3 eval/run_all.py
+
+# FastAPI + Het engine integration suite (0 API calls)
+PYTHONPATH=. .venv/bin/python -m unittest tests/test_het_backend_integration.py -v
+
+# Backend regression & SOTA suites (0 API calls)
+PYTHONPATH=. .venv/bin/python -m unittest tests/test_regression_suite.py -v
 PYTHONPATH=. .venv/bin/python tests/test_sota_upgrades.py
 
-# Playwright golden screenshot & browser-history regression suite (7 tests)
+# Playwright golden screenshot & browser-history regression suite (8 tests)
 cd frontend && npm run test:golden
 ```
 

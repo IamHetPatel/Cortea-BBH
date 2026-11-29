@@ -4,12 +4,22 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  GitBranch,
+  ListChecks,
   RefreshCw,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { api } from '../api';
 import { CATEGORY_LABELS } from '../leadFormatter';
-import type { DatasetName, PipelineTrace } from '../types';
+import type {
+  DatasetName,
+  EngineHypothesis,
+  EngineKGCollision,
+  EnginePlanRow,
+  PipelineTrace,
+} from '../types';
+import { ProofSlotsCompact, ProofSlotsInteractive } from './ProofSlotsBar';
 
 interface Props {
   dataset: DatasetName;
@@ -18,6 +28,8 @@ interface Props {
   onInspectEntry: (entryId: string) => void;
 }
 
+type DrawerTab = 'duckdb' | 'proof_engine' | 'planner';
+type HypFilter = 'all' | 'accusable' | 'open' | 'vetoed';
 type HitFilter = 'all' | 'hits' | 'zero';
 type SortMode = 'order' | 'hits' | 'ms';
 
@@ -26,7 +38,13 @@ const fmtMoney = (n: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n || 0);
 
 export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onInspectEntry }) => {
+  const [tab, setTab] = useState<DrawerTab>('duckdb');
   const [trace, setTrace] = useState<PipelineTrace | null>(null);
+  const [hyps, setHyps] = useState<EngineHypothesis[]>([]);
+  const [kgCollisions, setKgCollisions] = useState<EngineKGCollision[]>([]);
+  const [planRows, setPlanRows] = useState<EnginePlanRow[]>([]);
+  const [hypFilter, setHypFilter] = useState<HypFilter>('accusable');
+  const [expandedHypId, setExpandedHypId] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<HitFilter>('all');
@@ -36,9 +54,18 @@ export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onI
   const loadTrace = () => {
     setLoading(true);
     setError(null);
-    api
-      .getPipeline(dataset)
-      .then((res) => setTrace(res))
+    Promise.all([
+      api.getPipeline(dataset),
+      api.getEngineHypotheses(dataset, { limit: 100 }).catch(() => null),
+      api.getEngineKGCollisions(dataset, { limit: 25 }).catch(() => null),
+      api.getEnginePlan(dataset, 20).catch(() => null),
+    ])
+      .then(([pipeRes, hypRes, kgRes, planRes]) => {
+        setTrace(pipeRes);
+        setHyps(hypRes?.hypotheses || []);
+        setKgCollisions(kgRes?.collisions || []);
+        setPlanRows(planRes?.plan || []);
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   };
@@ -77,9 +104,15 @@ export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onI
       });
   }, [trace, filter, sortMode]);
 
+  const visibleHyps = useMemo(() => {
+    if (hypFilter === 'all') return hyps;
+    return hyps.filter((h) => h.status === hypFilter);
+  }, [hyps, hypFilter]);
+
   if (!open) return null;
 
   const f = trace?.funnel;
+  const het = trace?.het_engine;
 
   return (
     <div
@@ -141,10 +174,56 @@ export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onI
 
           {loading && !trace ? (
             <div className="py-16 text-center text-sm text-stone-500">
-              Running all 20 DuckDB detectors with live timing...
+              Running DuckDB detectors &amp; loading 5-Slot Proof Engine...
             </div>
           ) : trace && f ? (
             <>
+              {/* Clean Engine View Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTab('duckdb')}
+                    className={`rounded-md px-3 py-1.5 font-medium transition ${
+                      tab === 'duckdb' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    DuckDB Pipeline ({trace.detectors.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('proof_engine')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                      tab === 'proof_engine' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    5-Slot Proof Engine &amp; KG
+                    {het?.ready && (
+                      <span
+                        className={`rounded px-1.5 py-0.2 font-mono text-[10px] ${
+                          tab === 'proof_engine' ? 'bg-white/20 text-white' : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {het.accusable_count} accusable
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('planner')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                      tab === 'planner' ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <ListChecks className="h-3.5 w-3.5" />
+                    Engine Planner ({planRows.length})
+                  </button>
+                </div>
+              </div>
+
+              {tab === 'duckdb' && (
+                <>
               {/* 1. Data Reduction Funnel */}
               <section className="rounded-xl border border-stone-200 bg-white p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -431,6 +510,286 @@ export const DevPipelineDrawer: React.FC<Props> = ({ dataset, open, onClose, onI
                   </div>
                 </section>
               </div>
+                </>
+              )}
+
+              {tab === 'proof_engine' && (
+                <div className="space-y-5">
+                  {/* Het Engine KPI Strip */}
+                  <section className="rounded-xl border border-stone-200 bg-white p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold tracking-wide text-stone-500 uppercase">
+                          Deterministic 5-Slot Proof Engine (`engine/`)
+                        </div>
+                        <p className="mt-0.5 text-xs text-stone-500">
+                          Zero LLM in detection, scoring, planning, or gating. Accusable requires all 5 slots (S1–S5) filled and 0 vetoes.
+                        </p>
+                      </div>
+                      <span className="font-mono text-xs text-stone-500 tabular-nums">
+                        {het?.ready ? `${fmtInt(het.documents_held)} docs held · ${het.kg_collisions_count} KG collisions` : 'Not indexed yet'}
+                      </span>
+                    </div>
+
+                    {het?.ready && (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        {[
+                          { label: 'Accusable (5/5)', val: het.accusable_count, tone: 'bg-rose-50 border-rose-200 text-rose-900' },
+                          { label: 'Open Hypotheses', val: het.open_count, tone: 'bg-stone-50 border-stone-200 text-stone-900' },
+                          { label: 'Vetoed (Protected)', val: het.vetoed_count, tone: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+                          { label: 'KG Collisions', val: het.kg_collisions_count, tone: 'bg-amber-50 border-amber-200 text-amber-900' },
+                        ].map((k) => (
+                          <div key={k.label} className={`rounded-lg border px-3 py-2.5 ${k.tone}`}>
+                            <div className="text-[11px] font-medium opacity-75">{k.label}</div>
+                            <div className="mt-0.5 font-mono text-lg font-semibold tabular-nums">{k.val}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Ranked Hypotheses with S1..S5 Slots */}
+                  <section className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1 rounded-lg border border-stone-200 bg-white p-0.5 text-xs">
+                        {(
+                          [
+                            ['accusable', `Accusable (${hyps.filter((h) => h.status === 'accusable').length})`],
+                            ['vetoed', `Vetoed (${hyps.filter((h) => h.status === 'vetoed').length})`],
+                            ['open', `Open (${hyps.filter((h) => h.status === 'open').length})`],
+                            ['all', `All (${hyps.length})`],
+                          ] as [HypFilter, string][]
+                        ).map(([k, label]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => setHypFilter(k)}
+                            className={`rounded-md px-2.5 py-1 font-medium transition ${
+                              hypFilter === k ? 'bg-stone-900 text-white' : 'text-stone-600 hover:text-stone-900'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="overflow-hidden rounded-xl border border-stone-200 bg-white divide-y divide-stone-100">
+                      {visibleHyps.length === 0 ? (
+                        <div className="py-10 text-center text-xs text-stone-500">
+                          No hypotheses in this filter.
+                        </div>
+                      ) : (
+                        visibleHyps.slice(0, 40).map((h) => {
+                          const exp = expandedHypId === h.id;
+                          return (
+                            <div key={h.id} className="transition hover:bg-stone-50/60">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedHypId(exp ? null : h.id)}
+                                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-semibold text-xs text-stone-900">
+                                      {h.person?.name || h.person?.id || 'Placeholder'}
+                                    </span>
+                                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
+                                      {h.act}
+                                    </span>
+                                    {h.party && (
+                                      <span className="truncate text-[11px] text-stone-500">{h.party}</span>
+                                    )}
+                                  </div>
+                                  {h.person?.title && (
+                                    <div className="mt-0.5 text-[11px] text-stone-400">{h.person.title}</div>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-3">
+                                  <ProofSlotsCompact slots={h.slots} vetoes={h.vetoes} status={h.status} />
+                                  <span className="w-16 text-right font-mono text-[11px] text-stone-600 tabular-nums">
+                                    {h.score_db > 0 ? '+' : ''}
+                                    {h.score_db.toFixed(1)} dB
+                                  </span>
+                                  <span className="text-stone-300">
+                                    {exp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                                  </span>
+                                </div>
+                              </button>
+
+                              {exp && (
+                                <div className="border-t border-stone-100 bg-stone-50/70 px-4 py-3 space-y-2.5">
+                                  <ProofSlotsInteractive
+                                    slots={h.slots}
+                                    slotDetails={h.slot_details}
+                                    vetoDetails={h.veto_details}
+                                    onSelectEntry={(eid) => {
+                                      onClose();
+                                      onInspectEntry(eid);
+                                    }}
+                                  />
+                                  {h.entry_numbers.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                                      <span className="text-stone-500">Cited entries:</span>
+                                      {h.entry_numbers.slice(0, 6).map((eid) => (
+                                        <button
+                                          key={eid}
+                                          type="button"
+                                          onClick={() => {
+                                            onClose();
+                                            onInspectEntry(eid);
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-2 py-0.5 font-mono text-[11px] text-stone-700 hover:border-stone-900"
+                                        >
+                                          {eid} <ArrowRight className="h-2.5 w-2.5" />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Knowledge Graph Collisions */}
+                  <section className="rounded-xl border border-stone-200 bg-white p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-stone-600 uppercase">
+                        <GitBranch className="h-3.5 w-3.5 text-rose-700" />
+                        Knowledge Graph Collisions ({kgCollisions.length})
+                      </div>
+                      <span className="font-mono text-[11px] text-stone-400">
+                        Shared bank accounts &amp; addresses with field provenance
+                      </span>
+                    </div>
+                    {kgCollisions.length === 0 ? (
+                      <div className="text-xs text-stone-500">No shared-entity collisions in held documents yet.</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {kgCollisions.map((c, idx) => (
+                          <div
+                            key={`${c.key.id}-${idx}`}
+                            className="rounded-lg border border-stone-200 bg-stone-50/70 p-3 text-xs space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-stone-900">
+                                {c.key.label}{' '}
+                                <span className="ml-1 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] font-normal text-stone-600 border border-stone-200">
+                                  {c.kind} · {c.strength}
+                                </span>
+                              </span>
+                              <span className="font-mono text-[11px] text-stone-500">score {c.score}</span>
+                            </div>
+                            <p className="text-stone-700 leading-relaxed">{c.summary}</p>
+                            {c.entries.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {c.entries.slice(0, 5).map((eid) => (
+                                  <button
+                                    key={eid}
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onInspectEntry(eid);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-stone-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-stone-700 hover:border-stone-900"
+                                  >
+                                    {eid} <ArrowRight className="h-2.5 w-2.5" />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* 8 Final-Only Scheme Detectors (`engine/detect_more.py`) */}
+                  {het?.final_only_detectors && het.final_only_detectors.length > 0 && (
+                    <section className="rounded-xl border border-stone-200 bg-white p-4 space-y-2.5">
+                      <div className="text-xs font-semibold tracking-wide text-stone-500 uppercase">
+                        8 Final-Only Scheme Detectors (`engine/detect_more.py`, Active for Unseen Final)
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {het.final_only_detectors.map((d) => (
+                          <div key={d.name} className="rounded-lg border border-stone-100 bg-stone-50/70 px-3 py-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-stone-800">{d.label}</span>
+                              <span className="font-mono text-[10px] text-stone-400">{d.name}</span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-stone-500">{d.desc}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              )}
+
+              {tab === 'planner' && (
+                <section className="space-y-3">
+                  <div className="rounded-xl border border-stone-200 bg-white p-4">
+                    <div className="text-xs font-semibold tracking-wide text-stone-500 uppercase">
+                      Deterministic Slot-Filling Request Planner (`engine/planner.py`)
+                    </div>
+                    <p className="mt-1 text-xs text-stone-500">
+                      Picks the cheapest unheld 1-unit entry whose documents fill the next empty proof slot (S1–S5), capping spend at 4u/hypothesis and 6u/person, and stopping once accusable or vetoed.
+                    </p>
+                  </div>
+
+                  <div className="overflow-hidden rounded-xl border border-stone-200 bg-white divide-y divide-stone-100">
+                    {planRows.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-stone-500">
+                        No open slot-filling requests recommended right now.
+                      </div>
+                    ) : (
+                      planRows.map((row, idx) => (
+                        <div
+                          key={`${row.entry_number}-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs hover:bg-stone-50/60"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-stone-900">{row.entry_number}</span>
+                              <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                                Target {row.slot}
+                              </span>
+                              <span className="font-medium text-stone-800">
+                                {row.person?.name || row.party || `Hypothesis #${row.hypothesis_id}`}
+                              </span>
+                              {row.pbc_cached && (
+                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                  Cached (0u)
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-500">{row.reason}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="font-mono text-[11px] text-stone-500 tabular-nums">
+                              score {Number(row.score).toFixed(2)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onInspectEntry(row.entry_number);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-1 font-mono text-[11px] text-stone-700 hover:border-stone-900 hover:bg-white"
+                            >
+                              Inspect <ArrowRight className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </section>
+              )}
             </>
           ) : null}
         </div>

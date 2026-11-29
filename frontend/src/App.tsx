@@ -1,8 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, BookOpen, CloudDownload, Cpu, Database, MoreVertical, SlidersHorizontal } from 'lucide-react';
+import {
+  BarChart3,
+  BookOpen,
+  CloudDownload,
+  Command,
+  Cpu,
+  Database,
+  Monitor,
+  MoreVertical,
+  Play,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { api } from './api';
 import { AutonomySettingsModal } from './components/AutonomySettingsModal';
+import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
+import { GuidedDemoOverlay } from './components/GuidedDemoOverlay';
 import { InfoTooltip } from './components/InfoTooltip';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
@@ -118,6 +131,24 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [guidedDemoOpen, setGuidedDemoOpen] = useState(false);
+  const [presentationMode, setPresentationMode] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.present = presentationMode ? 'true' : 'false';
+  }, [presentationMode]);
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
   const [autonomySettings, setAutonomySettings] = useState<AutonomySettings>(() => {
     try {
       const raw = localStorage.getItem(AUTONOMY_STORAGE_KEY);
@@ -387,7 +418,7 @@ export const App: React.FC = () => {
   const dossiersRoute = makeStepRoute(4, { dossierMode: 'dossier', leadId: null, directEntryId: null });
 
   return (
-    <div className="min-h-screen bg-[#FAFAF9] text-stone-900">
+    <div className="min-h-screen text-stone-900">
       {/* Calm, Minimal Header */}
       <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-4 px-5">
@@ -396,7 +427,7 @@ export const App: React.FC = () => {
             <a
               href={buildUrl(homeRoute)}
               onClick={handleSpaLink(homeRoute)}
-              className="text-sm font-semibold tracking-tight text-stone-900"
+              className="font-editorial text-[1.15rem] font-medium tracking-tight text-stone-900"
             >
               ForensicPulse
             </a>
@@ -602,6 +633,69 @@ export const App: React.FC = () => {
                     </div>
                     <span className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white">
                       DEV
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 border-t border-stone-100" />
+
+                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
+                    Shortcuts &amp; Demo
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPaletteOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Command className="h-3.5 w-3.5 text-stone-500" />
+                      <div>
+                        <div className="font-medium text-stone-900">Command Palette</div>
+                        <div className="text-[11px] text-stone-400">Jump to leads, staff &amp; tools</div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
+                      ⌘K
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setGuidedDemoOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <Play className="h-3.5 w-3.5 text-stone-500" />
+                    <div>
+                      <div className="font-medium text-stone-900">Guided 2-Min Demo</div>
+                      <div className="text-[11px] text-stone-400">6-beat walkthrough overlay</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPresentationMode((v) => !v);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Monitor className="h-3.5 w-3.5 text-stone-500" />
+                      <div>
+                        <div className="font-medium text-stone-900">Presentation Mode</div>
+                        <div className="text-[11px] text-stone-400">118% stage-friendly zoom</div>
+                      </div>
+                    </div>
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
+                      {presentationMode ? 'ON' : 'OFF'}
                     </span>
                   </button>
                 </div>
@@ -818,6 +912,50 @@ export const App: React.FC = () => {
         settings={autonomySettings}
         onChange={updateAutonomySettings}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        leads={leads}
+        staffList={staffList}
+        presentationMode={presentationMode}
+        onTogglePresentationMode={() => setPresentationMode((v) => !v)}
+        onStartGuidedDemo={() => setGuidedDemoOpen(true)}
+        onNavigateStep={(targetStep, opts) =>
+          navigate(
+            makeStepRoute(targetStep, {
+              ...(opts?.dossierMode ? { dossierMode: opts.dossierMode } : {}),
+              drawer: null,
+            }),
+          )
+        }
+        onOpenDrawer={(d) => setDrawer(d)}
+        onOpenStats={() => setStatsOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onSelectLead={handleSelectLead}
+        onInspectEntry={(id, leadId) =>
+          navigate(
+            makeStepRoute(3, {
+              leadId: leadId ?? null,
+              inspectEntryId: id,
+              docId: null,
+              drawer: null,
+            }),
+          )
+        }
+      />
+
+      <GuidedDemoOverlay
+        open={guidedDemoOpen}
+        onClose={() => setGuidedDemoOpen(false)}
+        onJumpLeads={() => navigate(makeStepRoute(1, { drawer: null }))}
+        onJumpInspectCulprit={() =>
+          navigate(makeStepRoute(3, { inspectEntryId: 'GJ-2025-0000884', docId: null, drawer: null }))
+        }
+        onJumpPipelineEngine={() => setDrawer('dev')}
+        onJumpDraft={() => navigate(makeStepRoute(4, { dossierMode: 'draft', drawer: null }))}
+        onJumpDossiers={() => navigate(makeStepRoute(4, { dossierMode: 'dossier', drawer: null }))}
       />
     </div>
   );
