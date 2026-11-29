@@ -155,6 +155,9 @@ def api_key() -> str:
 
 def http_transport(model: str, body: dict) -> dict:
     """POST one generateContent request; retry on 429, 5xx and network errors."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", model) or model in (".", ".."):
+        raise LLMError("Invalid model name")
     url = f"{CONFIG['api_base']}/models/{model}:generateContent"
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
                                      headers={"x-goog-api-key": api_key(), "Content-Type": "application/json"})
