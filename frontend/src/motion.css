@@ -173,12 +173,12 @@ html[data-motion="on"] .fp-eff-zoom {
 
 /* Feature 4: Cleared colleague quiet retraction + smooth grid-template-rows expand */
 .fp-cleared-retract {
-  opacity: 0.55;
+  opacity: 0.88;
   transition: opacity var(--fp-dur-eff) ease;
 }
 
 .fp-cleared-retract:hover {
-  opacity: 0.9;
+  opacity: 1;
 }
 
 .fp-cleared-grid {

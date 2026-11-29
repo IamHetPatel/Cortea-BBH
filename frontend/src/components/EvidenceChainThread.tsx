@@ -38,28 +38,24 @@ export const EvidenceChainThread: React.FC<Props> = ({
     visibleDocs.length === 1 ? height / 2 : 20 + (i * (height - 40)) / (visibleDocs.length - 1);
 
   const dimIfOther = (key: string) => {
-    if (!hoveredKey) return cleared ? 0.25 : 1;
-    return hoveredKey === key ? 1 : 0.22;
+    if (!hoveredKey) return 1;
+    return hoveredKey === key ? 1 : 0.35;
   };
 
   return (
     <div
-      className="rounded-lg border border-stone-200 bg-white px-3 py-2.5"
-      style={{
-        opacity: cleared ? 0.45 : 1,
-        transition: motionEnabled ? 'opacity 300ms ease' : undefined,
-      }}
+      className="rounded-lg border border-stone-300 bg-white px-3.5 py-3 shadow-2xs"
       aria-label="Evidence chain thread"
     >
-      <div className="mb-1.5 flex items-center justify-between text-[10px] font-medium tracking-wide text-stone-400 uppercase">
+      <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold tracking-wide text-stone-600 uppercase">
         <span>Evidence Chain</span>
         <span className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-1.5 w-3 rounded-full bg-amber-600" /> Person → Entry
+          <span className="inline-flex items-center gap-1.5 text-amber-800">
+            <span className="h-2 w-3.5 rounded-full bg-amber-700" /> Person → Entry
           </span>
           {visibleDocs.length > 0 && (
-            <span className="inline-flex items-center gap-1">
-              <span className="h-1.5 w-3 rounded-full bg-teal-700" /> Entry → Document
+            <span className="inline-flex items-center gap-1.5 text-teal-800">
+              <span className="h-2 w-3.5 rounded-full bg-teal-700" /> Entry → Document
             </span>
           )}
         </span>
@@ -72,7 +68,7 @@ export const EvidenceChainThread: React.FC<Props> = ({
         role="img"
         aria-label={`Chain from ${personLabel} through ${visibleEntries.length} entries`}
       >
-        {/* Person -> Entry threads (Amber token) */}
+        {/* Person -> Entry threads (Deep Amber token) */}
         {visibleEntries.map((eid, i) => {
           const y2 = entryY(i);
           const key = `entry:${eid}`;
@@ -83,10 +79,10 @@ export const EvidenceChainThread: React.FC<Props> = ({
               key={key}
               d={pathD}
               fill="none"
-              stroke="var(--fp-token-person, #d97706)"
-              strokeWidth={isHov ? 2.6 : 1.5}
+              stroke="#b45309"
+              strokeWidth={isHov ? 3.2 : 2.2}
               strokeLinecap="round"
-              opacity={hoveredKey ? (isHov ? 1 : 0.2) : cleared ? 0.25 : 0.85}
+              opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.5 : 0.95}
               className="fp-thread-path"
               style={
                 {
@@ -99,7 +95,7 @@ export const EvidenceChainThread: React.FC<Props> = ({
           );
         })}
 
-        {/* Entry -> Document threads (Cool teal token) */}
+        {/* Entry -> Document threads (Deep Teal token) */}
         {visibleDocs.map((docLabel, j) => {
           const srcIdx = Math.min(j, visibleEntries.length - 1);
           const y1 = entryY(srcIdx);
@@ -112,10 +108,10 @@ export const EvidenceChainThread: React.FC<Props> = ({
               key={key}
               d={pathD}
               fill="none"
-              stroke="var(--fp-token-doc, #0f766e)"
-              strokeWidth={isHov ? 2.6 : 1.5}
+              stroke="#0f766e"
+              strokeWidth={isHov ? 3.2 : 2.2}
               strokeLinecap="round"
-              opacity={hoveredKey ? (isHov ? 1 : 0.2) : cleared ? 0.25 : 0.85}
+              opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.5 : 0.95}
               className="fp-thread-path"
               style={
                 {
@@ -137,15 +133,15 @@ export const EvidenceChainThread: React.FC<Props> = ({
           <circle
             cx={165}
             cy={personY}
-            r={4.5}
-            fill="var(--fp-token-person, #d97706)"
+            r={5}
+            fill="#b45309"
             className="fp-thread-pin"
           />
           <text
             x={154}
             y={personY + 4}
             textAnchor="end"
-            className="fill-stone-900 text-[11px] font-semibold fp-thread-text"
+            className="fill-stone-900 text-[11.5px] font-semibold fp-thread-text"
             style={{ animationDelay: '60ms' }}
           >
             {personLabel.length > 22 ? `${personLabel.slice(0, 21)}…` : personLabel}
@@ -170,15 +166,15 @@ export const EvidenceChainThread: React.FC<Props> = ({
               <circle
                 cx={265}
                 cy={y}
-                r={4}
-                fill="var(--fp-token-person, #d97706)"
+                r={4.5}
+                fill="#b45309"
                 className="fp-thread-pin"
                 style={{ animationDelay: `${120 + i * 120}ms` }}
               />
               <text
                 x={276}
                 y={y + 4}
-                className="fill-stone-800 font-mono text-[11px] font-medium fp-thread-text"
+                className="fill-stone-900 font-mono text-[11.5px] font-semibold fp-thread-text"
                 style={{ animationDelay: `${180 + i * 120}ms` }}
               >
                 {eid}
@@ -201,15 +197,15 @@ export const EvidenceChainThread: React.FC<Props> = ({
               <circle
                 cx={495}
                 cy={y}
-                r={4}
-                fill="var(--fp-token-doc, #0f766e)"
+                r={4.5}
+                fill="#0f766e"
                 className="fp-thread-pin"
                 style={{ animationDelay: `${260 + j * 120}ms` }}
               />
               <text
                 x={506}
                 y={y + 4}
-                className="fill-teal-900 font-mono text-[10.5px] fp-thread-text"
+                className="fill-teal-950 font-mono text-[11px] font-semibold fp-thread-text"
                 style={{ animationDelay: `${320 + j * 120}ms` }}
               >
                 {docLabel.length > 24 ? `${docLabel.slice(0, 23)}…` : docLabel}
