@@ -1,4 +1,4 @@
-# AGENTS.md — ForensicPulse Working Guide & User Taste Profile
+# AGENTS.md — Vouch Working Guide & User Taste Profile
 
 > **Living Document Rule (Automatic Update):** Keep this file up to date **automatically** after every user-requested design, UX, copy, or behavioral change — record *what* was decided, *why* the user wants it, and any pitfalls learned so future sessions never regress it. Read this at the start of every session before making design, copy, or engineering decisions.
 
@@ -6,7 +6,7 @@
 
 ## 1. Mission & Core Product Goal
 
-**ForensicPulse** is an interactive forensic audit workbench built for **Cortea "Audit Clue: Who Cooked the Books?"** (`https://audit-clue.exe.xyz`).
+**Vouch** is an interactive forensic audit workbench built for **Cortea "Audit Clue: Who Cooked the Books?"** (`https://audit-clue.exe.xyz`).
 
 Every product, UI, and algorithmic decision must directly serve the three official goals:
 1. **Find the people**: Identify who knowingly committed fraud, separate them from innocent employees doing their job, and quantify each scheme (`6` culprits on Practice, `20` on Final).

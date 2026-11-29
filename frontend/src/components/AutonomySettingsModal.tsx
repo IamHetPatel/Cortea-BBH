@@ -75,7 +75,7 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
             <div>
               <h2 className="text-sm font-semibold text-stone-900">Autonomy Settings</h2>
               <p className="text-xs text-stone-500">
-                Choose how much ForensicPulse executes automatically vs. asks you to approve.
+                Choose how much Vouch executes automatically vs. asks you to approve.
               </p>
             </div>
           </div>

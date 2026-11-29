@@ -120,7 +120,7 @@ def test_vonage_client_jwt_and_basic_auth_headers() -> None:
         vonage_api_key="mykey",
         vonage_api_secret="mysecret",
         vonage_whatsapp_from="+491700001111",
-        vonage_email_from="verify@forensicpulse.example",
+        vonage_email_from="verify@vouch.example",
         auth_sandbox_mode=False,
     )
     v_basic = VonageVerifyClient(cfg=basic_cfg, http_client=mock_http)
@@ -138,7 +138,7 @@ def test_vonage_client_jwt_and_basic_auth_headers() -> None:
     em_body = captured[-1]["body"].replace(" ", "")
     assert '"channel":"email"' in em_body
     assert '"to":"auditor@firm.com"' in em_body
-    assert '"from":"verify@forensicpulse.example"' in em_body
+    assert '"from":"verify@vouch.example"' in em_body
 
     # 3. Unconfigured error
     unconf = VonageVerifyClient(cfg=Settings(_env_file=None, auth_sandbox_mode=False))

@@ -1,5 +1,5 @@
 /* =====================================================================
-   ForensicPulse Motion Layer (motion.css)
+   Vouch Motion Layer (motion.css)
    Strict presentation-layer animations.
    Only transform, opacity, clip-path, stroke-dashoffset, grid-template-rows.
    All animations gated by html[data-motion="on"] and prefers-reduced-motion.

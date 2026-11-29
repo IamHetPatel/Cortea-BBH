@@ -29,6 +29,7 @@ import { Step2RequestPBC } from './components/Step2RequestPBC';
 import { Step3InspectEvidence, type PersonAssessment } from './components/Step3InspectEvidence';
 import { Step4Dossier } from './components/Step4Dossier';
 import { UtilityDrawers } from './components/UtilityDrawers';
+import { VouchIcon } from './components/VouchIcon';
 import {
   DEFAULT_INSPECT_ENTRY,
   buildUrl,
@@ -60,9 +61,9 @@ const DEFAULT_AUTONOMY_SETTINGS: AutonomySettings = {
   requireMultiDocForAutoAccuse: true,
 };
 
-const AUTONOMY_STORAGE_KEY = 'forensicpulse_autonomy_settings';
-const HIDE_API_ACCUSATIONS_KEY = 'forensicpulse_hide_api_accusations';
-const BLOCK_API_REQUESTS_KEY = 'forensicpulse_block_api_requests';
+const AUTONOMY_STORAGE_KEY = 'vouch_autonomy_settings';
+const HIDE_API_ACCUSATIONS_KEY = 'vouch_hide_api_accusations';
+const BLOCK_API_REQUESTS_KEY = 'vouch_block_api_requests';
 
 const STEPS: { num: StepNum; label: string }[] = [
   { num: 1, label: 'Leads' },
@@ -206,10 +207,10 @@ export const App: React.FC = () => {
     }
   }, [blockApiRequests]);
 
-  const sessionAccKey = `forensicpulse_session_accusations_${dataset}`;
+  const sessionAccKey = `vouch_session_accusations_${dataset}`;
   const [sessionAccusationIds, setSessionAccusationIds] = useState<string[]>(() => {
     try {
-      const saved = sessionStorage.getItem(`forensicpulse_session_accusations_${dataset}`);
+      const saved = sessionStorage.getItem(`vouch_session_accusations_${dataset}`);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -242,10 +243,10 @@ export const App: React.FC = () => {
     [sessionAccKey],
   );
 
-  const sessionTxKey = `forensicpulse_session_requested_txs_${dataset}`;
+  const sessionTxKey = `vouch_session_requested_txs_${dataset}`;
   const [sessionRequestedTxIds, setSessionRequestedTxIds] = useState<string[]>(() => {
     try {
-      const saved = sessionStorage.getItem(`forensicpulse_session_requested_txs_${dataset}`);
+      const saved = sessionStorage.getItem(`vouch_session_requested_txs_${dataset}`);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -412,7 +413,7 @@ export const App: React.FC = () => {
     return leads.find((l) => l.lead_id === route.leadId) ?? null;
   }, [leads, route.leadId]);
 
-  const storageKey = `forensicpulse_cleared_${dataset}`;
+  const storageKey = `vouch_cleared_${dataset}`;
   const [clearedLeads, setClearedLeads] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -717,9 +718,10 @@ export const App: React.FC = () => {
             <a
               href={buildUrl(homeRoute)}
               onClick={handleSpaLink(homeRoute)}
-              className="font-editorial text-[1.15rem] font-medium tracking-tight text-stone-900"
+              className="inline-flex items-center gap-2 font-editorial text-[1.2rem] font-medium tracking-tight text-stone-900"
             >
-              ForensicPulse
+              <VouchIcon className="h-6 w-6 shrink-0" />
+              <span>Vouch</span>
             </a>
             <div className="flex rounded-md border border-stone-200 bg-stone-50 p-0.5 text-xs">
               {(['practice', 'final'] as DatasetName[]).map((ds) => {

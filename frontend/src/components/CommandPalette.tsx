@@ -34,7 +34,7 @@ interface Props {
   onInspectEntry: (entryId: string, leadId?: string | null) => void;
 }
 
-/** Lightweight keyboard command palette (⌘K / Ctrl+K) adapted from Dev's editorial UI into ForensicPulse. */
+/** Lightweight keyboard command palette (⌘K / Ctrl+K) adapted from Dev's editorial UI into Vouch. */
 export const CommandPalette: React.FC<Props> = ({
   open,
   onClose,

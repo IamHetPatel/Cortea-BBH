@@ -1,8 +1,8 @@
-# ForensicPulse — Audit Clue Forensic Investigation Workbench
+# Vouch — Audit Clue Forensic Investigation Workbench
 
 Built for the **Cortea "Audit Clue: Who Cooked the Books?"** challenge at Tech: Europe Hackathon Berlin 2026.
 
-ForensicPulse is an interactive forensic audit workbench built around the three core audit goals: **find the people behind the fraud, prove it from source documents, and ask for as few metered document requests as possible** — scaling cleanly to **1M+ ledger rows** at zero upfront PBC cost.
+Vouch is an interactive forensic audit workbench built around the three core audit goals: **find the people behind the fraud, prove it from source documents, and ask for as few metered document requests as possible** — scaling cleanly to **1M+ ledger rows** at zero upfront PBC cost.
 
 > For agent instructions, architectural conventions, and user taste guidelines, see [AGENTS.md](./AGENTS.md).
 > For the complete forensic methodology, see [FORENSIC_PLAYBOOK.md](./FORENSIC_PLAYBOOK.md).

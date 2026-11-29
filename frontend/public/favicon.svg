@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Vouch App Icon: Deep warm charcoal (#1C1917) rounded-square background -->
+  <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="#1C1917"/>
+
+  <!-- Primary architectural "V" mark in crisp warm ivory (#FAFAF9) -->
+  <path fill="#FAFAF9" d="
+    M 112 150
+    L 184 150
+    L 243 292
+    L 299 194
+    L 340.7 217.8
+    L 240 394
+    Z
+  "/>
+
+  <!-- Frontend Tailwind v4 emerald-700 (#007A55) upward verification stroke / folded ledger corner -->
+  <path fill="#007A55" d="
+    M 304.5 184.4
+    L 344.7 114
+    L 400 114
+    L 346.2 208.2
+    Z
+  "/>
+</svg>

@@ -2,7 +2,7 @@
 
 Designed to guard detection quality, PBC unit efficiency, guilty-vs-innocent precision,
 zero-overfitting generalization, API contracts, and DuckDB concurrency when merging
-multiple versions/branches of ForensicPulse.
+multiple versions/branches of Vouch.
 
 Properties:
   - 0 live API calls / 0 metered PBC units spent (uses isolated temp copy of ledger.duckdb

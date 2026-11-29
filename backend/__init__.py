@@ -1,1 +1,1 @@
-"""ForensicPulse backend package."""
+"""Vouch backend package."""

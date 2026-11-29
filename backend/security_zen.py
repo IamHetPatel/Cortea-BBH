@@ -1,4 +1,4 @@
-"""Aikido Zen runtime in-app firewall integration for ForensicPulse FastAPI backend.
+"""Aikido Zen runtime in-app firewall integration for Vouch FastAPI backend.
 
 Mirrors `engine/secure.py` for the FastAPI/Starlette server:
 - Loads AIKIDO_TOKEN / AIKIDO_BLOCK / AIKIDO_ZEN_ENABLED / AIKIDO_DEBUG from `.env`

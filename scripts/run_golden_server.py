@@ -1,4 +1,4 @@
-"""Start an isolated ForensicPulse test server on port 8011 for Playwright golden tests.
+"""Start an isolated Vouch test server on port 8011 for Playwright golden tests.
 
 Copies data/practice/ledger.duckdb to a temporary file so it never contends with a
 running dev server's DuckDB file lock, and always serves the latest backend + built frontend.
@@ -20,7 +20,7 @@ PORT = int(os.environ.get("GOLDEN_PORT", "8011"))
 
 
 def _prepare_isolated_store() -> None:
-    tmp_dir = Path(tempfile.mkdtemp(prefix="forensicpulse_golden_"))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="vouch_golden_"))
 
     def _cleanup() -> None:
         shutil.rmtree(tmp_dir, ignore_errors=True)
