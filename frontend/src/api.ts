@@ -96,12 +96,21 @@ async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEve
       _onUnauthorized?.();
     }
     let msg = `HTTP ${res.status}`;
+    let errorCode: string | undefined;
     try {
       const raw = await res.text();
       if (raw) {
         try {
           const data = JSON.parse(raw);
-          msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data);
+          const det = data?.detail ?? data;
+          if (typeof det === 'string') {
+            msg = det;
+          } else if (det && typeof det === 'object' && typeof det.message === 'string') {
+            msg = det.message;
+            if (typeof det.code === 'string') errorCode = det.code;
+          } else {
+            msg = JSON.stringify(det);
+          }
         } catch {
           msg = raw;
         }
@@ -109,7 +118,9 @@ async function apiFetch<T>(url: string, init?: RequestInit, opts?: { skipAuthEve
     } catch {
       // keep default HTTP status message
     }
-    throw new Error(msg);
+    const err = new Error(msg) as Error & { code?: string };
+    if (errorCode) err.code = errorCode;
+    throw err;
   }
   return res.json();
 }

@@ -276,7 +276,15 @@ export const AutopilotCard: React.FC<Props> = ({
       await onDataChanged();
       await refreshProposal();
     } catch (e: any) {
-      setFeedback({ ok: false, msg: e.message });
+      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
+        setFeedback({
+          ok: true,
+          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
+        });
+        setActiveProposal(null);
+      } else {
+        setFeedback({ ok: false, msg: e.message });
+      }
     } finally {
       setStepping(false);
     }
@@ -343,7 +351,15 @@ export const AutopilotCard: React.FC<Props> = ({
         }
       }
     } catch (e: any) {
-      setFeedback({ ok: false, msg: e.message });
+      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
+        setFeedback({
+          ok: true,
+          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
+        });
+        setActiveProposal(null);
+      } else {
+        setFeedback({ ok: false, msg: e.message });
+      }
     } finally {
       setRunningLoop(false);
       await refreshProposal();
@@ -380,7 +396,15 @@ export const AutopilotCard: React.FC<Props> = ({
       await onDataChanged();
       await refreshProposal();
     } catch (e: any) {
-      setFeedback({ ok: false, msg: e.message });
+      if (e?.code === 'CASE_CLOSED' || /found every culprit/i.test(String(e?.message || ''))) {
+        setFeedback({
+          ok: true,
+          msg: `${e.message} (All 6 Practice culprits are already confirmed on the API — turn off "Hide API Accusations" in ⋮ to inspect all filed dossiers.)`,
+        });
+        setActiveProposal(null);
+      } else {
+        setFeedback({ ok: false, msg: e.message });
+      }
     } finally {
       setSubmittingAcc(false);
     }
