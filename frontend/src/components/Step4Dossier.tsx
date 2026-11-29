@@ -428,7 +428,7 @@ export const Step4Dossier: React.FC<Props> = ({
 
       {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
       {mode === 'dossier' ? (
-        <div className="space-y-4">
+        <div key="dossier-view" className="space-y-4 animate-fp-tab-in">
           {hideApiAccusations && hiddenApiCount > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
               <span>
@@ -772,7 +772,7 @@ export const Step4Dossier: React.FC<Props> = ({
         </div>
       ) : (
         /* MODE 2: CLEAN DRAFT VERDICT BUILDER */
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <form key="draft-view" onSubmit={handleSubmit} className="grid grid-cols-1 gap-5 lg:grid-cols-12 animate-fp-tab-in">
           <div className="space-y-4 rounded-xl border border-stone-200 bg-white p-5 lg:col-span-8">
             {feedback && (
               <div

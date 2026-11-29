@@ -194,7 +194,7 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
             <>
               {/* 1. Headline Metrics Strip */}
               <section className="grid grid-cols-2 gap-3.5 md:grid-cols-4 animate-fp-fade-up">
-                <div className="rounded-xl border border-stone-200 bg-white p-4">
+                <div className="rounded-xl border border-stone-200 bg-white p-4 fp-card-interactive">
                   <div className="flex items-center justify-between text-sm text-stone-500">
                     <span>Initial CSV rows</span>
                     <FileSpreadsheet className="h-4 w-4 text-stone-400" />
@@ -207,7 +207,7 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-stone-200 bg-white p-4">
+                <div className="rounded-xl border border-stone-200 bg-white p-4 fp-card-interactive">
                   <div className="flex items-center justify-between text-sm text-stone-500">
                     <span>Unique people in CSV</span>
                     <Users className="h-4 w-4 text-stone-400" />
@@ -220,7 +220,7 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-stone-200 bg-white p-4">
+                <div className="rounded-xl border border-stone-200 bg-white p-4 fp-card-interactive">
                   <div className="flex items-center justify-between text-sm text-stone-500">
                     <span>Accounting balance check</span>
                     <Scale className="h-4 w-4 text-stone-400" />
@@ -234,7 +234,7 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-stone-200 bg-white p-4">
+                <div className="rounded-xl border border-stone-200 bg-white p-4 fp-card-interactive">
                   <div className="flex items-center justify-between text-sm text-stone-500">
                     <span>Time span covered</span>
                     <Calendar className="h-4 w-4 text-stone-400" />

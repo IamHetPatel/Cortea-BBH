@@ -306,7 +306,7 @@ export const Step1Leads: React.FC<Props> = ({
             )}
           </div>
         ) : (
-          <div className="divide-y divide-stone-100">
+          <div key={statusTab} className="divide-y divide-stone-100 animate-fp-tab-in">
             {visibleLeads.map((lead, idx) => {
               const entityName = extractEntityName(lead);
               const catLabel = CATEGORY_LABELS[lead.category] || lead.category.replace(/_/g, ' ');
@@ -357,7 +357,7 @@ export const Step1Leads: React.FC<Props> = ({
                 <div
                   key={lead.lead_id}
                   style={{ animationDelay: `${Math.min(idx * 22, 260)}ms` }}
-                  className="transition hover:bg-stone-50/70 animate-fp-fade-up"
+                  className="fp-row-hover animate-fp-fade-up"
                 >
                   <div className="flex items-center justify-between gap-4 px-4 py-3.5">
                     {/* Left: Expandable summary */}
