@@ -501,6 +501,19 @@ class Vetoes(Case):
         self.assertEqual(self.replay(B).status, "vetoed")
         self.assertEqual(self.replay(A).status, "open")                         # the actor is not excused
 
+    def test_bystander_approval_does_not_block_the_actors_own_case(self) -> None:
+        # A overrode a check on E1 (their own case) and also approved E2, where B overrode a check. Whether B's flag
+        # was shown to A on E2 says nothing about A's act on E1, so a missing approval record for E2 must not hold S4.
+        self.entry()
+        self.entry(E2, approver=A, ref="INV-2")
+        self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'X', NULL, 'x')", (D,))
+        self.actor()
+        name_b = self.con.execute("SELECT name FROM person WHERE person_id = ?", (B,)).fetchone()[0]
+        self.doc("voucher", [("Journal entry", E2), ("Check overridden by", f"{name_b} ({B})")], entries=(E2,))
+        self.run_rules()
+        self.assertTrue(self.replay(A).slots["S4"].filled)
+        self.assertEqual(self.rows(slot="veto"), [])
+
     def test_flag_that_was_shown_is_no_veto(self) -> None:
         self.entry(approver=B)
         self.con.execute("INSERT INTO disclosure VALUES ('2020-01-01', ?, 'X', NULL, 'x')", (D,))

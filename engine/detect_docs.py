@@ -1539,7 +1539,7 @@ class Engine:
                               slot=fact.slot)
                     attached.add((entry, fact.group))
             self.touched.add(hid)
-            self._innocence(hid, person, party, entries)
+            self._innocence(hid, person, party, entries, [e for e in entries if e in claims_on[hid]] or entries)
             self._role_records(hid, person, entries)
             for r in self.con.execute(
                     "SELECT DISTINCT e.entry_number, e.document_id FROM evidence e JOIN entry_document d"
@@ -1558,14 +1558,20 @@ class Engine:
         return self.con.execute("SELECT entry_number, document_id, field_label, field_value, kind FROM evidence"
                                 " WHERE hypothesis_id = ? AND slot = 'S1'", (hid,)).fetchall()
 
-    def _innocence(self, hid: int, person: str, party: str, entries: Sequence[str]) -> None:
-        """Run every veto check; write vetoes, or S4 when all ran clear, or what is missing."""
+    def _innocence(self, hid: int, person: str, party: str, entries: Sequence[str],
+                   claimed: Sequence[str] = ()) -> None:
+        """Run every veto check; write vetoes, or S4 when all ran clear, or what is missing.
+
+        The two approval checks look only at `claimed`: the entries carrying this hypothesis's own S1/S2 rows, or all
+        its entries while it has none (a case built on the approvals themselves). Once the case rests on the person's
+        own acts, an approval they gave on someone else's entry is a bystander act and says nothing about it.
+        """
         s1 = self._s1_rows(hid)
         checks = [("interest declared before the first entry", "veto_interest_declared",
                    self._veto_interest(person, party, entries)),
                   ("duplicate voided, corrected or refunded", "veto_duplicate_reversed", self._veto_reversed(entries)),
-                  ("delegation covers the approval", "veto_delegation_covers", self._veto_delegation(person, entries, s1)),
-                  ("red flag not shown to the approver", "veto_flag_not_shown", self._veto_not_shown(person, entries)),
+                  ("delegation covers the approval", "veto_delegation_covers", self._veto_delegation(person, claimed, s1)),
+                  ("red flag not shown to the approver", "veto_flag_not_shown", self._veto_not_shown(person, claimed)),
                   ("documented bank change", "veto_documented_bank_change", self._veto_bank_change(entries, s1))]
         summary = "; ".join(f"{title}: {status} ({text})" for title, _kind, (status, text, _kw) in checks)
         vetoed = [(kind, text, kw) for _t, kind, (status, text, kw) in checks if status == "veto"]

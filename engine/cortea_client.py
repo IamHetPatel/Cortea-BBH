@@ -17,7 +17,19 @@ def _token():
     raise SystemExit("CORTEA_TOKEN missing in .env")
 
 
+def blocked():
+    """The shared kill switch: BLOCK_API_REQUESTS in the environment, or "1" in data/.block_api_requests (set by the
+    backend's Block All API Requests toggle). Either one stops every call before it leaves this machine."""
+    if os.environ.get("BLOCK_API_REQUESTS", "").strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    flag = ROOT / "data" / ".block_api_requests"
+    return flag.exists() and flag.read_text().strip() == "1"
+
+
 def _call(method, path, body=None, headers=None, raw=False):
+    if blocked():
+        raise SystemExit("blocked: Block All API Requests is on (BLOCK_API_REQUESTS or data/.block_api_requests); "
+                         "nothing was sent to " + BASE + path)
     req = urllib.request.Request(BASE + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None)
     req.add_header("Authorization", "Bearer " + _token())
