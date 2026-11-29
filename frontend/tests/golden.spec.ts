@@ -30,6 +30,14 @@ async function captureGolden(page: Page, name: string) {
 }
 
 test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
+  test.beforeEach(async ({ page }) => {
+    // Authenticate via the central auth layer before visiting protected workbench routes
+    const res = await page.request.post('/api/auth/dev-skip', {
+      data: { name: 'Golden Test Auditor' },
+    });
+    expect(res.ok()).toBeTruthy();
+  });
+
   test('01 — Leads Queue: clean goal header, tabs, inline expansion, no modal clutter', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 

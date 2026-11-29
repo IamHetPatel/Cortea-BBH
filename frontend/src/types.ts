@@ -1,5 +1,56 @@
 export type DatasetName = 'practice' | 'final';
 
+export interface AuditorUser {
+  sub: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: 'auditor';
+  scope: string;
+  amr: string[];
+  jti: string;
+  iat: number;
+  exp: number;
+}
+
+export type VonageChannel = 'sms' | 'voice' | 'whatsapp' | 'email';
+
+export interface AuthConfig {
+  provider: string;
+  auth_mode: 'jwt' | 'basic' | 'sandbox' | 'unconfigured';
+  vonage_configured: boolean;
+  channels: VonageChannel[];
+  code_length: number;
+  required_role: 'auditor';
+  allowlist_enforced: boolean;
+  dev_skip_enabled: boolean;
+  sandbox_mode: boolean;
+}
+
+export interface OAuthAuthorizeResponse {
+  request_id: string;
+  state: string;
+  channel: VonageChannel;
+  masked_phone: string;
+  masked_destination?: string;
+  expires_in: number;
+  sandbox?: boolean;
+}
+
+export interface OAuthVerifyResponse {
+  code: string;
+  state: string;
+  expires_in: number;
+}
+
+export interface OAuthTokenResponse {
+  access_token: string;
+  token_type: 'Bearer';
+  expires_in: number;
+  scope: string;
+  user: AuditorUser;
+}
+
 export interface UsageInfo {
   metered_units: number;
   transaction_units: number;
