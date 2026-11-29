@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { Accusation, AccusationSafetyCheck, DatasetName, StaffMember } from '../types';
-import { DustbinDropZone } from './DustbinDropZone';
 import { HoldToFileButton } from './HoldToFileButton';
 import { InfoTooltip } from './InfoTooltip';
 import { runViewTransition, useMotion } from './MotionContext';
@@ -57,6 +56,7 @@ export const Step4Dossier: React.FC<Props> = ({
   onResetCaseDraft,
 }) => {
   const [mode, setMode] = useState<'dossier' | 'draft'>(initialMode);
+  const [caseFilter, setCaseFilter] = useState<'all' | 'confirmed' | 'false' | 'withdrawn'>('all');
   const [accusations, setAccusations] = useState<Accusation[]>([]);
   const [loadingAcc, setLoadingAcc] = useState(true);
 
@@ -116,6 +116,7 @@ export const Step4Dossier: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    setCaseFilter('all');
     loadAccusations();
   }, [dataset]);
 
@@ -389,29 +390,35 @@ export const Step4Dossier: React.FC<Props> = ({
           <p className="mt-1 text-sm text-stone-500">
             {mode === 'dossier' ? (
               <>
-                <span className="font-medium text-emerald-800">
+                <button
+                  type="button"
+                  onClick={() => setCaseFilter('confirmed')}
+                  className="font-medium text-emerald-800 underline decoration-emerald-300 underline-offset-2 hover:text-emerald-950"
+                >
                   {standingCases.length} {dataset === 'practice' ? 'API-confirmed' : 'standing'}
-                </span>
+                </button>
                 {wrongCases.length > 0 && (
                   <>
                     {' · '}
-                    <a
-                      href="#false-accusations"
+                    <button
+                      type="button"
+                      onClick={() => setCaseFilter('false')}
                       className="font-medium text-rose-700 underline decoration-rose-300 underline-offset-2 hover:text-rose-900"
                     >
-                      {wrongCases.length} false {wrongCases.length === 1 ? 'accusation' : 'accusations'}
-                    </a>
+                      {wrongCases.length} false {wrongCases.length === 1 ? 'positive' : 'positives'}
+                    </button>
                   </>
                 )}
                 {withdrawnCases.length > 0 && (
                   <>
                     {' · '}
-                    <a
-                      href="#withdrawn-accusations"
+                    <button
+                      type="button"
+                      onClick={() => setCaseFilter('withdrawn')}
                       className="font-medium text-stone-600 underline decoration-stone-300 underline-offset-2 hover:text-stone-900"
                     >
                       {withdrawnCases.length} withdrawn
-                    </a>
+                    </button>
                   </>
                 )}
                 {' · '}
@@ -454,6 +461,123 @@ export const Step4Dossier: React.FC<Props> = ({
       {/* MODE 1: FILED DOSSIERS (CONCLUSION -> SOURCE) */}
       {mode === 'dossier' ? (
         <div key="dossier-view" className="space-y-4 animate-fp-tab-in">
+          {/* Top Classification Filter: All | Confirmed Scammers | False Positives */}
+          {!loadingAcc && visibleAccusations.length > 0 && (
+            <div
+              role="tablist"
+              aria-label="Filter filed dossiers by classification"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-1 text-xs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={caseFilter === 'all'}
+                  onClick={() => setCaseFilter('all')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                    caseFilter === 'all'
+                      ? 'bg-stone-900 text-white'
+                      : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+                  }`}
+                >
+                  <span>All Cases</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      caseFilter === 'all' ? 'text-stone-300' : 'text-stone-400'
+                    }`}
+                  >
+                    {visibleAccusations.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={caseFilter === 'confirmed'}
+                  onClick={() => setCaseFilter('confirmed')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                    caseFilter === 'confirmed'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-stone-700 hover:bg-emerald-50 hover:text-emerald-900'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      caseFilter === 'confirmed' ? 'bg-emerald-300' : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span>{dataset === 'practice' ? 'Confirmed Scammers' : 'Standing Cases'}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      caseFilter === 'confirmed' ? 'text-emerald-200' : 'text-stone-400'
+                    }`}
+                  >
+                    {standingCases.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={caseFilter === 'false'}
+                  onClick={() => setCaseFilter('false')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                    caseFilter === 'false'
+                      ? 'bg-rose-700 text-white'
+                      : 'text-stone-700 hover:bg-rose-50 hover:text-rose-900'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      caseFilter === 'false' ? 'bg-rose-200' : 'bg-rose-500'
+                    }`}
+                  />
+                  <span>False Positives</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      caseFilter === 'false' ? 'text-rose-200' : 'text-stone-400'
+                    }`}
+                  >
+                    {wrongCases.length}
+                  </span>
+                </button>
+
+                {withdrawnCases.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={caseFilter === 'withdrawn'}
+                    onClick={() => setCaseFilter('withdrawn')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                      caseFilter === 'withdrawn'
+                        ? 'bg-stone-700 text-white'
+                        : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+                    }`}
+                  >
+                    <span>Withdrawn</span>
+                    <span
+                      className={`font-mono text-[11px] tabular-nums ${
+                        caseFilter === 'withdrawn' ? 'text-stone-300' : 'text-stone-400'
+                      }`}
+                    >
+                      {withdrawnCases.length}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <span className="text-xs text-stone-400">
+                {caseFilter === 'all' && `Showing all ${visibleAccusations.length} filed cases`}
+                {caseFilter === 'confirmed' &&
+                  (dataset === 'practice'
+                    ? 'Graded correct: true by Audit Clue API'
+                    : 'Standing accusations awaiting final scoring')}
+                {caseFilter === 'false' && 'Graded correct: false by Audit Clue API'}
+                {caseFilter === 'withdrawn' && 'Previously submitted and withdrawn'}
+              </span>
+            </div>
+          )}
+
           {hideApiAccusations && hiddenApiCount > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2 text-xs text-stone-600">
               <span>
@@ -475,7 +599,7 @@ export const Step4Dossier: React.FC<Props> = ({
 
           {loadingAcc ? (
             <div className="py-12 text-center text-sm text-stone-500">Loading dossiers...</div>
-          ) : standingCases.length === 0 ? (
+          ) : visibleAccusations.length === 0 ? (
             <div className="rounded-xl border border-dashed border-stone-300 bg-white p-12 text-center">
               <p className="text-sm font-medium text-stone-700">
                 {hideApiAccusations && hiddenApiCount > 0
@@ -494,7 +618,14 @@ export const Step4Dossier: React.FC<Props> = ({
               </button>
             </div>
           ) : (
-            standingCases.map((acc, idx) => (
+            <>
+              {(caseFilter === 'all' || caseFilter === 'confirmed') &&
+                (standingCases.length === 0 && caseFilter === 'confirmed' ? (
+                  <div className="rounded-xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm text-stone-500">
+                    No {dataset === 'practice' ? 'confirmed scammers' : 'standing cases'} yet.
+                  </div>
+                ) : (
+                  standingCases.map((acc, idx) => (
               <article
                 key={acc.accusation_id}
                 style={{ animationDelay: `${Math.min(idx * 45, 280)}ms` }}
@@ -616,12 +747,22 @@ export const Step4Dossier: React.FC<Props> = ({
                   </div>
                 </div>
               </article>
-            ))
-          )}
+                  ))
+                ))}
 
-          {wrongCases.length > 0 && (
-            <section id="false-accusations" className="space-y-3 pt-4">
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-stone-200 pt-5">
+              {(caseFilter === 'all' || caseFilter === 'false') &&
+                (wrongCases.length === 0 && caseFilter === 'false' ? (
+                  <div className="rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 p-10 text-center text-sm text-emerald-900">
+                    Zero false positives on {dataset}.
+                  </div>
+                ) : (
+                  wrongCases.length > 0 && (
+                    <section id="false-accusations" className={caseFilter === 'all' ? 'space-y-3 pt-4' : 'space-y-3'}>
+                      <div
+                        className={`flex flex-wrap items-baseline justify-between gap-2 ${
+                          caseFilter === 'all' ? 'border-t border-stone-200 pt-5' : ''
+                        }`}
+                      >
                 <div>
                   <h2 className="text-base font-semibold text-stone-900">
                     False Accusations ({wrongCases.length})
@@ -757,12 +898,13 @@ export const Step4Dossier: React.FC<Props> = ({
                   )}
                 </article>
               ))}
-            </section>
-          )}
+                    </section>
+                  )
+                ))}
 
-          {withdrawnCases.length > 0 && (
-            <section id="withdrawn-accusations" className="space-y-3 pt-4">
-              <div className="border-t border-stone-200 pt-5">
+              {(caseFilter === 'all' || caseFilter === 'withdrawn') && withdrawnCases.length > 0 && (
+                <section id="withdrawn-accusations" className={caseFilter === 'all' ? 'space-y-3 pt-4' : 'space-y-3'}>
+                  <div className={caseFilter === 'all' ? 'border-t border-stone-200 pt-5' : ''}>
                 <h2 className="text-base font-semibold text-stone-900">
                   Withdrawn Accusations ({withdrawnCases.length})
                 </h2>
@@ -792,7 +934,9 @@ export const Step4Dossier: React.FC<Props> = ({
                   )}
                 </article>
               ))}
-            </section>
+                </section>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -1130,7 +1274,6 @@ export const Step4Dossier: React.FC<Props> = ({
           </div>
         </div>
       )}
-      <DustbinDropZone dataset={dataset} mode={mode} standingCases={standingCases} selectedPerson={selectedPerson} safetyCheck={safetyCheck} allValid={allValid} submitting={submitting} feedback={feedback} onConfirmExistingSubmit={executeSubmit} />
     </div>
   );
 };
