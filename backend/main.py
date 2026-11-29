@@ -6,10 +6,14 @@ from backend import security_zen
 
 security_zen.bootstrap_zen()
 
+import gzip
 import logging
 import mimetypes
 import re
+import shutil
 import time
+import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +34,84 @@ from backend.voi_ranker import apply_adaptive_voi_ranking
 
 log = logging.getLogger("vouch")
 
+SERVER_BOOT_ID: str = uuid.uuid4().hex
+
+
+def reset_practice_clean_slate() -> dict[str, Any]:
+    """Wipe all API-fetched PBC files, caches, accusations, and derived doc state for Practice ONLY.
+
+    Keeps only the free base files (`ledger.csv.gz`, `ledger.csv`, `records.zip`, `records/`, `ledger.duckdb`)
+    and rebuilds a clean base-files-only `engine.sqlite`. Never touches `final`.
+    """
+    ds = "practice"
+    ds_dir = settings.data_dir / ds
+    removed: list[str] = []
+
+    _LEADS_CACHE.pop(ds, None)
+    _CLIENTS.pop(ds, None)
+    het_engine.invalidate_cache(ds)
+
+    if ds_dir.exists():
+        for fname in (
+            "pbc_cache.db",
+            "pbc_cache.db-wal",
+            "pbc_cache.db-shm",
+            "engine.sqlite",
+            "engine.sqlite-wal",
+            "engine.sqlite-shm",
+        ):
+            p = ds_dir / fname
+            if p.exists():
+                try:
+                    p.unlink()
+                    removed.append(fname)
+                except OSError as exc:
+                    log.warning("practice clean-slate: could not remove %s: %s", p, exc)
+
+        for dname in ("pbc_docs", "pbc", "llm_cache"):
+            d = ds_dir / dname
+            if d.exists():
+                try:
+                    shutil.rmtree(d)
+                    removed.append(f"{dname}/")
+                except OSError as exc:
+                    log.warning("practice clean-slate: could not remove %s: %s", d, exc)
+
+        # Rebuild base-files-only engine.sqlite if the free base files are already present
+        records_idx = ds_dir / "records" / "index.csv"
+        plain_csv = ds_dir / "ledger.csv"
+        gz_csv = ds_dir / "ledger.csv.gz"
+        if records_idx.exists() and (plain_csv.exists() or gz_csv.exists()):
+            if not plain_csv.exists() and gz_csv.exists():
+                try:
+                    with gzip.open(gz_csv, "rb") as src, plain_csv.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                except OSError as exc:
+                    log.warning("practice clean-slate: could not decompress ledger.csv.gz: %s", exc)
+            if plain_csv.exists():
+                try:
+                    het_engine.ensure_engine_db(ds, rebuild=True)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("practice clean-slate: could not rebuild base engine.sqlite: %s", exc)
+
+    log.info("practice clean-slate reset complete (removed=%s)", removed)
+    return {"dataset": ds, "removed": removed}
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+    global SERVER_BOOT_ID
+    SERVER_BOOT_ID = uuid.uuid4().hex
+    if settings.practice_clean_slate:
+        reset_practice_clean_slate()
+    yield
+
+
 app = FastAPI(
     title="Vouch — Audit Clue Investigation Workbench",
     version="1.2.0",
     description="High-precision forensic audit workbench combining DuckDB VoI triage, deterministic 5-slot proof engine, ClickHouse chDB OLAP, Vonage OAuth 2.0, and Aikido Zen firewall.",
+    lifespan=_lifespan,
 )
 
 security_zen.attach_fastapi_middleware(app)
@@ -164,6 +242,8 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "service": "Vouch",
         "version": "1.2.0",
+        "server_boot_id": SERVER_BOOT_ID,
+        "practice_clean_slate": bool(settings.practice_clean_slate),
         "partners": {
             "clickhouse": clickhouse_analytics.get_clickhouse_status(),
             "aikido_zen": security_zen.get_zen_status(),
@@ -210,6 +290,8 @@ def get_status() -> dict[str, Any]:
         "api_base": settings.audit_clue_base_url,
         "token_configured": bool(settings.audit_clue_token),
         "block_api_requests": bool(settings.block_api_requests),
+        "server_boot_id": SERVER_BOOT_ID,
+        "practice_clean_slate": bool(settings.practice_clean_slate),
         "datasets": datasets,
     }
 
@@ -601,7 +683,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
     )
 
     # Pull in any cross-referenced cached documents mentioned by smoking guns, verdict checks, or the 5-slot engine
-    # (e.g., personnel_file-p-00105 matching a payee bank account's home address) so the auditor can open them directly.
+    # (e.g., the personnel file whose home address matches a payee bank account's address) so the auditor can open them directly.
     cached_by_id = {d["document_id"]: d for d in all_cached}
     existing_doc_ids = {ad["document_id"] for ad in analyzed_docs}
     cross_refs: dict[str, str] = {}

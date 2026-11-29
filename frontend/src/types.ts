@@ -77,6 +77,8 @@ export interface SystemStatus {
   api_base: string;
   token_configured: boolean;
   block_api_requests?: boolean;
+  server_boot_id?: string;
+  practice_clean_slate?: boolean;
   datasets: Record<DatasetName, DatasetStatus>;
 }
 
