@@ -407,6 +407,37 @@ export const App: React.FC = () => {
   const [citedTxIds, setCitedTxIds] = useState<string[]>([]);
   const [pinnedDocIds, setPinnedDocIds] = useState<string[]>([]);
   const [assessments, setAssessments] = useState<Record<string, PersonAssessment>>({});
+  const [inspectedBatchEntryIds, setInspectedBatchEntryIds] = useState<string[]>([]);
+  const [unseenNewDocIds, setUnseenNewDocIds] = useState<string[]>([]);
+  const [unseenNewEntryIds, setUnseenNewEntryIds] = useState<string[]>([]);
+  const [viewedDocIds, setViewedDocIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setInspectedBatchEntryIds([]);
+    setUnseenNewDocIds([]);
+    setUnseenNewEntryIds([]);
+    setViewedDocIds([]);
+  }, [dataset]);
+
+  const markDocsUnseenNew = useCallback((docIds: string[], entryIds: string[]) => {
+    if (docIds.length > 0) {
+      setUnseenNewDocIds((prev) => Array.from(new Set([...prev, ...docIds])));
+    }
+    if (entryIds.length > 0) {
+      setUnseenNewEntryIds((prev) => Array.from(new Set([...prev, ...entryIds])));
+    }
+  }, []);
+
+  const markDocViewed = useCallback((docId: string) => {
+    if (!docId) return;
+    setUnseenNewDocIds((prev) => (prev.includes(docId) ? prev.filter((id) => id !== docId) : prev));
+    setViewedDocIds((prev) => (prev.includes(docId) ? prev : [...prev, docId]));
+  }, []);
+
+  const markEntryViewed = useCallback((entryId: string) => {
+    if (!entryId) return;
+    setUnseenNewEntryIds((prev) => (prev.includes(entryId) ? prev.filter((id) => id !== entryId) : prev));
+  }, []);
 
   const activeLead = useMemo<Lead | null>(() => {
     if (!route.leadId) return null;
@@ -502,6 +533,7 @@ export const App: React.FC = () => {
     setCitedTxIds([]);
     setPinnedDocIds([]);
     setAssessments({});
+    setInspectedBatchEntryIds([]);
   };
 
   const makeStepRoute = (targetStep: StepNum, extra?: Partial<RouteState>): RouteState => ({
@@ -1295,8 +1327,12 @@ export const App: React.FC = () => {
                 directEntryId={directEntryId}
                 onBack={() => navigate(makeStepRoute(1, { leadId: null, directEntryId: null }))}
                 onClearLead={handleClearLead}
-                onProceedToInspect={(primaryId, selectedIds) => {
+                onProceedToInspect={(primaryId, selectedIds, fetchedInfo) => {
                   setCitedTxIds((prev) => Array.from(new Set([...prev, ...selectedIds])));
+                  setInspectedBatchEntryIds(selectedIds);
+                  if (fetchedInfo) {
+                    markDocsUnseenNew(fetchedInfo.newDocIds, fetchedInfo.fetchedEntryIds);
+                  }
                   navigate(
                     makeStepRoute(3, {
                       inspectEntryId: primaryId,
@@ -1319,6 +1355,13 @@ export const App: React.FC = () => {
                 staffList={staffList}
                 pinnedDocIds={pinnedDocIds}
                 citedTxIds={citedTxIds}
+                batchEntryIds={inspectedBatchEntryIds}
+                unseenNewDocIds={unseenNewDocIds}
+                unseenNewEntryIds={unseenNewEntryIds}
+                viewedDocIds={viewedDocIds}
+                onMarkDocsUnseenNew={markDocsUnseenNew}
+                onMarkDocViewed={markDocViewed}
+                onMarkEntryViewed={markEntryViewed}
                 assessments={assessments}
                 onTogglePinDoc={(docId) =>
                   setPinnedDocIds((prev) =>

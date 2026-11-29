@@ -802,6 +802,33 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
                 "Expected emerald exculpatory highlight(s) on Torwick innocent look-alike documents",
             )
 
+    def test_cross_referenced_docs_and_person_profile_endpoint(self) -> None:
+        """Cross-referenced personnel_file appears in entry detail and /staff/{person_id} returns full profile."""
+        r_entry = self.http.get("/api/datasets/practice/entries/GJ-2025-0010262")
+        self.assertEqual(r_entry.status_code, 200)
+        docs = r_entry.json()["documents"]
+        if docs:
+            personnel_docs = [d for d in docs if d["filename"].startswith("personnel_file-p-00105")]
+            self.assertGreaterEqual(
+                len(personnel_docs),
+                1,
+                "Expected cross-referenced personnel_file-p-00105 to be included in GJ-2025-0010262 documents",
+            )
+            self.assertTrue(
+                any(h["severity"] == "fraud" for h in (personnel_docs[0].get("highlights") or [])),
+                "Expected matching home address line to be highlighted inside personnel_file-p-00105",
+            )
+
+        r_prof = self.http.get("/api/datasets/practice/staff/p-00105")
+        self.assertEqual(r_prof.status_code, 200)
+        prof = r_prof.json()
+        self.assertEqual(prof["staff"]["person_id"], "p-00105")
+        self.assertIn("Nora", prof["staff"]["name"])
+        self.assertIn("entries", prof)
+        self.assertIn("documents", prof)
+        self.assertIn("delegations", prof)
+        self.assertGreater(len(prof["entries"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
