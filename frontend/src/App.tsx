@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
   BookOpen,
+  ChevronDown,
   CloudDownload,
   Command,
   Cpu,
@@ -265,6 +266,8 @@ export const App: React.FC = () => {
     return DEFAULT_AUTONOMY_SETTINGS;
   });
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement | null>(null);
 
   const updateAutonomySettings = (next: AutonomySettings) => {
     setAutonomySettings(next);
@@ -292,6 +295,24 @@ export const App: React.FC = () => {
       document.removeEventListener('keydown', onKey);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
+        setAccountOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -1004,27 +1025,123 @@ export const App: React.FC = () => {
               )}
             </div>
 
-            <div className="ml-1 flex items-center gap-1.5 border-l border-stone-200 pl-2">
-              <span
-                title={`Signed in as ${auditor.name} (${auditor.role})`}
-                className="hidden items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs text-stone-700 xl:inline-flex"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
-                <span className="max-w-[120px] truncate font-medium">{auditor.name}</span>
-                <span className="rounded bg-stone-200/80 px-1 py-0.2 text-[10px] font-medium uppercase tracking-wide text-stone-600">
-                  Auditor
-                </span>
-              </span>
+            <div className="relative ml-1 border-l border-stone-200 pl-2" ref={accountRef}>
               <button
                 type="button"
-                onClick={handleSignOut}
-                title="Sign out"
-                aria-label="Sign out"
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+                aria-label="Auditor account and session"
+                aria-haspopup="menu"
+                aria-expanded={accountOpen}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setAccountOpen((v) => !v);
+                }}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs transition ${
+                  accountOpen
+                    ? 'border-stone-900 bg-stone-900 text-white'
+                    : 'border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-400 hover:bg-white hover:text-stone-900'
+                }`}
               >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Sign out</span>
+                <ShieldCheck className={`h-3.5 w-3.5 ${accountOpen ? 'text-emerald-400' : 'text-emerald-700'}`} />
+                <span className="hidden max-w-[120px] truncate font-medium sm:inline">{auditor.name}</span>
+                <span
+                  className={`hidden rounded px-1 py-0.2 text-[10px] font-medium uppercase tracking-wide xl:inline ${
+                    accountOpen ? 'bg-stone-700 text-stone-200' : 'bg-stone-200/80 text-stone-600'
+                  }`}
+                >
+                  {auditor.role}
+                </span>
+                <ChevronDown className={`h-3 w-3 transition-transform ${accountOpen ? 'rotate-180' : ''}`} />
               </button>
+
+              {accountOpen && (
+                <div
+                  role="menu"
+                  aria-label="Auditor session menu"
+                  className="absolute right-0 mt-2 w-64 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg z-50 animate-fp-menu-drop"
+                >
+                  <div className="px-2.5 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-stone-900">{auditor.name}</span>
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-emerald-800">
+                        {auditor.role}
+                      </span>
+                    </div>
+                    {auditor.email && (
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-stone-500">
+                        {auditor.email}
+                      </div>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] text-stone-500">
+                      <span className="rounded bg-stone-100 px-1.5 py-0.5 font-medium text-stone-700">
+                        {authConfig?.vonage_configured ? 'Vonage OAuth 2.0' : 'Local Dev Session'}
+                      </span>
+                      <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono uppercase text-stone-600">
+                        {dataset}
+                      </span>
+                      {blockApiRequests && (
+                        <span className="rounded bg-rose-50 px-1.5 py-0.5 font-medium text-rose-700">
+                          API Blocked
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="my-1 border-t border-stone-100" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <span className="flex items-center gap-2 font-medium text-stone-900">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-stone-500" />
+                      Autonomy Settings
+                    </span>
+                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] capitalize text-stone-600">
+                      {autonomySettings.mode}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={blockApiRequests}
+                    onClick={toggleBlockApiRequests}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <span className="flex items-center gap-2 font-medium text-stone-900">
+                      <ShieldOff className={`h-3.5 w-3.5 ${blockApiRequests ? 'text-rose-700' : 'text-stone-500'}`} />
+                      Block API Requests
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        blockApiRequests ? 'bg-rose-700 text-white' : 'bg-stone-100 text-stone-600'
+                      }`}
+                    >
+                      {blockApiRequests ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-stone-100" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      handleSignOut();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-rose-700 transition hover:bg-rose-50"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
