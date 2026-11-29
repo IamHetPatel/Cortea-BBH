@@ -157,6 +157,56 @@ class AutopilotAccusedFilterTest(unittest.TestCase):
         self.assertGreater(score["L4"], score["L1"])          # same person, different pattern: its own question
         self.assertTrue(all(l["resolution_status"] == "pending" for l in leads))   # ranking only, nobody cleared
 
+
+class AutopilotNeverFilesTest(unittest.TestCase):
+    """Team decision: a person clicks to file every accusation; autopilot stops at 'ready for your approval'."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.http = TestClient(main.app)
+        assert cls.http.post("/api/auth/dev-skip").status_code == 200
+
+    def tearDown(self) -> None:
+        self.assertEqual(OUTBOUND, [], "a request tried to leave the machine")
+
+    @unittest.skipUnless(PRACTICE_READY, "practice data not loaded")
+    def test_full_autopilot_stops_before_filing(self) -> None:
+        self.assertFalse(main.AUTOPILOT_MAY_FILE)
+        with mock.patch.object(main.AuditClueClient, "accuse", side_effect=AssertionError("autopilot tried to file")):
+            # an entry of a proven practice culprit whose documents are held (cache only, no unit)
+            r = self.http.post("/api/datasets/practice/autopilot/step",
+                               json={"mode": "autonomous", "entry_id": "GJ-2025-0010262", "auto_submit_accusation": True})
+        if r.status_code == 423:
+            self.skipTest("documents for the entry are not held on this machine")
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        body = r.json()
+        self.assertNotEqual(body["outcome"], "auto_accused")
+        self.assertIsNone(body["accusation_result"])
+        if body["outcome"] == "proposal_ready" and body["proposal"].get("auto_accuse_eligible"):
+            self.assertIn("approval", body["proposal"]["filing_note"])
+
+
+class ReceiptSecondReadingTest(unittest.TestCase):
+    """A scanned receipt's total counts only when the engine's double reading agrees (else: visual review)."""
+
+    def analyzer(self, engine_totals):  # type: ignore[no-untyped-def]
+        from backend.evidence_analyzer import EvidenceAnalyzer
+
+        a = EvidenceAnalyzer.__new__(EvidenceAnalyzer)
+        a._engine_double_read_totals = lambda _doc_id: engine_totals   # type: ignore[method-assign]
+        return a
+
+    def test_text_receipt_needs_no_second_reading(self) -> None:
+        doc = {"document_id": "d1", "parsed": {"kind": "html", "text": "Total | USD 395.63"}}
+        self.assertEqual(self.analyzer([])._receipt_total(doc, doc["parsed"]["text"]), 395.63)
+
+    def test_scan_counts_only_when_both_readings_agree(self) -> None:
+        doc = {"document_id": "d2", "parsed": {"kind": "image", "ocr_engine": "gemini-vision",
+                                                "vision_extraction": {"total": 272.09}, "text": "TOTAL 272.09"}}
+        self.assertEqual(self.analyzer([272.09])._receipt_total(doc, doc["parsed"]["text"]), 272.09)
+        self.assertIsNone(self.analyzer([]).__class__._receipt_total(self.analyzer([]), doc, "TOTAL 272.09"))
+        self.assertIsNone(self.analyzer([227.09])._receipt_total(doc, "TOTAL 272.09"))   # misread digit: not trusted
+
 class KillSwitchTest(unittest.TestCase):
     def test_ui_value_is_kept_across_restarts_and_env_forces_it_on(self) -> None:
         from backend.config import Settings

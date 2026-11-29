@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections import defaultdict
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import Any
 
 from backend.dataset_loader import DatasetStore
@@ -307,6 +309,55 @@ class EvidenceAnalyzer:
                     )
         return findings
 
+    def _engine_double_read_totals(self, document_id: str) -> list[float]:
+        """Totals the proof engine kept for this document after reading it twice (digits had to agree)."""
+        path = Path(self.store.ds_dir) / "engine.sqlite"
+        if not document_id or not path.exists():
+            return []
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                rows = con.execute(
+                    "SELECT f.value FROM doc_field f JOIN document d USING (document_id)"
+                    " WHERE f.document_id = ? AND LOWER(f.label) LIKE '%total%'",
+                    (document_id,),
+                ).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return []
+        out = []
+        for (value,) in rows:
+            m = re.search(r"([\d,]+\.\d{2})", str(value or ""))
+            if m:
+                out.append(float(m.group(1).replace(",", "")))
+        return out
+
+    def _receipt_total(self, doc: dict[str, Any], txt: str) -> float | None:
+        """A receipt total the claim check may rely on, or None (then the check asks for a visual review).
+
+        A receipt with its own text layer (HTML, text PDF) is read by the regex. A scan or photo is read by a single
+        Gemini or OCR pass, which can misread a digit, so its total counts only when an independent second reading
+        agrees: the proof engine's double reading of the same document.
+        """
+        parsed = doc.get("parsed") or {}
+        regex_totals = re.findall(r"(?:Total|TOTAL|Amount\s+Due)\s*(?:\||:)?\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt)
+        text_total = float(regex_totals[-1].replace(",", "")) if regex_totals else None
+        vis = parsed.get("vision_extraction") if isinstance(parsed.get("vision_extraction"), dict) else {}
+        try:
+            vis_total = float(vis["total"]) if vis.get("total") is not None else None
+        except (TypeError, ValueError):
+            vis_total = None
+        single_pass = bool(parsed.get("ocr_used") or parsed.get("ocr_engine") or vis_total is not None
+                           or parsed.get("kind") == "image")
+        if not single_pass:
+            return text_total
+        candidate = vis_total if vis_total is not None else text_total
+        if candidate is None:
+            return None
+        second = self._engine_double_read_totals(doc.get("document_id", ""))
+        return candidate if any(abs(candidate - t) <= 0.01 for t in second) else None
+
     def _check_expense_receipt_delta(self, tx_id: str, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Smoking gun #2: Compare claim_form Total claimed (net of no-receipt allowances) vs expense_receipt Totals!"""
         claim_total = None
@@ -333,16 +384,9 @@ class EvidenceAnalyzer:
                     no_receipt_allowance += float(m_all.group(1).replace(",", ""))
             elif fn.startswith("expense_receipt-"):
                 receipt_files += 1
-                vis = (d.get("parsed") or {}).get("vision_extraction") or {}
-                if isinstance(vis, dict) and vis.get("total") is not None:
-                    try:
-                        receipt_totals.append(float(vis["total"]))
-                        continue
-                    except (TypeError, ValueError):
-                        pass
-                mr = re.findall(r"(?:Total|TOTAL|Amount\s+Due)\s*(?:\||:)?\s*(?:USD|\$)?\s*([\d,]+\.\d{2})", txt)
-                if mr:
-                    receipt_totals.append(float(mr[-1].replace(",", "")))
+                total = self._receipt_total(d, txt)
+                if total is not None:
+                    receipt_totals.append(total)
 
         if claim_total is None or receipt_files == 0:
             return []

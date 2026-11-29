@@ -204,10 +204,13 @@ const MODE_META = {
   },
   autonomous: {
     label: 'Full Autopilot',
-    short: 'Auto-loads docs & files guarded accusations',
+    short: 'Auto-loads docs & clears look-alikes · you approve accusations',
     icon: Zap,
   },
 } as const;
+
+// Assisted and Full Autopilot pause after this many paid requests in a row with no accusation-ready case.
+const MAX_PAID_STEPS_WITHOUT_PROOF = 3;
 
 export const AutopilotCard: React.FC<Props> = ({
   dataset,
@@ -374,6 +377,7 @@ export const AutopilotCard: React.FC<Props> = ({
     setFeedback(null);
 
     let spent = 0;
+    let paidWithoutProof = 0; // paid requests in a row that produced no accusation-ready case
     const localCleared = [...clearedLeadIds];
 
     try {
@@ -390,9 +394,15 @@ export const AutopilotCard: React.FC<Props> = ({
           break;
         }
 
-        spent += res.metered_units_spent || 0;
+        const paidNow = res.metered_units_spent || 0;
+        spent += paidNow;
         setUnitsSpentInRun(spent);
         appendLog(res);
+        if (res.outcome === 'proposal_ready' || res.outcome === 'auto_accused') {
+          paidWithoutProof = 0;
+        } else if (paidNow > 0) {
+          paidWithoutProof += 1;
+        }
         if (res.entry_id) {
           onRecordSessionRequest?.([res.entry_id]);
         }
@@ -417,7 +427,15 @@ export const AutopilotCard: React.FC<Props> = ({
             msg:
               (settings.mode === 'assisted'
                 ? `Paused for your approval: review the evidence chain for ${res.proposal.suspect.name}.`
-                : `Paused for human review: ${res.proposal.auto_accuse_reason}`) + autoFileError,
+                : `Paused for human review: ${res.proposal.filing_note || res.proposal.auto_accuse_reason}`) + autoFileError,
+          });
+          break;
+        }
+
+        if (paidWithoutProof >= MAX_PAID_STEPS_WITHOUT_PROOF) {
+          setFeedback({
+            ok: true,
+            msg: `Paused: ${MAX_PAID_STEPS_WITHOUT_PROOF} paid requests in a row added no accusation-ready case (${spent} unit${spent === 1 ? '' : 's'} this run). Review the leads before spending more.`,
           });
           break;
         }
@@ -820,7 +838,7 @@ export const AutopilotCard: React.FC<Props> = ({
             <div className="text-sm font-semibold text-stone-900">
               {settings.mode === 'assisted'
                 ? 'Auto-load documents, pause for your accusation approval'
-                : 'Full autopilot: auto-load documents & file guarded accusations'}
+                : 'Full autopilot: auto-load documents & clear look-alikes, you approve every accusation'}
             </div>
             <p className="text-xs leading-relaxed text-stone-500">
               {nextDoc ? (
@@ -837,8 +855,9 @@ export const AutopilotCard: React.FC<Props> = ({
                 'No pending leads left in queue. '
               )}
               {settings.mode === 'assisted'
-                ? 'Stops immediately when fraud evidence is ready so you can review the chain and approve the API call.'
-                : `Automatically files accusations only for Strong Suspects${settings.requireMultiDocForAutoAccuse ? ' with ≥2 independent document types & 0 disclosures' : ''}.`}
+                ? 'Stops when fraud evidence is ready so you can review the chain and approve the API call.'
+                : 'Never files by itself: stops when an accusation is ready for your approval.'}{' '}
+              {`Also pauses after ${MAX_PAID_STEPS_WITHOUT_PROOF} paid requests in a row that add no accusation-ready case.`}
             </p>
           </div>
 

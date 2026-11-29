@@ -37,8 +37,8 @@ const MODES: {
     id: 'autonomous',
     title: 'Full Autopilot',
     tag: 'End-to-end',
-    summary: 'Automatically loads documents, clears innocent look-alikes, and submits high-confidence accusations that pass strict safety guardrails.',
-    details: 'Auto-loads docs & auto-files Strong Suspects · Pauses on disclosures or uncertain cases',
+    summary: 'Automatically loads documents and clears innocent look-alikes without pausing between steps. It never files: every accusation waits for your approval.',
+    details: 'Auto-loads docs & clears look-alikes · Pauses when a case is ready or after 3 paid requests with no new case',
     icon: Zap,
   },
 ];
@@ -166,7 +166,7 @@ export const AutonomySettingsModal: React.FC<Props> = ({ open, settings, onChang
 
               {settings.mode === 'autonomous' && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 text-xs text-stone-700">
-                  <span>Require ≥2 independent document types &amp; zero disclosures before auto-accusing</span>
+                  <span>Require ≥2 independent document types &amp; zero disclosures before a case counts as ready</span>
                   <input
                     type="checkbox"
                     checked={settings.requireMultiDocForAutoAccuse}

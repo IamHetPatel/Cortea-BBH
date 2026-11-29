@@ -72,6 +72,15 @@ PAYROLL_AFTER_FINAL_OK_MARKERS = ["severance"]
 ROLE_BOUND_PREPARER = "preparer_on_entries"
 ROLE_BOUND_APPROVER = "approver_on_entries"
 ROLE_BOUND_DUPLICATE = "keyed_duplicate_invoice"
+# The only row filters Ctx.rows() accepts (fixed SQL written here, never built from data).
+ROW_FILTERS: Dict[str, str] = {
+    "": "",
+    "AND party_name IS NOT NULL": "AND party_name IS NOT NULL",
+    "AND party_name IS NOT NULL AND amount > 0": "AND party_name IS NOT NULL AND amount > 0",
+    "AND party_name IS NOT NULL AND ref IS NOT NULL": "AND party_name IS NOT NULL AND ref IS NOT NULL",
+    "AND party_name IS NOT NULL AND party_id IS NULL": "AND party_name IS NOT NULL AND party_id IS NULL",
+}
+
 KIND_WEIGHTS: Dict[str, float] = {
     ROLE_BOUND_PREPARER: WEAK, ROLE_BOUND_APPROVER: WEAK, ROLE_BOUND_DUPLICATE: WEAK,
     "double_paid_invoice": MEDIUM,             # party: invoice entered twice, both copies paid
@@ -173,6 +182,7 @@ class Ctx:
     def __init__(self, con: sqlite3.Connection) -> None:
         self.con = con
         self.warnings: List[str] = []
+        self._entry_cols: Optional[Set[str]] = None
         self.persons: Dict[str, Tuple[str, Optional[str], Optional[str]]] = {
             r[0]: (r[1], r[2], r[3]) for r in con.execute("SELECT person_id, name, title, role FROM person")}
         self._prep: Dict[str, Counter] = defaultdict(Counter)
@@ -189,10 +199,23 @@ class Ctx:
         self.warnings.append(f"{detector}: {text}")
 
     def rows(self, kinds: Sequence[str], columns: str, where: str = "") -> List[sqlite3.Row]:
-        """Entries of the given memo_kinds, ordered by date then entry number."""
+        """Entries of the given memo_kinds, ordered by date then entry number.
+
+        Only values travel as parameters, so the SQL text is checked instead: every column must be a real column of
+        the entry table and the filter must be one of ROW_FILTERS. Anything else raises, so no text from data or a
+        caller can become SQL.
+        """
+        if self._entry_cols is None:
+            self._entry_cols = {r[1] for r in self.con.execute("PRAGMA table_info(entry)")}
+        cols = [c.strip() for c in columns.split(",")]
+        unknown = [c for c in cols if c not in self._entry_cols]
+        if unknown:
+            raise ValueError(f"rows(): not columns of entry: {unknown}")
+        if where not in ROW_FILTERS:
+            raise ValueError(f"rows(): filter not in ROW_FILTERS: {where!r}")
         marks = ",".join("?" * len(kinds))
         return list(self.con.execute(
-            f"SELECT {columns} FROM entry WHERE memo_kind IN ({marks}) {where}"
+            f"SELECT {', '.join(cols)} FROM entry WHERE memo_kind IN ({marks}) {ROW_FILTERS[where]}"
             " ORDER BY posting_date, entry_number", list(kinds)))
 
     def have(self, detector: str, kinds: Sequence[str], what: str) -> bool:

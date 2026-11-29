@@ -594,6 +594,8 @@ export interface AccusationProposal {
   checks: EvidenceCheck[];
   auto_accuse_eligible: boolean;
   auto_accuse_reason: string;
+  /** Set when autopilot stopped before filing (a person approves every accusation). */
+  filing_note?: string;
   /** Server-side false-accusation safety check for this proposal (same shape as /accusations/preflight). */
   safety_check?: AccusationSafetyCheck | null;
 }

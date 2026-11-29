@@ -566,3 +566,28 @@ class RunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RowsHelperIsInjectionSafeTest(unittest.TestCase):
+    """Aikido SAST flagged the f-string in Ctx.rows(); only checked column names and fixed filters may reach SQL."""
+
+    def setUp(self) -> None:
+        self.con = sqlite3.connect(":memory:")
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(db.SCHEMA)
+        self.con.execute("INSERT INTO entry (entry_number, posting_date, source, amount, memo_kind, party_name)"
+                         " VALUES ('E1', '2025-01-01', 'Any', 10, 'wire', 'Acme')")
+        self.ctx = d.Ctx(self.con)
+
+    def test_known_columns_and_filters_work(self) -> None:
+        rows = self.ctx.rows(["wire"], "entry_number, amount", "AND party_name IS NOT NULL")
+        self.assertEqual([r["entry_number"] for r in rows], ["E1"])
+
+    def test_injected_text_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            self.ctx.rows(["wire"], "entry_number FROM entry; DROP TABLE entry; --")
+        with self.assertRaises(ValueError):
+            self.ctx.rows(["wire"], "entry_number", "OR 1=1")
+        # a hostile memo_kind is a bound parameter: it matches nothing and changes no SQL
+        self.assertEqual(self.ctx.rows(["wire') OR 1=1 --"], "entry_number"), [])
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM entry").fetchone()[0], 1)

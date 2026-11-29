@@ -216,6 +216,12 @@ class DraftReasoningBody(BaseModel):
     document_ids: list[str] = Field(default_factory=list)
 
 
+# Team decision (29 Nov): a person clicks to file every accusation, on practice and on the Final. Autopilot may fetch
+# documents and clear look-alikes on its own, then stops at "ready for your approval". If this is ever switched on,
+# automatic filing still goes through _accusation_gate, the same check as a manual filing.
+AUTOPILOT_MAY_FILE = False
+
+
 class AutopilotStepBody(BaseModel):
     mode: str = Field("manual", description="manual | assisted | autonomous")
     lead_id: str | None = None
@@ -1609,6 +1615,20 @@ def _accusation_gate(
     blockers: list[str] = []
     engine_status: str | None = None
     prior = client.prior_accusations(employee_id=employee_id, name=name)
+    if not prior:
+        # accusations filed from a teammate's machine are only in the team-wide list (the cache when the kill switch is on)
+        wanted = " ".join((name or "").split()).casefold()
+        try:
+            for a in (client.list_accusations() or {}).get("accusations", []):
+                if a.get("withdrawn"):
+                    continue
+                same_id = bool(employee_id) and str(a.get("employee_id") or "") == str(employee_id)
+                same_name = bool(wanted) and " ".join(str(a.get("name") or "").split()).casefold() == wanted
+                if same_id or same_name:
+                    prior.append({"accusation_id": a.get("accusation_id"),
+                                  "created_at": a.get("submitted_at") or a.get("created_at")})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("accusation gate: team accusation list unavailable (%s); checked this machine only", exc)
     if prior:
         when = ", ".join(str(p.get("created_at") or "")[:16] for p in prior[:3])
         return {"allowed": False, "code": "already_accused", "engine_status": None,
@@ -2140,43 +2160,33 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
         )
         outcome = "proposal_ready" if proposal else "needs_review"
 
-        # Strict Autonomous mode auto-submission ONLY when explicitly enabled AND all guardrails pass
-        if (
-            body.mode == "autonomous"
-            and body.auto_submit_accusation
-            and proposal
-            and proposal.get("auto_accuse_eligible")
-        ):
-            # Guard against duplicate accusation for the same person
-            already_accused = False
-            try:
-                existing_accs = (client.list_accusations() or {}).get("accusations", [])
-                suspect_emp = str(proposal["suspect"].get("employee_no") or "").strip().lower()
-                suspect_name = str(proposal["suspect"].get("name") or "").strip().lower()
-                for a in existing_accs:
-                    if a.get("withdrawn"):
-                        continue
-                    if (suspect_emp and str(a.get("employee_id") or "").strip().lower() == suspect_emp) or (
-                        suspect_name and str(a.get("name") or "").strip().lower() == suspect_name
-                    ):
-                        already_accused = True
-                        break
-            except Exception:
-                pass
-
-            if not already_accused:
-                try:
-                    accusation_result = client.accuse(
-                        name=proposal["suspect"]["name"],
-                        employee_id=proposal["suspect"].get("employee_no") or proposal["suspect"]["person_id"],
-                        transaction_ids=proposal["transaction_ids"],
-                        document_ids=proposal["document_ids"],
-                        reasoning=proposal["draft_reasoning"],
-                    )
-                    outcome = "auto_accused"
-                except PBCClientError as exc:
-                    accusation_result = {"error": str(exc.payload)}
-                    outcome = "proposal_ready"
+        # Autopilot never sends an accusation by itself (AUTOPILOT_MAY_FILE): the proposal waits for a person's click.
+        # If filing is ever switched on, it must pass the same server gate as a manual filing.
+        if body.mode == "autonomous" and body.auto_submit_accusation and proposal and proposal.get("auto_accuse_eligible"):
+            if not AUTOPILOT_MAY_FILE:
+                proposal["filing_note"] = "Ready for your approval: autopilot never files an accusation by itself."
+            else:
+                gate = _accusation_gate(
+                    ds,
+                    proposal["suspect"]["name"],
+                    proposal["suspect"].get("employee_no") or proposal["suspect"]["person_id"],
+                    proposal["transaction_ids"],
+                    proposal["document_ids"],
+                )
+                if not gate["allowed"]:
+                    accusation_result = {"error": "server gate: " + ("; ".join(gate["blockers"][:3]) or gate["message"])}
+                else:
+                    try:
+                        accusation_result = client.accuse(
+                            name=proposal["suspect"]["name"],
+                            employee_id=proposal["suspect"].get("employee_no") or proposal["suspect"]["person_id"],
+                            transaction_ids=proposal["transaction_ids"],
+                            document_ids=proposal["document_ids"],
+                            reasoning=proposal["draft_reasoning"],
+                        )
+                        outcome = "auto_accused"
+                    except PBCClientError as exc:
+                        accusation_result = {"error": str(exc.payload)}
 
     return {
         "done": False,
