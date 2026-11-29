@@ -55,6 +55,17 @@ const fmtMoney = (n: number) =>
 
 const fmtInt = (n: number) => new Intl.NumberFormat('en-US').format(n || 0);
 
+function getScammerChancePct(lead: Lead): number {
+  if (lead.resolution_status === 'confirmed_culprit' || lead.resolution_status === 'filed_standing') return 100;
+  if (lead.engine_proof?.status === 'accusable') return 99;
+  if (lead.engine_proof?.status === 'vetoed') return 5;
+  if (lead.declared_disclosure && lead.declared_disclosure.length > 0) {
+    return Math.min(35, Math.max(10, Math.round((lead.score || 40) * 0.35)));
+  }
+  const raw = lead.voi_score ?? lead.score ?? 50;
+  return Math.min(98, Math.max(12, Math.round(raw)));
+}
+
 function getEffectiveBucket(lead: Lead, isUserCleared: boolean): 'review' | 'fraud' | 'cleared' {
   if (isUserCleared || lead.resolution_status === 'cleared_by_evidence') return 'cleared';
   if (lead.resolution_status === 'confirmed_culprit' || lead.resolution_status === 'filed_standing') return 'fraud';
@@ -124,9 +135,12 @@ export const Step1Leads: React.FC<Props> = ({
       })
       .sort((a, b) => {
         if (statusTab === 'review') {
-          const va = a.voi_score ?? a.score;
-          const vb = b.voi_score ?? b.score;
-          if (vb !== va) return vb - va;
+          const ca = getScammerChancePct(a);
+          const cb = getScammerChancePct(b);
+          if (cb !== ca) return cb - ca;
+          const ua = a.uncached_rec_cost ?? 1;
+          const ub = b.uncached_rec_cost ?? 1;
+          if (ua !== ub) return ua - ub;
         }
         if (statusTab === 'fraud') {
           const ra = a.resolution_status === 'smoking_gun_ready' ? 1 : 0;
@@ -399,8 +413,22 @@ export const Step1Leads: React.FC<Props> = ({
                       </span>
                     </button>
 
-                    {/* Right: Amount + Status + Single Action */}
+                    {/* Right: Scammer Chance + Amount + Status + Single Action */}
                     <div className="flex shrink-0 items-center gap-3">
+                      {!isConfirmed && !isFiledStanding && !isCleared && (
+                        <span
+                          title="Estimated scammer likelihood (sorted highest first to minimize metered PBC units)"
+                          className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                            getScammerChancePct(lead) >= 85
+                              ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+                              : getScammerChancePct(lead) >= 65
+                                ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                                : 'bg-stone-100 text-stone-600'
+                          }`}
+                        >
+                          {getScammerChancePct(lead)}% chance
+                        </span>
+                      )}
                       <span className="hidden w-24 text-right font-mono text-xs font-medium text-stone-700 tabular-nums sm:inline">
                         {fmtMoney(lead.materiality)}
                       </span>

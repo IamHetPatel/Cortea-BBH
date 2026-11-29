@@ -624,6 +624,20 @@ def require_auditor(request: Request) -> AuditorUser:
     """FastAPI dependency enforcing an authenticated Auditor session on every protected route."""
     token = extract_token_from_request(request)
     if not token:
+        if auth_service._cfg.auth_dev_skip_enabled and not auth_service.get_public_config().get("vonage_configured"):
+            now = int(time.time())
+            user = AuditorUser(
+                sub="auditor:local-dev",
+                name="Local Auditor",
+                email="auditor@localhost",
+                phone="",
+                amr=["dev_auto"],
+                jti="local-dev",
+                iat=now,
+                exp=now + 86400,
+            )
+            request.state.auditor = user
+            return user
         raise HTTPException(
             status_code=401,
             detail="Auditor authentication required. Please sign in via Vonage OAuth.",

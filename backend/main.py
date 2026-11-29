@@ -1420,11 +1420,44 @@ def get_autopilot_proposal(
             sg_by_tx.setdefault(tx, []).append(sg)
     home_idx = analyzer._extract_personnel_home_addresses(client.get_all_cached_documents())
 
+    # Collect ALL already-accused people & transactions (both API & local cache, standing or confirmed)
+    # so Assisted / Autopilot NEVER proposes another doc or duplicate accusation for an already-accused person.
+    accused_keys: set[str] = set()
+    accused_txs: set[str] = set()
+    try:
+        all_accs = (client.list_accusations() or {}).get("accusations", [])
+    except Exception:
+        all_accs = []
+    for a in all_accs:
+        if a.get("withdrawn"):
+            continue
+        for k in ("person_id", "employee_id", "name"):
+            v = str(a.get(k) or "").strip().lower()
+            if v:
+                accused_keys.add(v)
+        for tx in a.get("transaction_ids") or []:
+            accused_txs.add(str(tx).strip())
+
+    def _lead_targets_accused(lead_obj: dict[str, Any]) -> bool:
+        if lead_obj.get("resolution_status") in ("confirmed_culprit", "filed_standing"):
+            return True
+        if lead_obj.get("matched_accusation"):
+            return True
+        ent = lead_obj.get("involved_entities") or {}
+        for k in ("person_id", "employee_no", "name", "preparer"):
+            v = str(ent.get(k) or "").strip().lower()
+            if v and v in accused_keys:
+                return True
+        pool_tx = (lead_obj.get("recommended_pbc_ids") or []) + (lead_obj.get("all_transaction_ids") or [])
+        if any(str(tx).strip() in accused_txs for tx in pool_tx):
+            return True
+        return False
+
     # 1. Build pending accusation proposals from smoking_gun_ready leads (0 extra units!)
     pending_accusations: list[dict[str, Any]] = []
     seen_suspects: set[str] = set()
     for lead in leads:
-        if lead["lead_id"] in excluded:
+        if lead["lead_id"] in excluded or _lead_targets_accused(lead):
             continue
         if lead.get("declared_disclosure"):
             continue
@@ -1447,18 +1480,25 @@ def get_autopilot_proposal(
         prop = _build_accusation_proposal(
             store, client, analyzer, lead, pulled_tx, det, tx_docs, tx_sgs, tx_attrs, verdict
         )
-        if prop and prop["suspect"]["person_id"] not in seen_suspects:
-            seen_suspects.add(prop["suspect"]["person_id"])
-            pending_accusations.append(prop)
+        if prop:
+            s_pid = str(prop["suspect"].get("person_id") or "").strip().lower()
+            s_emp = str(prop["suspect"].get("employee_no") or "").strip().lower()
+            s_name = str(prop["suspect"].get("name") or "").strip().lower()
+            if (s_pid in accused_keys) or (s_emp in accused_keys) or (s_name in accused_keys):
+                continue
+            if prop["suspect"]["person_id"] not in seen_suspects:
+                seen_suspects.add(prop["suspect"]["person_id"])
+                pending_accusations.append(prop)
         if len(pending_accusations) >= 5:
             break
 
-    # 2. Next recommended 1-unit document pull (respecting excluded cleared leads)
+    # 2. Next recommended 1-unit document pull (excluding cleared AND already-accused people)
     pending_leads = [
         l
         for l in leads
         if l.get("resolution_status") == "pending"
         and l["lead_id"] not in excluded
+        and not _lead_targets_accused(l)
         and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
     ]
     pending_leads.sort(
@@ -1533,6 +1573,31 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     target_lead: dict[str, Any] | None = None
     target_entry_id = body.entry_id
 
+    # Never pick a lead targeting an already-accused person in Assisted/Autopilot step
+    accused_keys_step: set[str] = set()
+    accused_txs_step: set[str] = set()
+    try:
+        for a in (client.list_accusations() or {}).get("accusations", []):
+            if a.get("withdrawn"):
+                continue
+            for k in ("person_id", "employee_id", "name"):
+                v = str(a.get(k) or "").strip().lower()
+                if v:
+                    accused_keys_step.add(v)
+            for tx in a.get("transaction_ids") or []:
+                accused_txs_step.add(str(tx).strip())
+    except Exception:
+        pass
+
+    def _is_accused_lead(lead_obj: dict[str, Any]) -> bool:
+        if lead_obj.get("resolution_status") in ("confirmed_culprit", "filed_standing") or lead_obj.get("matched_accusation"):
+            return True
+        ent = lead_obj.get("involved_entities") or {}
+        if any(str(ent.get(k) or "").strip().lower() in accused_keys_step for k in ("person_id", "employee_no", "name", "preparer") if ent.get(k)):
+            return True
+        pool_tx = (lead_obj.get("recommended_pbc_ids") or []) + (lead_obj.get("all_transaction_ids") or [])
+        return any(str(tx).strip() in accused_txs_step for tx in pool_tx)
+
     if body.lead_id:
         target_lead = next((l for l in leads if l["lead_id"] == body.lead_id), None)
     if not target_lead and not target_entry_id:
@@ -1541,6 +1606,7 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
             for l in leads
             if l.get("resolution_status") == "pending"
             and l["lead_id"] not in excluded
+            and not _is_accused_lead(l)
             and (l.get("recommended_pbc_ids") or l.get("all_transaction_ids"))
         ]
         pending.sort(

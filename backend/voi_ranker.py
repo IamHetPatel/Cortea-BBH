@@ -66,16 +66,20 @@ def apply_adaptive_voi_ranking(
             "correct": a.get("correct"),
         }
         emp_key = str(a.get("employee_id") or "").strip().lower()
+        name_key = str(a.get("name") or "").strip().lower()
+        pid_key = str(a.get("person_id") or "").strip().lower()
         if a.get("correct") is True:
             for tx in a.get("transaction_ids") or []:
                 confirmed_acc_by_tx[tx] = meta
-            if emp_key:
-                confirmed_acc_by_person[emp_key] = meta
+            for k in (emp_key, name_key, pid_key):
+                if k:
+                    confirmed_acc_by_person[k] = meta
         elif a.get("correct") is None:
             for tx in a.get("transaction_ids") or []:
                 standing_acc_by_tx[tx] = meta
-            if emp_key:
-                standing_acc_by_person[emp_key] = meta
+            for k in (emp_key, name_key, pid_key):
+                if k:
+                    standing_acc_by_person[k] = meta
 
     # Pass 1: Classify every lead's current resolution state from ALREADY-RETRIEVED evidence (0 extra units!)
     cat_hits: dict[str, float] = defaultdict(float)
@@ -94,16 +98,19 @@ def apply_adaptive_voi_ranking(
 
         pid = str(ent.get("person_id") or "").strip().lower()
         emp = str(ent.get("employee_no") or "").strip().lower()
+        ent_name = str(ent.get("name") or ent.get("preparer") or "").strip().lower()
 
         matched_confirmed = (
             next((confirmed_acc_by_tx[tx] for tx in tx_pool if tx in confirmed_acc_by_tx), None)
             or (confirmed_acc_by_person.get(pid) if pid else None)
             or (confirmed_acc_by_person.get(emp) if emp else None)
+            or (confirmed_acc_by_person.get(ent_name) if ent_name else None)
         )
         matched_standing = (
             next((standing_acc_by_tx[tx] for tx in tx_pool if tx in standing_acc_by_tx), None)
             or (standing_acc_by_person.get(pid) if pid else None)
             or (standing_acc_by_person.get(emp) if emp else None)
+            or (standing_acc_by_person.get(ent_name) if ent_name else None)
         )
 
         # Strictly API-confirmed (correct: true) or caller-provided confirmed_tx_ids/confirmed_person_ids

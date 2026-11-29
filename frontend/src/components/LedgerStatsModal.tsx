@@ -193,7 +193,7 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
           {!loading && stats && (
             <>
               {/* 1. Headline Metrics Strip */}
-              <section className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+              <section className="grid grid-cols-2 gap-3.5 md:grid-cols-4 animate-fp-fade-up">
                 <div className="rounded-xl border border-stone-200 bg-white p-4">
                   <div className="flex items-center justify-between text-sm text-stone-500">
                     <span>Initial CSV rows</span>
@@ -480,18 +480,24 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
                     Observed leading digit of positive entry amounts (dark) compared with theoretical Benford expectation (light).
                   </p>
                   <div className="mt-5 flex h-44 items-end gap-2">
-                    {stats.benford.map((b) => (
+                    {stats.benford.map((b, idx) => (
                       <div key={b.digit} className="flex flex-1 flex-col items-center gap-1">
                         <div className="flex h-36 w-full items-end justify-center gap-0.5">
                           <div
                             title={`Digit ${b.digit} observed: ${b.observed_percent}% (${b.count.toLocaleString()} entries)`}
-                            style={{ height: `${Math.max(4, (b.observed_percent / 36) * 100)}%` }}
-                            className="w-2.5 rounded-t bg-stone-900"
+                            style={{
+                              height: `${Math.max(4, (b.observed_percent / 36) * 100)}%`,
+                              animationDelay: `${idx * 45}ms`,
+                            }}
+                            className="w-2.5 rounded-t bg-stone-900 animate-fp-bar-y transition-colors hover:bg-stone-700"
                           />
                           <div
                             title={`Digit ${b.digit} expected: ${b.expected_percent}%`}
-                            style={{ height: `${Math.max(4, (b.expected_percent / 36) * 100)}%` }}
-                            className="w-2 rounded-t bg-stone-300"
+                            style={{
+                              height: `${Math.max(4, (b.expected_percent / 36) * 100)}%`,
+                              animationDelay: `${idx * 45 + 60}ms`,
+                            }}
+                            className="w-2 rounded-t bg-stone-300 animate-fp-bar-y"
                           />
                         </div>
                         <span className="font-mono text-sm font-medium text-stone-700">{b.digit}</span>
@@ -503,25 +509,71 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
               </section>
 
               {/* 4. Monthly Entry Volume + Day of Week */}
-              <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+              <section className="grid grid-cols-1 gap-4 lg:grid-cols-12 animate-fp-fade-up" style={{ animationDelay: '120ms' }}>
                 <div className="rounded-2xl border border-stone-200 bg-white p-5 lg:col-span-7">
-                  <h3 className="text-base font-semibold text-stone-900">Monthly Entry Activity</h3>
-                  <p className="mt-0.5 text-sm text-stone-500">
-                    Journal entry count per calendar month across the engagement period.
-                  </p>
-                  <div className="mt-4 flex h-36 items-end gap-1.5">
-                    {stats.monthly.map((m) => (
-                      <div key={m.month} className="flex flex-1 flex-col items-center gap-1">
-                        <div className="flex h-28 w-full items-end justify-center">
-                          <div
-                            title={`${m.month}: ${m.entry_count.toLocaleString()} entries (${fmtCompactMoney(m.total_amount)})`}
-                            style={{ height: `${Math.max(6, (m.entry_count / maxMonthlyEntries) * 100)}%` }}
-                            className="w-full max-w-[26px] rounded-t bg-stone-800 transition hover:bg-stone-600"
-                          />
-                        </div>
-                        <span className="font-mono text-xs text-stone-500">{m.month.slice(2)}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-semibold text-stone-900">Monthly Entry Activity</h3>
+                      <p className="mt-0.5 text-sm text-stone-500">
+                        Journal entry count per calendar month across the engagement period.
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-stone-100 px-2.5 py-0.5 font-mono text-[11px] text-stone-600 tabular-nums">
+                      Peak: {maxMonthlyEntries.toLocaleString()}
+                    </span>
+                  </div>
+
+                  {/* Chart with explicit Y-axis (Entries), dashed gridlines, animated bars, and X-axis (Calendar Month) */}
+                  <div className="mt-5 flex items-stretch gap-2">
+                    <div className="flex items-center">
+                      <span className="-rotate-90 whitespace-nowrap font-mono text-[10px] font-medium tracking-wide text-stone-400 uppercase">
+                        Entries
+                      </span>
+                    </div>
+                    {/* Y-Axis ticks */}
+                    <div className="flex h-40 w-12 shrink-0 flex-col justify-between pb-5 text-right font-mono text-[11px] text-stone-400 tabular-nums">
+                      <span>{maxMonthlyEntries.toLocaleString()}</span>
+                      <span>{Math.round(maxMonthlyEntries * 0.5).toLocaleString()}</span>
+                      <span>0</span>
+                    </div>
+
+                    {/* Plot area with Y-axis line, gridlines, bars, and X-axis baseline */}
+                    <div className="flex flex-1 flex-col">
+                      <div className="relative flex h-36 items-end gap-1.5 border-b border-l border-stone-300 px-2 pt-1">
+                        {/* Horizontal dashed gridlines */}
+                        <div className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-stone-200/80" />
+                        <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-stone-200/80" />
+                        {stats.monthly.map((m, idx) => (
+                          <div key={m.month} className="group relative flex h-full flex-1 flex-col items-center justify-end">
+                            <span className="pointer-events-none mb-0.5 hidden font-mono text-[10px] text-stone-600 tabular-nums group-hover:block">
+                              {m.entry_count.toLocaleString()}
+                            </span>
+                            <div
+                              title={`${m.month}: ${m.entry_count.toLocaleString()} entries (${fmtCompactMoney(m.total_amount)})`}
+                              style={{
+                                height: `${Math.max(6, (m.entry_count / maxMonthlyEntries) * 100)}%`,
+                                animationDelay: `${idx * 45}ms`,
+                              }}
+                              className="w-full max-w-[28px] rounded-t bg-stone-800 animate-fp-bar-y transition-colors hover:bg-stone-600"
+                            />
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                      {/* X-Axis month ticks */}
+                      <div className="mt-1.5 flex gap-1.5 px-2">
+                        {stats.monthly.map((m) => (
+                          <span
+                            key={m.month}
+                            className="flex-1 text-center font-mono text-[11px] text-stone-500 tabular-nums"
+                          >
+                            {m.month.slice(2)}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="mt-1.5 text-center font-mono text-[10px] font-medium tracking-wide text-stone-400 uppercase">
+                        Calendar Month (YY-MM)
+                      </div>
+                    </div>
                   </div>
                 </div>
 
@@ -530,14 +582,17 @@ export const LedgerStatsModal: React.FC<Props> = ({ dataset, open, onClose }) =>
                   <p className="mt-0.5 text-sm text-stone-500">
                     Posting cadence across weekdays (helps detect off-schedule runs and weekend entries).
                   </p>
-                  <div className="mt-4 space-y-2">
-                    {stats.day_of_week.map((d) => (
+                  <div className="mt-4 space-y-2.5">
+                    {stats.day_of_week.map((d, idx) => (
                       <div key={d.day} className="flex items-center gap-3 text-sm">
                         <span className="w-24 text-stone-700">{d.day}</span>
                         <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-stone-100">
                           <div
-                            style={{ width: `${Math.max(2, (d.entry_count / maxDowEntries) * 100)}%` }}
-                            className="h-2.5 rounded-full bg-stone-800"
+                            style={{
+                              width: `${Math.max(2, (d.entry_count / maxDowEntries) * 100)}%`,
+                              animationDelay: `${idx * 55}ms`,
+                            }}
+                            className="h-2.5 rounded-full bg-stone-800 animate-fp-bar-x"
                           />
                         </div>
                         <span className="w-20 text-right font-mono text-sm text-stone-600 tabular-nums">

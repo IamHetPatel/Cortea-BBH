@@ -8,7 +8,6 @@ import {
   FileSearch,
   FolderCheck,
   Monitor,
-  Play,
   Search,
   Send,
   ShieldAlert,
@@ -27,7 +26,6 @@ interface Props {
   staffList: StaffMember[];
   presentationMode: boolean;
   onTogglePresentationMode: () => void;
-  onStartGuidedDemo: () => void;
   onNavigateStep: (step: 1 | 2 | 3 | 4, opts?: { dossierMode?: 'dossier' | 'draft' }) => void;
   onOpenDrawer: (drawer: 'ledger' | 'records' | 'dev') => void;
   onOpenStats: () => void;
@@ -44,7 +42,6 @@ export const CommandPalette: React.FC<Props> = ({
   staffList,
   presentationMode,
   onTogglePresentationMode,
-  onStartGuidedDemo,
   onNavigateStep,
   onOpenDrawer,
   onOpenStats,
@@ -248,23 +245,9 @@ export const CommandPalette: React.FC<Props> = ({
 
           <div>
             <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wide text-stone-400 uppercase">
-              Demo &amp; Display
+              Display
             </div>
             <div className="space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onStartGuidedDemo();
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-800 transition hover:bg-stone-100"
-              >
-                <span className="flex items-center gap-2">
-                  <Play className="h-3.5 w-3.5 text-stone-600" />
-                  <span className="font-medium">Start Guided 2-Minute Demo</span>
-                </span>
-                <span className="font-mono text-[11px] text-stone-400">6 beats</span>
-              </button>
               <button
                 type="button"
                 onClick={() => {

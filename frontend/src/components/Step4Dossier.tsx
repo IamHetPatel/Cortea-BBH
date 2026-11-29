@@ -123,11 +123,69 @@ export const Step4Dossier: React.FC<Props> = ({
     if (initialTxIds.length > 0) setTxInput(Array.from(new Set(initialTxIds)).join(', '));
     if (initialDocIds.length > 0) setDocInput(Array.from(new Set(initialDocIds)).join(', '));
     const markedSuspect = Object.values(assessments).find((a) => a.status === 'suspect');
-    if (markedSuspect && staffList.length) {
-      const found = staffList.find((s) => s.person_id === markedSuspect.person_id);
-      if (found) setSelectedPerson(found);
+    if (markedSuspect) {
+      const found =
+        staffList.find((s) => s.person_id === markedSuspect.person_id) ||
+        staffList.find((s) => s.employee_no === markedSuspect.person_id) ||
+        staffList.find((s) => s.name.toLowerCase() === markedSuspect.name.toLowerCase());
+      if (found) {
+        setSelectedPerson(found);
+      } else {
+        setSelectedPerson({
+          person_id: markedSuspect.person_id,
+          employee_no: '',
+          name: markedSuspect.name,
+          title: markedSuspect.roleHint || 'Suspect',
+          department: '',
+          site: '',
+          manager_id: '',
+          prepared_count: 0,
+          prepared_volume: 0,
+          approved_count: 0,
+          approved_volume: 0,
+          approval_limit: '',
+          access_rights: [],
+          disclosures: [],
+        });
+      }
     }
   }, [initialTxIds, initialDocIds, assessments, staffList]);
+
+  useEffect(() => {
+    if (mode !== 'draft' || !selectedPerson || txList.length === 0 || reasoning.trim().length > 0 || drafting) {
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setDrafting(true);
+      api
+        .draftReasoning(dataset, {
+          person_id: selectedPerson.person_id,
+          transaction_ids: txList,
+          document_ids: docList,
+        })
+        .then((res) => {
+          if (!active || !res?.reasoning) return;
+          let text = res.reasoning;
+          if (innocentNotes.length > 0) {
+            text +=
+              '\n\nOthers reviewed and ruled out as innocent:\n' +
+              innocentNotes
+                .map((a) => `- ${a.name} (${a.person_id}): ${a.note || 'Normal job duties, no personal gain.'}`)
+                .join('\n');
+          }
+          setReasoning((cur) => (cur.trim().length === 0 ? text : cur));
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setDrafting(false);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [dataset, mode, selectedPerson?.person_id, txInput, docInput]);
 
   const txList = txInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
   const docList = docInput.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);

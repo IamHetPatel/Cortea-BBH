@@ -317,6 +317,45 @@ export const Step3InspectEvidence: React.FC<Props> = ({
     }
   };
 
+  const handleProceedToVerdict = () => {
+    onAddCitedTx(detail.entry.entry_id);
+
+    const alreadySuspect = Object.values(assessments).some((a) => a.status === 'suspect');
+    if (!alreadySuspect) {
+      const topAttr =
+        (detail.person_attributions || []).find((a) => a.classification === 'strong_suspect') ||
+        (detail.person_attributions || []).find((a) => a.classification === 'suspect') ||
+        (detail.person_attributions || []).find((a) => a.classification !== 'keyer_only');
+      if (topAttr) {
+        onUpdateAssessment(topAttr.person_id, {
+          person_id: topAttr.person_id,
+          name: topAttr.name,
+          roleHint: topAttr.title || topAttr.ledger_roles?.[0] || 'Suspect',
+          status: 'suspect',
+          note: topAttr.benefit?.[0] || topAttr.knowledge?.[0] || 'Auto-selected top attributed suspect.',
+        });
+      } else if (involvedPeople.length > 0) {
+        const fallback = involvedPeople[0];
+        onUpdateAssessment(fallback.person_id, {
+          person_id: fallback.person_id,
+          name: fallback.name,
+          roleHint: fallback.roleHint,
+          status: 'suspect',
+          note: 'Auto-selected from inspected ledger entry.',
+        });
+      }
+    }
+
+    if (pinnedDocIds.length === 0 && detail.documents.length > 0) {
+      const sortedDocs = [...detail.documents].sort(
+        (a, b) => (b.red_flags?.length || 0) - (a.red_flags?.length || 0),
+      );
+      sortedDocs.slice(0, 15).forEach((d) => onTogglePinDoc(d.document_id));
+    }
+
+    onProceedToVerdict();
+  };
+
   return (
     <div className="mx-auto max-w-[1360px] space-y-4">
       {/* Compact Entry Header + Contextual Primary Action */}
@@ -359,7 +398,7 @@ export const Step3InspectEvidence: React.FC<Props> = ({
           ) : (
             <button
               type="button"
-              onClick={onProceedToVerdict}
+              onClick={handleProceedToVerdict}
               className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-stone-800"
             >
               Draft Verdict

@@ -10,7 +10,6 @@ import {
   LogOut,
   Monitor,
   MoreVertical,
-  Play,
   ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
@@ -20,7 +19,6 @@ import { AuditorLogin } from './components/AuditorLogin';
 import { AutonomySettingsModal } from './components/AutonomySettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
-import { GuidedDemoOverlay } from './components/GuidedDemoOverlay';
 import { InfoTooltip } from './components/InfoTooltip';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
@@ -157,16 +155,15 @@ export const App: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [guidedDemoOpen, setGuidedDemoOpen] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
   const [hideApiAccusations, setHideApiAccusations] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(HIDE_API_ACCUSATIONS_KEY);
-      if (raw !== null) return raw !== 'false';
+      if (raw !== null) return raw === 'true';
     } catch {
       // ignore storage errors
     }
-    return true;
+    return false;
   });
 
   const toggleHideApiAccusations = useCallback(() => {
@@ -960,22 +957,6 @@ export const App: React.FC = () => {
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      setGuidedDemoOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
-                  >
-                    <Play className="h-3.5 w-3.5 text-stone-500" />
-                    <div>
-                      <div className="font-medium text-stone-900">Guided 2-Min Demo</div>
-                      <div className="text-[11px] text-stone-400">6-beat walkthrough overlay</div>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
                       setPresentationMode((v) => !v);
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
@@ -1242,7 +1223,6 @@ export const App: React.FC = () => {
         staffList={staffList}
         presentationMode={presentationMode}
         onTogglePresentationMode={() => setPresentationMode((v) => !v)}
-        onStartGuidedDemo={() => setGuidedDemoOpen(true)}
         onNavigateStep={(targetStep, opts) =>
           navigate(
             makeStepRoute(targetStep, {
@@ -1265,30 +1245,6 @@ export const App: React.FC = () => {
             }),
           )
         }
-      />
-
-      <GuidedDemoOverlay
-        open={guidedDemoOpen}
-        onClose={() => setGuidedDemoOpen(false)}
-        onJumpLeads={() => navigate(makeStepRoute(1, { drawer: null }))}
-        onJumpInspectCulprit={() => {
-          const bestLead =
-            leads.find((l) => l.engine_proof?.status === 'accusable' && l.cached_total_count > 0) ||
-            leads.find((l) => l.cached_total_count > 0) ||
-            leads[0];
-          const eid =
-            bestLead?.recommended_pbc_ids[0] ||
-            bestLead?.all_transaction_ids[0] ||
-            (dataset === 'practice' ? 'GJ-2025-0000884' : '');
-          if (eid) {
-            navigate(makeStepRoute(3, { inspectEntryId: eid, docId: null, drawer: null }));
-          } else {
-            navigate(makeStepRoute(1, { drawer: null }));
-          }
-        }}
-        onJumpPipelineEngine={() => setDrawer('dev')}
-        onJumpDraft={() => navigate(makeStepRoute(4, { dossierMode: 'draft', drawer: null }))}
-        onJumpDossiers={() => navigate(makeStepRoute(4, { dossierMode: 'dossier', drawer: null }))}
       />
     </div>
   );
