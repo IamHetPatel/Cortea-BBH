@@ -23,7 +23,7 @@ import json
 import pathlib
 import sqlite3
 import sys
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from engine import acts, db
 from engine.detect_docs import norm
@@ -45,12 +45,22 @@ def _open_ro(path: pathlib.Path) -> Optional[sqlite3.Connection]:
     return con
 
 
-def _record_kinds(dataset_dir: pathlib.Path) -> collections.Counter:
+def _record_files(dataset_dir: pathlib.Path) -> Dict[str, Set[str]]:
+    """kind -> file names without extension (a record kept as both .html and .pdf counts once)."""
     index = dataset_dir / "records" / "index.csv"
+    out: Dict[str, Set[str]] = collections.defaultdict(set)
     if not index.exists():
-        return collections.Counter()
+        return out
     with index.open(newline="", encoding="utf-8") as fh:
-        return collections.Counter((row.get("kind") or "").strip() for row in csv.DictReader(fh) if row.get("kind"))
+        for row in csv.DictReader(fh):
+            kind = (row.get("kind") or "").strip()
+            if kind:
+                out[kind].add(pathlib.PurePosixPath((row.get("path") or "").strip()).stem)
+    return out
+
+
+def _record_kinds(dataset_dir: pathlib.Path) -> collections.Counter:
+    return collections.Counter({k: len(v) for k, v in _record_files(dataset_dir).items()})
 
 
 def _memo_kinds(con: Optional[sqlite3.Connection]) -> collections.Counter:
@@ -78,6 +88,7 @@ def compare(dataset: str, against: str = "practice", root: Optional[pathlib.Path
     new_con, ref_con = _open_ro(new_dir / "engine.sqlite"), _open_ro(ref_dir / "engine.sqlite")
     try:
         rec_new, rec_ref = _record_kinds(new_dir), _record_kinds(ref_dir)
+        files_new, files_ref = _record_files(new_dir), _record_files(ref_dir)
         memo_new, memo_ref = _memo_kinds(new_con), _memo_kinds(ref_con)
         docs_new, docs_ref = _doc_labels(new_con), _doc_labels(ref_con)
     finally:
@@ -114,6 +125,11 @@ def compare(dataset: str, against: str = "practice", root: Optional[pathlib.Path
         "ready": {"records": bool(rec_new), "ledger": bool(memo_new), "documents": bool(docs_new)},
         "new_record_kinds": [{"kind": k, "files": n} for k, n in sorted(rec_new.items()) if k not in rec_ref],
         "missing_record_kinds": sorted(k for k in rec_ref if k not in rec_new),
+        # new files inside a kind whose file names carry over between datasets (policies: POL-EXP, ...); kinds
+        # named per record (one file per entry, period or id) share no names and are skipped
+        "new_record_files": [{"kind": k, "files": sorted(files_new[k] - files_ref[k])}
+                             for k in sorted(files_new) if k in files_ref and files_new[k] & files_ref[k]
+                             and files_new[k] - files_ref[k]],
         "new_memo_kinds": new_memo,
         "grown_memo_kinds": grown,
         "new_document_kinds": new_doc_kinds,
@@ -133,7 +149,9 @@ def report(res: Dict[str, Any]) -> str:
     elif res["new_record_kinds"]:
         lines += [f"   NEW  {r['kind']}  ({r['files']} file(s))" for r in res["new_record_kinds"][:cap]]
     else:
-        lines.append("   nothing new")
+        lines.append("   no new record types")
+    for r in res.get("new_record_files", [])[:cap]:
+        lines.append(f"   NEW FILES in {r['kind']}: " + ", ".join(r["files"][:CONFIG["max_labels_per_kind"]]))
     if res["ready"]["records"] and res["missing_record_kinds"]:
         lines.append("   not present this time: " + ", ".join(res["missing_record_kinds"][:cap]))
 

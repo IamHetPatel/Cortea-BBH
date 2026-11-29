@@ -11,7 +11,7 @@ def _dataset(root: pathlib.Path, name: str, records, memo_kinds, docs) -> None:
     d = root / name
     (d / "records").mkdir(parents=True)
     (d / "records" / "index.csv").write_text("path,kind,subject ids,title\n" +
-                                             "".join(f"{k}/x.csv,{k},all,x\n" for k in records))
+                                             "".join(f"{k}/{n}.csv,{k},all,x\n" for k in records for n in (["POL-A", "POL-B"] if k == "policy" and name == "new" else ["POL-A"] if k == "policy" else ["x"])))
     con = sqlite3.connect(d / "engine.sqlite")
     con.executescript(db.SCHEMA)
     for i, kind in enumerate(memo_kinds):
@@ -41,6 +41,7 @@ class WhatsNewTest(unittest.TestCase):
         self.assertEqual([g["memo_kind"] for g in res["grown_memo_kinds"]], ["wire"])   # 10% -> 40%
         self.assertEqual([d["kind"] for d in res["new_document_kinds"]], ["capitalisation_memo"])
         self.assertEqual(res["new_labels_on_known_kinds"], [{"kind": "supplier_invoice", "labels": ["project code"]}])
+        self.assertEqual(res["new_record_files"], [{"kind": "policy", "files": ["POL-B"]}])   # a new policy file
         self.assertIn("capex_transfer", whats_new.report(res))
 
 
