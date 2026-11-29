@@ -66,7 +66,7 @@ Safety switches, from strongest to weakest:
 
 ## Final morning, step by step (opens Sunday 09:00)
 
-About 15 minutes in total. Nothing below spends a unit until step 6.
+About 15 minutes in total. Nothing below spends a unit until step 7.
 
 1. **Check the code is sound** (1 minute): `.venv/bin/python eval/run_all.py`. Expect `ALL CHECKS PASSED`.
 2. **Download the Final** (free, no token needed):
@@ -93,7 +93,8 @@ About 15 minutes in total. Nothing below spends a unit until step 6.
    - the line count matches the ledger (`wc -l data/final/ledger.csv` minus 1);
    - the staff and supplier counts are above 0;
    - the engine summary says `ready`.
-6. **Investigate**: request one entry at a time, starting from the top of the plan. File an accusation only when the server gate accepts it. An override needs a written reason, and on the Final a wrong accusation counts against us until it is withdrawn.
+6. **See what is new** (0 units, 5 seconds): `.venv/bin/python -m engine.whats_new final`. It lists record types, entry types and (after the first fetches) document kinds and fields that practice never had. Anything listed there is a scheme our rules may not know yet: look at it first, and run it again after the first few requests.
+7. **Investigate**: request one entry at a time, starting from the top of the plan. File an accusation only when the server gate accepts it. An override needs a written reason, and on the Final a wrong accusation counts against us until it is withdrawn.
 
 Things that would break, and how they show up:
 - the folder must be named `final`;
