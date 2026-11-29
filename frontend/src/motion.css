@@ -1,0 +1,259 @@
+/* =====================================================================
+   ForensicPulse Motion Layer (motion.css)
+   Strict presentation-layer animations.
+   Only transform, opacity, clip-path, stroke-dashoffset, grid-template-rows.
+   All animations gated by html[data-motion="on"] and prefers-reduced-motion.
+   ===================================================================== */
+
+:root {
+  --fp-dur-retract: 200ms;
+  --fp-dur-stamp: 220ms;
+  --fp-dur-eff: 300ms;
+  --fp-dur-thread: 500ms;
+  --fp-dur-circle: 600ms;
+  --fp-dur-scan: 700ms;
+  --fp-dur-hold: 800ms;
+  --fp-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --fp-token-person: #d97706; /* warm amber for person -> entry */
+  --fp-token-doc: #0f766e;    /* cool teal for entry -> document */
+  --fp-token-match: #15803d;  /* emerald/green for verified match */
+  --fp-token-discrepancy: #be123c; /* red ONLY for proven discrepancy */
+}
+
+/* Feature 1: Evidence chain thread draw + pin scale + text fade */
+@keyframes fpThreadDraw {
+  from {
+    stroke-dashoffset: var(--thread-len, 160);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes fpPinIn {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fpNodeTextIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+html[data-motion="on"] .fp-thread-path {
+  stroke-dasharray: var(--thread-len, 160);
+  stroke-dashoffset: var(--thread-len, 160);
+  animation: fpThreadDraw var(--fp-dur-thread) var(--fp-ease-out) both;
+}
+
+html[data-motion="on"] .fp-thread-pin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fpPinIn 220ms var(--fp-ease-out) both;
+}
+
+html[data-motion="on"] .fp-thread-text {
+  animation: fpNodeTextIn 220ms var(--fp-ease-out) both;
+}
+
+/* Feature 2: Document inspection scanner bar + verification tick + discrepancy stamp */
+@keyframes fpDocScan {
+  0% {
+    opacity: 0;
+    transform: translateY(0%);
+  }
+  12% {
+    opacity: 0.85;
+  }
+  88% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(560px);
+  }
+}
+
+@keyframes fpTickDraw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes fpStampLand {
+  0% {
+    opacity: 0;
+    transform: scale(1.3);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fpSoftRing {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
+html[data-motion="on"] .fp-doc-scanner {
+  animation: fpDocScan var(--fp-dur-scan) linear 1 both;
+}
+
+html[data-motion="on"] .fp-check-tick {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: fpTickDraw 320ms var(--fp-ease-out) both;
+}
+
+html[data-motion="on"] .fp-stamp-land {
+  animation: fpStampLand var(--fp-dur-stamp) var(--fp-ease-out) both;
+}
+
+html[data-motion="on"] .fp-discrepancy-ring {
+  animation: fpSoftRing 520ms var(--fp-ease-out) 1 both;
+}
+
+/* Feature 3: Odometer digit strip + request efficiency zoom callout */
+.fp-odo-col {
+  display: inline-block;
+  height: 1.15em;
+  overflow: hidden;
+  vertical-align: bottom;
+  line-height: 1.15em;
+}
+
+.fp-odo-strip {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+html[data-motion="on"] .fp-odo-strip {
+  transition: transform 340ms var(--fp-ease-out);
+}
+
+@keyframes fpZoomCallout {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+html[data-motion="on"] .fp-eff-zoom {
+  transform-origin: left center;
+  animation: fpZoomCallout var(--fp-dur-eff) var(--fp-ease-out) both;
+}
+
+/* Feature 4: Cleared colleague quiet retraction + smooth grid-template-rows expand */
+.fp-cleared-retract {
+  opacity: 0.55;
+  transition: opacity var(--fp-dur-eff) ease;
+}
+
+.fp-cleared-retract:hover {
+  opacity: 0.9;
+}
+
+.fp-cleared-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--fp-dur-eff) var(--fp-ease-out);
+}
+
+.fp-cleared-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.fp-cleared-grid > div {
+  overflow: hidden;
+}
+
+@keyframes fpShieldSettle {
+  from {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+html[data-motion="on"] .fp-shield-settle {
+  animation: fpShieldSettle var(--fp-dur-eff) var(--fp-ease-out) both;
+}
+
+/* Feature 5: Hold-to-file SVG ring + quiet filed stamp + shake-free error fade */
+.fp-hold-ring {
+  transform: rotate(-90deg);
+  transform-origin: center;
+}
+
+.fp-hold-ring-progress {
+  transition: stroke-dashoffset 120ms linear;
+}
+
+@keyframes fpQuietFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+html[data-motion="on"] .fp-quiet-fade {
+  animation: fpQuietFade 220ms ease-out both;
+}
+
+/* Hard OFF switch when motionEnabled is false or prefers-reduced-motion is active */
+html[data-motion="off"] *,
+html[data-motion="off"] *::before,
+html[data-motion="off"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-thread-path,
+  .fp-thread-pin,
+  .fp-thread-text,
+  .fp-doc-scanner,
+  .fp-check-tick,
+  .fp-stamp-land,
+  .fp-discrepancy-ring,
+  .fp-eff-zoom,
+  .fp-shield-settle,
+  .fp-quiet-fade {
+    animation: none !important;
+    transition: none !important;
+  }
+}

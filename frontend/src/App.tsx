@@ -20,6 +20,7 @@ import { AutonomySettingsModal } from './components/AutonomySettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
 import { InfoTooltip } from './components/InfoTooltip';
+import { useMotion } from './components/MotionContext';
 import { LedgerStatsModal } from './components/LedgerStatsModal';
 import { Step1Leads } from './components/Step1Leads';
 import { Step2RequestPBC } from './components/Step2RequestPBC';
@@ -156,6 +157,7 @@ export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [presentationMode, setPresentationMode] = useState(false);
+  const { motionEnabled, toggleMotion } = useMotion();
   const [hideApiAccusations, setHideApiAccusations] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(HIDE_API_ACCUSATIONS_KEY);
@@ -949,6 +951,31 @@ export const App: React.FC = () => {
                     </div>
                     <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10px] text-stone-600">
                       ⌘K
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={motionEnabled}
+                    onClick={() => toggleMotion()}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-stone-700 transition hover:bg-stone-50"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Cpu className="h-3.5 w-3.5 text-stone-500" />
+                      <div>
+                        <div className="font-medium text-stone-900">Motion Animations</div>
+                        <div className="text-[11px] text-stone-400">
+                          {motionEnabled ? 'Editorial motion layer active' : 'Disabled (reduced motion)'}
+                        </div>
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        motionEnabled ? 'bg-stone-900 text-white' : 'bg-stone-100 text-stone-500'
+                      }`}
+                    >
+                      {motionEnabled ? 'ON' : 'OFF'}
                     </span>
                   </button>
 

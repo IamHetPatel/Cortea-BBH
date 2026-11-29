@@ -19,6 +19,7 @@ import type {
   OverviewData,
 } from '../types';
 import { AutopilotCard } from './AutopilotCard';
+import { EvidenceChainThread } from './EvidenceChainThread';
 import { InfoTooltip } from './InfoTooltip';
 import { ProofSlotsCompact } from './ProofSlotsBar';
 
@@ -487,7 +488,23 @@ export const Step1Leads: React.FC<Props> = ({
 
                   {/* Clean Inline Expansion (Replaces Giant Blocking Modal!) */}
                   {expanded && (
-                    <div className="border-t border-stone-100 bg-stone-50/60 px-9 py-3.5 text-xs text-stone-600 space-y-2.5">
+                    <div className="border-t border-stone-100 bg-stone-50/60 px-9 py-3.5 text-xs text-stone-600 space-y-2.5 animate-fp-expand">
+                      <EvidenceChainThread
+                        personLabel={linkedPersonName || entityName}
+                        entries={
+                          lead.recommended_pbc_ids?.length
+                            ? lead.recommended_pbc_ids
+                            : lead.all_transaction_ids
+                        }
+                        documents={
+                          lead.smoking_guns.length > 0
+                            ? lead.smoking_guns.map((sg) => sg.label)
+                            : lead.free_records_refs || []
+                        }
+                        cleared={isCleared}
+                        onClickEntry={(eid) => onInspectEntry(eid, lead.lead_id)}
+                      />
+
                       <p className="leading-relaxed text-stone-700">{cleanDesc}</p>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-stone-500">
