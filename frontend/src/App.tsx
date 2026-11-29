@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { api, setAuthToken, setUnauthorizedHandler } from './api';
 import { AuditorLogin } from './components/AuditorLogin';
+import { StepFlowNav, StepGuide } from './components/StepFlow';
 import { AutonomySettingsModal } from './components/AutonomySettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { DevPipelineDrawer } from './components/DevPipelineDrawer';
@@ -822,7 +823,7 @@ export const App: React.FC = () => {
     <div className="min-h-screen text-stone-900">
       {/* Calm, Minimal Header */}
       <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-4 px-5">
+        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5">
           {/* Left: Brand + Dataset Toggle */}
           <div className="flex items-center gap-3">
             <a
@@ -852,31 +853,14 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Center: Clean Step Navigation */}
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Investigation steps">
-            {STEPS.map((s) => {
-              const active = step === s.num;
+          {/* Center: the four steps as one flow */}
+          <StepFlowNav
+            active={step}
+            steps={STEPS.map((s) => {
               const target = makeStepRoute(s.num, s.num === 4 ? { dossierMode: 'dossier' } : undefined);
-              return (
-                <a
-                  key={s.num}
-                  href={buildUrl(target)}
-                  onClick={handleSpaLink(target)}
-                  aria-current={active ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition ${
-                    active
-                      ? 'bg-stone-900 font-medium text-white'
-                      : 'text-stone-500 hover:bg-stone-100 hover:text-stone-900'
-                  }`}
-                >
-                  <span className={`font-mono text-xs ${active ? 'text-stone-300' : 'text-stone-400'}`}>
-                    {s.num}
-                  </span>
-                  <span>{s.label}</span>
-                </a>
-              );
+              return { num: s.num, label: s.label, href: buildUrl(target), onClick: handleSpaLink(target) };
             })}
-          </nav>
+          />
 
           {/* Right: Goal Counter + Quiet Utility Drawers */}
           <div className="flex items-center gap-2">
@@ -891,8 +875,8 @@ export const App: React.FC = () => {
                   onClick={toggleBlockApiRequests}
                   className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-800 transition hover:bg-rose-100"
                 >
-                  <ShieldOff className="h-3.5 w-3.5" />
-                  <span>API Blocked</span>
+                  <ShieldOff className="h-3.5 w-3.5" aria-label="API requests blocked" />
+                  <span className="hidden sm:inline">API Blocked</span>
                 </button>
               </InfoTooltip>
             )}
@@ -1330,6 +1314,14 @@ export const App: React.FC = () => {
             );
           })}
         </div>
+        <StepGuide
+          active={step}
+          leads={leads.length}
+          units={displayedUnits}
+          documentsHeld={dsStatus?.cached_documents ?? 0}
+          filed={(hideApplies ? sessionAccusations : apiAccusations).filter((a) => !a.withdrawn).length}
+          requestsBlocked={blockApiRequests}
+        />
       </header>
 
       {/* Main Content */}
