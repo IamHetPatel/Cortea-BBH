@@ -68,59 +68,96 @@ export const EvidenceChainThread: React.FC<Props> = ({
         role="img"
         aria-label={`Chain from ${personLabel} through ${visibleEntries.length} entries`}
       >
-        {/* Person -> Entry threads (Deep Amber token) */}
+        <defs>
+          <marker id="fp-arrow-amber" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="#b45309" />
+          </marker>
+          <marker id="fp-arrow-teal" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="#0f766e" />
+          </marker>
+        </defs>
+
+        {/* Person -> Entry threads (Deep Amber token + continuous directional flow packet) */}
         {visibleEntries.map((eid, i) => {
           const y2 = entryY(i);
           const key = `entry:${eid}`;
           const isHov = hoveredKey === key || hoveredKey === 'person';
-          const pathD = `M 165 ${personY} C 215 ${personY}, 215 ${y2}, 265 ${y2}`;
+          const pathD = `M 165 ${personY} C 215 ${personY}, 215 ${y2}, 258 ${y2}`;
           return (
-            <path
-              key={key}
-              d={pathD}
-              fill="none"
-              stroke="#b45309"
-              strokeWidth={isHov ? 3.2 : 2.2}
-              strokeLinecap="round"
-              opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.5 : 0.95}
-              className="fp-thread-path"
-              style={
-                {
-                  '--thread-len': 160,
-                  animationDelay: `${i * 120}ms`,
-                  transition: motionEnabled ? 'stroke-width 180ms ease, opacity 180ms ease' : undefined,
-                } as React.CSSProperties
-              }
-            />
+            <g key={key}>
+              <path
+                d={pathD}
+                fill="none"
+                stroke="#b45309"
+                strokeWidth={isHov ? 3.2 : 2.2}
+                strokeLinecap="round"
+                markerEnd="url(#fp-arrow-amber)"
+                opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.45 : 0.4}
+                className="fp-thread-path"
+                style={
+                  {
+                    '--thread-len': 160,
+                    animationDelay: `${i * 120}ms`,
+                    transition: motionEnabled ? 'stroke-width 180ms ease, opacity 180ms ease' : undefined,
+                  } as React.CSSProperties
+                }
+              />
+              {motionEnabled && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#d97706"
+                  strokeWidth={isHov ? 3.4 : 2.4}
+                  strokeLinecap="round"
+                  opacity={hoveredKey ? (isHov ? 1 : 0.2) : cleared ? 0.55 : 0.95}
+                  className="fp-thread-flow"
+                  style={{ animationDelay: `${i * 180}ms` }}
+                />
+              )}
+            </g>
           );
         })}
 
-        {/* Entry -> Document threads (Deep Teal token) */}
+        {/* Entry -> Document threads (Deep Teal token + continuous directional flow packet) */}
         {visibleDocs.map((docLabel, j) => {
           const srcIdx = Math.min(j, visibleEntries.length - 1);
           const y1 = entryY(srcIdx);
           const y2 = docY(j);
           const key = `doc:${docLabel}`;
           const isHov = hoveredKey === key || hoveredKey === `entry:${visibleEntries[srcIdx]}`;
-          const pathD = `M 415 ${y1} C 455 ${y1}, 455 ${y2}, 495 ${y2}`;
+          const pathD = `M 415 ${y1} C 455 ${y1}, 455 ${y2}, 488 ${y2}`;
           return (
-            <path
-              key={key}
-              d={pathD}
-              fill="none"
-              stroke="#0f766e"
-              strokeWidth={isHov ? 3.2 : 2.2}
-              strokeLinecap="round"
-              opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.5 : 0.95}
-              className="fp-thread-path"
-              style={
-                {
-                  '--thread-len': 140,
-                  animationDelay: `${(visibleEntries.length + j) * 120}ms`,
-                  transition: motionEnabled ? 'stroke-width 180ms ease, opacity 180ms ease' : undefined,
-                } as React.CSSProperties
-              }
-            />
+            <g key={key}>
+              <path
+                d={pathD}
+                fill="none"
+                stroke="#0f766e"
+                strokeWidth={isHov ? 3.2 : 2.2}
+                strokeLinecap="round"
+                markerEnd="url(#fp-arrow-teal)"
+                opacity={hoveredKey ? (isHov ? 1 : 0.25) : cleared ? 0.45 : 0.4}
+                className="fp-thread-path"
+                style={
+                  {
+                    '--thread-len': 140,
+                    animationDelay: `${(visibleEntries.length + j) * 120}ms`,
+                    transition: motionEnabled ? 'stroke-width 180ms ease, opacity 180ms ease' : undefined,
+                  } as React.CSSProperties
+                }
+              />
+              {motionEnabled && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#0d9488"
+                  strokeWidth={isHov ? 3.4 : 2.4}
+                  strokeLinecap="round"
+                  opacity={hoveredKey ? (isHov ? 1 : 0.2) : cleared ? 0.55 : 0.95}
+                  className="fp-thread-flow"
+                  style={{ animationDelay: `${(visibleEntries.length + j) * 180}ms` }}
+                />
+              )}
+            </g>
           );
         })}
 
