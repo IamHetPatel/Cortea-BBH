@@ -99,9 +99,17 @@ Capture and honor these recurring patterns from our collaboration:
 - **DuckDB write lock**: Never run standalone scripts or test servers directly against `data/practice/ledger.duckdb` while `uvicorn` is running on port `8000`. Copy `ledger.duckdb` to a temp directory (as [scripts/run_golden_server.py](scripts/run_golden_server.py) does on port `8011`).
 - **Server reload**: If `uvicorn` on port `8000` was started without `--reload`, restart it after backend or `frontend/dist` rebuilds.
 - **Git hygiene**: Never commit `.env`, `data/`, `frontend/dist/`, `frontend/test-results/`, or `frontend/tests/golden-screenshots/`. Keep Playwright golden baselines (`frontend/tests/__screenshots__/`) committed and up to date.
+- **Server accusation gate (never bypass in UI code)**: `POST /accusations` returns `409 {code, message, blockers, engine_status}` unless the 5-slot engine has an `accusable` case on the *cited* entries, the analyzer has no blocker, and the person was not already accused. A human override needs `override_reason` (20+ chars) and is logged. The autopilot auto-files only on engine `accusable`; an unavailable engine counts as "no".
+- **Kill switch persists**: the ⋮ toggle writes `data/.block_api_requests`; `BLOCK_API_REQUESTS=true` in env/.env forces it on. `engine/cortea_client.py` obeys the same switch.
+- **Document requests**: max 3 entries per request, sent one entry per POST with key `sha256(dataset|entry)` (shared with the engine client) under a per-dataset lock, so nothing is paid twice.
+- **Gemini runs inside the refresh**: `het_engine.refresh_after_pbc` transcribes new PDFs/images (cached in `data/<ds>/llm_cache`) before the proof rules run. Without `GEMINI_API_KEY`, receipts and payslips stay unread and S3 contradictions from them never fill.
+- **Plain-language map for non-technical readers**: [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
 ### Standard Verification Commands
 ```bash
+# 0. One command for the engine + overfitting + backend safety rules (no network; run before every merge)
+.venv/bin/python eval/run_all.py
+
 # 1. Full Backend & Analysis Merge-Safety Regression Suite (21 unittest checks, 0 API calls)
 PYTHONPATH=. .venv/bin/python -m unittest tests/test_regression_suite.py -v
 
@@ -125,3 +133,4 @@ cd frontend && npm run test:golden:update
 - **2026-11-28**: Discovered Culprit #6 (`Cyrus C. Halworth`) via generalizable exclusive-preparer manual wire detector (`#20`) + spoofed approval override check.
 - **2026-11-28**: Redesigned UI for calm editorial clarity, added History API URL routing, strict API-only `"Confirmed"` wording with `InfoTooltip`, full False Accusations reporting in Dossiers, consolidated `⋮` tools/dev menu, and live `Dev Pipeline Inspector` + Playwright golden visual regression tests.
 - **2026-11-28**: Added 3-level configurable **Autonomy Settings** (`Manual Co-Pilot` with evidence-chain doc proposals & 1-click step loading, `Assisted` auto-loading docs & pausing for human accusation approval, and `Full Autopilot` with strict multi-doc guardrails) via `⋮` → `Autonomy Settings` and `/autopilot/proposal` + `/autopilot/step`, plus hard Factual-Contradiction/Keyer-Only pre-submission safety gate and collusion-safe convergence detector.
+- **2026-11-29 (pre-Final audit)**: Four audits (overfitting, false-accusation/spend safety, 10x cold start, partner tracks). Renaming every person/supplier/id in practice left all 84 leads in the same ranks; the scanner follows a changed policy limit. Fixed: server-side accusation gate + duplicate check; engine verdict only from cases on the cited entries (veto wins); engine build on `final` read `data/ledger.csv` (wrong folder) and the autopilot treated "engine unavailable" as allowed; kill switch persisted and enforced in the engine client; one-entry-per-POST with stable idempotency keys and a request lock; ClickHouse SQL explorer allowed file read/write and SSRF via table functions and comment tricks (now blocked); dev skip-auth limited to this machine; Zen `set_user` signature; Gemini key moved to a header; Gemini extraction added to the post-fetch refresh; engine S4 approval checks no longer held hostage by bystander approvals (Merwood regression after 18 extra practice fetches).
