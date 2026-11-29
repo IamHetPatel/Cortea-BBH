@@ -221,6 +221,14 @@ def apply_adaptive_voi_ranking(
         }
 
     # Pass 4: Compute Value-of-Information (VoI) score for every lead
+    # Exploration goes to ONE lead per untested category (its strongest), so a category with many similar leads
+    # (e.g. dozens of salary outliers) cannot take every top slot before other categories are tried once.
+    explore_pick: dict[str, str] = {}
+    for lead in sorted(
+        (l for l in leads if l["resolution_status"] == "pending" and not _proof_complete(l)),
+        key=lambda l: (-float(l.get("score") or 0), -float(l.get("materiality") or 0), l["lead_id"]),
+    ):
+        explore_pick.setdefault(lead.get("category", "unknown"), lead["lead_id"])
     pending_candidates: list[dict[str, Any]] = []
     for lead in leads:
         cat = lead.get("category", "unknown")
@@ -242,7 +250,8 @@ def apply_adaptive_voi_ranking(
             # while smoothly throttling noisy categories and rewarding productive ones.
             eb_mult = 0.85 + 0.30 * p_c
             # Untested-category exploration bonus sweeps the #1 Critical lead of EVERY distinct fraud category first!
-            explore_bonus = 5.0 if (pulls_c == 0 and base >= 90) else (2.0 if pulls_c == 0 and base >= 85 else 0.0)
+            first_of_cat = explore_pick.get(cat) == lead["lead_id"]
+            explore_bonus = (5.0 if base >= 90 else 2.0 if base >= 85 else 0.0) if (pulls_c == 0 and first_of_cat) else 0.0
             voi = round(base * eb_mult + explore_bonus, 2)
             lead["voi_score"] = voi
             lead["voi_reason"] = (

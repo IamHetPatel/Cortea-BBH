@@ -141,7 +141,8 @@ def report(res: Dict[str, Any]) -> str:
     if res["new_memo_kinds"]:
         for m in res["new_memo_kinds"][:cap]:
             note = "" if m["known_family"] else "   <- no act family: add it to engine/acts.py ACT_FAMILIES"
-            lines.append(f"   NEW  {m['memo_kind']}  ({m['entries']:,} entries, family '{m['act_family']}'){note}")
+            kind = m["memo_kind"] or "(memo wording no pattern recognises)"
+            lines.append(f"   NEW  {kind}  ({m['entries']:,} entries, family '{m['act_family']}'){note}")
     else:
         lines.append("   nothing new")
     for g in res["grown_memo_kinds"][:cap]:

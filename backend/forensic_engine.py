@@ -5,6 +5,7 @@ import hashlib
 import math
 import re
 import time
+from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -1924,30 +1925,48 @@ class ForensicEngine:
             else:
                 normal_capex.append(r)
 
+        # One lead per person who booked them, so each person is ranked and probed on their own (1-unit probe rule):
+        # their self-approved entries first, then the largest. Entries with no person behind them stay in one lead.
         leads = []
-        if suspicious:
-            tot = sum(r[5] for r in suspicious)
-            preps = sorted({r[6] for r in suspicious if r[6]})
-            apprs = sorted({r[8] for r in suspicious if r[8]})
-            eids = [r[0] for r in suspicious]
+        by_prep: dict[str, list[tuple]] = defaultdict(list)
+        for r in suspicious:
+            by_prep[r[7] or ""].append(r)
+        for prep_id, rows_p in sorted(by_prep.items(), key=lambda kv: (-sum(r[5] for r in kv[1]), kv[0])):
+            entry_ids = list(dict.fromkeys(r[0] for r in rows_p))
+            self_appr = list(dict.fromkeys(r[0] for r in rows_p if prep_id and r[9] == prep_id))
+            tot = sum(r[5] for r in rows_p)
+            name = rows_p[0][6] or "unattributed entries"
+            apprs = sorted({r[8] for r in rows_p if r[8]})
+            first = self_appr + [e for e in entry_ids if e not in self_appr]
             leads.append(
                 {
-                    "lead_id": _lead_id("expense_capitalization", "fixed_asset_reclass"),
+                    "lead_id": _lead_id("expense_capitalization", prep_id or "unattributed"),
                     "category": "expense_capitalization",
-                    "title": f"Suspicious capitalization to Fixed Assets ({len(suspicious)} entries, ${tot:,.2f})",
+                    "title": (
+                        f"Costs moved to Fixed Assets by {name} ({len(entry_ids)} entries, ${tot:,.2f}"
+                        + (f", {len(self_appr)} self-approved" if self_appr else "") + ")"
+                    ),
                     "severity": "critical" if tot >= 25000 else "high",
-                    "score": 91 if tot >= 25000 else 82,
+                    "score": (91 if tot >= 25000 else 82) + (3 if self_appr else 0),
                     "materiality": round(tot, 2),
                     "description": (
-                        f"{len(suspicious)} entries totaling ${tot:,.2f} debited FIXED ASSET 001 via General journals or suspicious memos "
-                        f"(sample: {suspicious[0][0]} on {suspicious[0][1]} '{suspicious[0][4]}' ${suspicious[0][5]:,.2f}). "
-                        f"Preparers: {', '.join(preps)}. Approvers: {', '.join(apprs)}. "
-                        f"Improperly capitalizing repairs/operating costs inflates EBITDA and helps meet loan covenants!"
+                        f"{len(entry_ids)} entries totaling ${tot:,.2f} debited FIXED ASSET via General journals or memos naming "
+                        f"repairs, services or reclasses (sample: {rows_p[0][0]} on {rows_p[0][1]} '{rows_p[0][4]}' "
+                        f"${rows_p[0][5]:,.2f}). Preparer: {name}"
+                        + (f" ({prep_id})" if prep_id else "")
+                        + f". Approvers: {', '.join(apprs) or 'none recorded'}"
+                        + (f"; {len(self_appr)} prepared and approved by the same person" if self_appr else "")
+                        + ". Moving operating costs into assets raises profit and can help meet loan covenants; "
+                        "a legitimate capital project would show asset-type invoices and an approval."
                     ),
-                    "involved_entities": {"preparers": preps, "approvers": apprs},
+                    "involved_entities": (
+                        {"preparer": name, "preparer_id": prep_id, "approvers": apprs}
+                        if prep_id
+                        else {"preparers": [], "approvers": apprs}
+                    ),
                     "declared_disclosure": None,
-                    "recommended_pbc_ids": eids[:2],
-                    "all_transaction_ids": eids[:30],
+                    "recommended_pbc_ids": first[:1],
+                    "all_transaction_ids": first[:30],
                     "free_records_refs": self._latest_records("covenant_certificate") + self._latest_records("meeting_minutes"),
                 }
             )
