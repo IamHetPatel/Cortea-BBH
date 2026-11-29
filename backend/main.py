@@ -591,6 +591,17 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
         memo=detail["entry"].get("memo", ""),
     )
 
+    highlights_by_doc = analyzer.compute_document_highlights(
+        detail,
+        analyzed_docs,
+        smoking_guns,
+        traps,
+        evidence_verdict,
+        engine_context,
+    )
+    for ad in analyzed_docs:
+        ad["highlights"] = highlights_by_doc.get(ad["document_id"], [])
+
     return {
         **detail,
         "pbc_cached": pbc_cached,

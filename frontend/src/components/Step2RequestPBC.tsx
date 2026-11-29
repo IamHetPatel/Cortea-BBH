@@ -22,6 +22,7 @@ interface Props {
   onClearLead: (leadId: string, note: string) => void;
   onProceedToInspect: (entryId: string, allSelectedIds: string[]) => void;
   onPBCFetched: () => void;
+  onRecordSessionRequest?: (txIds: string[]) => void;
   onOpenRecords: () => void;
 }
 
@@ -48,6 +49,7 @@ export const Step2RequestPBC: React.FC<Props> = ({
   onClearLead,
   onProceedToInspect,
   onPBCFetched,
+  onRecordSessionRequest,
   onOpenRecords,
 }) => {
   const [rows, setRows] = useState<CandidateRow[]>([]);
@@ -137,12 +139,14 @@ export const Step2RequestPBC: React.FC<Props> = ({
     }
     setError(null);
     if (newBillable.length === 0) {
+      onRecordSessionRequest?.(selectedIds);
       onProceedToInspect(selectedIds[0], selectedIds);
       return;
     }
     setRequesting(true);
     try {
       await api.fetchPBC(dataset, selectedIds);
+      onRecordSessionRequest?.(selectedIds);
       onPBCFetched();
       onProceedToInspect(selectedIds[0], selectedIds);
     } catch (e: any) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   FileCode2,
   FileText,
   GitBranch,
+  Highlighter,
   Pin,
   ShieldCheck,
   Sparkles,
@@ -18,6 +19,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { api } from '../api';
+import { applyHtmlHighlights, buildHighlightedTextLines } from '../docHighlight';
 import type { DatasetName, EntryDetail, EvidenceCheck, Lead, PBCDocument, StaffMember } from '../types';
 import { ProofSlotsCompact, ProofSlotsInteractive } from './ProofSlotsBar';
 
@@ -83,10 +85,15 @@ export const Step3InspectEvidence: React.FC<Props> = ({
   const [showEnginePanel, setShowEnginePanel] = useState(false);
   const [analyzingDoc, setAnalyzingDoc] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [htmlSrcDoc, setHtmlSrcDoc] = useState<string | null>(null);
+  const [rawHtmlDoc, setRawHtmlDoc] = useState<string | null>(null);
+  const [highlightsEnabled, setHighlightsEnabled] = useState(true);
+  const [activeHitIdx, setActiveHitIdx] = useState(0);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const textScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setHtmlSrcDoc(null);
+    setRawHtmlDoc(null);
+    setActiveHitIdx(0);
     if (!selectedDoc) return;
     const ct = (selectedDoc.content_type || '').toLowerCase();
     const isHtml = ct.includes('html') || /\.html?$/i.test(selectedDoc.filename);
@@ -102,15 +109,107 @@ export const Step3InspectEvidence: React.FC<Props> = ({
         const injected = sanitized.includes('</head>')
           ? sanitized.replace('</head>', `${boostStyle}</head>`)
           : `${boostStyle}${sanitized}`;
-        setHtmlSrcDoc(injected);
+        setRawHtmlDoc(injected);
       })
       .catch(() => {
-        if (active) setHtmlSrcDoc(null);
+        if (active) setRawHtmlDoc(null);
       });
     return () => {
       active = false;
     };
   }, [dataset, selectedDoc?.document_id]);
+
+  const docHighlights = selectedDoc?.highlights || [];
+
+  const htmlHighlightResult = useMemo(() => {
+    if (!rawHtmlDoc) return { html: null as string | null, hitCount: 0, hitReasons: [] as string[] };
+    if (!highlightsEnabled || docHighlights.length === 0) {
+      return { html: rawHtmlDoc, hitCount: 0, hitReasons: [] as string[] };
+    }
+    return applyHtmlHighlights(rawHtmlDoc, docHighlights);
+  }, [rawHtmlDoc, docHighlights, highlightsEnabled]);
+
+  const textHighlightResult = useMemo(() => {
+    const rawText = selectedDoc?.parsed?.text || '';
+    if (!highlightsEnabled || docHighlights.length === 0) {
+      return buildHighlightedTextLines(rawText, []);
+    }
+    return buildHighlightedTextLines(rawText, docHighlights);
+  }, [selectedDoc?.parsed?.text, docHighlights, highlightsEnabled]);
+
+  const scrollIframeToHit = useCallback((idx: number) => {
+    const iframe = iframeRef.current;
+    const doc = iframe?.contentDocument;
+    const win = iframe?.contentWindow;
+    if (!doc || !win) return;
+    doc.querySelectorAll('.fp-hl-active').forEach((el) => el.classList.remove('fp-hl-active'));
+    const target = doc.querySelector(`[data-fp-hl-idx="${idx}"]`) as HTMLElement | null;
+    if (target) {
+      target.classList.add('fp-hl-active');
+      const rect = target.getBoundingClientRect();
+      const targetTop = win.scrollY + rect.top - win.innerHeight / 2 + rect.height / 2;
+      win.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    }
+  }, []);
+
+  const scrollTextToHit = useCallback((idx: number) => {
+    const box = textScrollRef.current;
+    if (!box) return;
+    const target = box.querySelector(`[data-fp-text-hit-idx="${idx}"]`) as HTMLElement | null;
+    if (target) {
+      const boxRect = box.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const targetTop = box.scrollTop + (targetRect.top - boxRect.top) - box.clientHeight / 2 + targetRect.height / 2;
+      box.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    }
+  }, []);
+
+  const selectedIsHtml = Boolean(
+    selectedDoc &&
+      ((selectedDoc.content_type || '').toLowerCase().includes('html') || /\.html?$/i.test(selectedDoc.filename)),
+  );
+  const selectedIsPdf = Boolean(
+    selectedDoc &&
+      ((selectedDoc.content_type || '').toLowerCase().includes('pdf') || /\.pdf$/i.test(selectedDoc.filename)),
+  );
+  const selectedIsImage = Boolean(
+    selectedDoc &&
+      ((selectedDoc.content_type || '').toLowerCase().startsWith('image/') ||
+        /\.(png|jpg|jpeg|webp)$/i.test(selectedDoc.filename)),
+  );
+  const showingHtmlViewer = viewMode === 'original' && selectedIsHtml;
+  const showingTextViewer = viewMode === 'text' || (!selectedIsHtml && !selectedIsPdf && !selectedIsImage);
+
+  const activeHitCount = showingHtmlViewer
+    ? htmlHighlightResult.hitCount
+    : showingTextViewer
+      ? textHighlightResult.hitCount
+      : 0;
+  const activeHitReasons = showingHtmlViewer
+    ? htmlHighlightResult.hitReasons
+    : showingTextViewer
+      ? textHighlightResult.hitReasons
+      : docHighlights.map((h) => h.reason);
+
+  useEffect(() => {
+    if (!highlightsEnabled || activeHitCount === 0) return;
+    const safeIdx = Math.min(activeHitIdx, activeHitCount - 1);
+    if (showingHtmlViewer) {
+      scrollIframeToHit(safeIdx);
+    } else if (showingTextViewer) {
+      const t = window.setTimeout(() => scrollTextToHit(safeIdx), 40);
+      return () => window.clearTimeout(t);
+    }
+  }, [
+    activeHitIdx,
+    activeHitCount,
+    highlightsEnabled,
+    showingHtmlViewer,
+    showingTextViewer,
+    selectedDoc?.document_id,
+    scrollIframeToHit,
+    scrollTextToHit,
+  ]);
 
   const handleAnalyzeDocAI = async (doc: PBCDocument) => {
     setAnalyzingDoc(true);
@@ -255,11 +354,17 @@ export const Step3InspectEvidence: React.FC<Props> = ({
         );
       }
       if (isHtml) {
-        return htmlSrcDoc ? (
+        return htmlHighlightResult.html ? (
           <iframe
+            ref={iframeRef}
             title={doc.filename}
-            srcDoc={htmlSrcDoc}
+            srcDoc={htmlHighlightResult.html}
             sandbox="allow-same-origin"
+            onLoad={() => {
+              if (highlightsEnabled && htmlHighlightResult.hitCount > 0) {
+                scrollIframeToHit(Math.min(activeHitIdx, htmlHighlightResult.hitCount - 1));
+              }
+            }}
             className="h-[580px] w-full rounded-lg border border-stone-200 bg-white"
           />
         ) : (
@@ -277,10 +382,83 @@ export const Step3InspectEvidence: React.FC<Props> = ({
       );
     }
 
+    if (!doc.parsed?.text) {
+      return (
+        <pre className="h-[580px] overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-stone-800">
+          (No extracted text available)
+        </pre>
+      );
+    }
+
     return (
-      <pre className="h-[580px] overflow-auto rounded-lg border border-stone-200 bg-stone-50 p-5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-stone-800">
-        {doc.parsed?.text || '(No extracted text available)'}
-      </pre>
+      <div
+        ref={textScrollRef}
+        className="h-[580px] overflow-auto rounded-lg border border-stone-200 bg-stone-50/60 font-mono text-xs leading-relaxed text-stone-800"
+      >
+        <div className="divide-y divide-stone-100/80 py-2">
+          {textHighlightResult.lines.map((line) => {
+            const isActiveHit =
+              highlightsEnabled && line.hitIndex !== null && line.hitIndex === Math.min(activeHitIdx, Math.max(0, textHighlightResult.hitCount - 1));
+            const rowBg =
+              line.severity === 'fraud'
+                ? 'bg-rose-50/95 border-l-[3px] border-l-rose-600'
+                : line.severity === 'caution'
+                  ? 'bg-amber-50/90 border-l-[3px] border-l-amber-500'
+                  : line.severity === 'cleared'
+                    ? 'bg-emerald-50/90 border-l-[3px] border-l-emerald-600'
+                    : 'border-l-[3px] border-l-transparent';
+
+            return (
+              <div
+                key={line.lineNo}
+                data-fp-text-hit-idx={line.hitIndex !== null ? line.hitIndex : undefined}
+                title={line.reason || undefined}
+                className={`flex items-start gap-3 px-3 py-0.5 transition ${rowBg} ${
+                  isActiveHit ? 'ring-1 ring-inset ring-stone-900/70' : ''
+                }`}
+              >
+                <span className="w-8 shrink-0 select-none text-right text-[11px] text-stone-400 tabular-nums">
+                  {line.lineNo}
+                </span>
+                <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                  {line.segments.map((seg, si) =>
+                    seg.highlight ? (
+                      <mark
+                        key={si}
+                        title={seg.highlight.reason}
+                        className={`rounded px-1 py-0.5 font-semibold cursor-help ${
+                          seg.highlight.severity === 'fraud'
+                            ? 'bg-rose-200/80 text-rose-950'
+                            : seg.highlight.severity === 'caution'
+                              ? 'bg-amber-200/80 text-amber-950'
+                              : 'bg-emerald-200/80 text-emerald-950'
+                        }`}
+                      >
+                        {seg.text}
+                      </mark>
+                    ) : (
+                      <React.Fragment key={si}>{seg.text}</React.Fragment>
+                    ),
+                  )}
+                  {line.reason && (
+                    <span
+                      className={`ml-2 inline-block rounded px-1.5 py-0.2 font-sans text-[10px] font-medium align-middle ${
+                        line.severity === 'fraud'
+                          ? 'bg-rose-100 text-rose-800'
+                          : line.severity === 'caution'
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {line.reason}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     );
   };
 
@@ -690,6 +868,18 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                     const active = selectedDoc?.document_id === doc.document_id;
                     const pinned = pinnedDocIds.includes(doc.document_id);
                     const flagged = doc.red_flags.length > 0;
+                    const docHls = doc.highlights || [];
+                    const hasFraudHl = docHls.some((h) => h.severity === 'fraud');
+                    const hasCautionHl = docHls.some((h) => h.severity === 'caution');
+                    const hasClearedHl = docHls.some((h) => h.severity === 'cleared');
+                    const dotCls =
+                      flagged || hasFraudHl
+                        ? 'bg-rose-600'
+                        : hasCautionHl
+                          ? 'bg-amber-500'
+                          : hasClearedHl
+                            ? 'bg-emerald-600'
+                            : 'bg-stone-300';
                     return (
                       <div
                         key={doc.document_id}
@@ -702,17 +892,25 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                         }`}
                       >
                         <div className="flex min-w-0 items-start gap-2.5">
-                          <span
-                            className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                              flagged ? 'bg-rose-600' : 'bg-stone-300'
-                            }`}
-                          />
+                          <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
                           <div className="min-w-0">
                             <div className="truncate font-mono text-xs font-medium text-stone-900">
                               {doc.filename}
                             </div>
                             {flagged ? (
                               <div className="truncate text-[11px] text-rose-700">{doc.red_flags[0].label}</div>
+                            ) : docHls.length > 0 ? (
+                              <div
+                                className={`truncate text-[11px] ${
+                                  hasFraudHl
+                                    ? 'text-rose-700'
+                                    : hasCautionHl
+                                      ? 'text-amber-800'
+                                      : 'text-emerald-700'
+                                }`}
+                              >
+                                {docHls.length} highlighted {docHls.length === 1 ? 'line' : 'lines'}
+                              </div>
                             ) : (
                               <div className="text-[11px] text-stone-400">
                                 {doc.content_type.split('/').pop()}
@@ -1038,6 +1236,84 @@ export const Step3InspectEvidence: React.FC<Props> = ({
                 {selectedDoc.parsed?.ai_analysis?.summary && (
                   <div className="rounded-lg border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs leading-relaxed text-stone-700">
                     <strong className="text-stone-900">AI Read:</strong> {selectedDoc.parsed.ai_analysis.summary}
+                  </div>
+                )}
+
+                {docHighlights.length > 0 && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                      docHighlights[0].severity === 'fraud'
+                        ? 'border-rose-200/80 bg-rose-50/60 text-rose-950'
+                        : docHighlights[0].severity === 'caution'
+                          ? 'border-amber-200/80 bg-amber-50/60 text-amber-950'
+                          : 'border-emerald-200/80 bg-emerald-50/60 text-emerald-950'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <Highlighter className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="shrink-0 font-semibold">
+                        {activeHitCount > 0
+                          ? `${activeHitCount} highlighted ${activeHitCount === 1 ? 'line' : 'lines'}`
+                          : `${docHighlights.length} ${docHighlights.length === 1 ? 'highlight' : 'highlights'}`}
+                      </span>
+                      <span className="text-stone-400">·</span>
+                      <span
+                        className="truncate text-stone-700"
+                        title={
+                          activeHitReasons[Math.min(activeHitIdx, Math.max(0, activeHitReasons.length - 1))] ||
+                          docHighlights[0].reason
+                        }
+                      >
+                        {activeHitReasons[Math.min(activeHitIdx, Math.max(0, activeHitReasons.length - 1))] ||
+                          docHighlights[0].reason}
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!showingHtmlViewer && !showingTextViewer && selectedDoc.parsed?.text && (
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('text')}
+                          className="rounded border border-stone-300 bg-white px-2 py-0.5 text-[11px] font-medium text-stone-800 hover:border-stone-900"
+                        >
+                          View highlighted text
+                        </button>
+                      )}
+                      {highlightsEnabled && activeHitCount > 1 && (
+                        <div className="inline-flex items-center gap-0.5 rounded border border-stone-200 bg-white px-1 py-0.5 font-mono text-[11px] text-stone-700">
+                          <button
+                            type="button"
+                            aria-label="Previous highlight"
+                            onClick={() => setActiveHitIdx((i) => (i - 1 + activeHitCount) % activeHitCount)}
+                            className="rounded px-1 hover:bg-stone-100"
+                          >
+                            <ChevronUp className="h-3 w-3" />
+                          </button>
+                          <span className="px-1 tabular-nums">
+                            {Math.min(activeHitIdx, activeHitCount - 1) + 1}/{activeHitCount}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Next highlight"
+                            onClick={() => setActiveHitIdx((i) => (i + 1) % activeHitCount)}
+                            className="rounded px-1 hover:bg-stone-100"
+                          >
+                            <ChevronDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setHighlightsEnabled((v) => !v)}
+                        className={`rounded border px-2 py-0.5 text-[11px] font-medium transition ${
+                          highlightsEnabled
+                            ? 'border-stone-900 bg-stone-900 text-white'
+                            : 'border-stone-200 bg-white text-stone-600 hover:border-stone-400'
+                        }`}
+                      >
+                        {highlightsEnabled ? 'Highlights ON' : 'Highlights OFF'}
+                      </button>
+                    </div>
                   </div>
                 )}
 

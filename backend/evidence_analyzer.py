@@ -384,6 +384,12 @@ class EvidenceAnalyzer:
                     "evidence_doc_types": ["claim_form", "expense_receipt"],
                     "document_id": (claim_doc or {}).get("document_id"),
                     "filename": (claim_doc or {}).get("filename"),
+                    "matched_values": [
+                        f"{claim_total:,.2f}",
+                        f"{claim_total:.2f}",
+                        *[f"{rt:,.2f}" for rt in receipt_totals],
+                        *[f"{rt:.2f}" for rt in receipt_totals],
+                    ],
                 }
             ]
         return []
@@ -493,6 +499,7 @@ class EvidenceAnalyzer:
                                 "filename": pr["filename"],
                                 "account": pr["acct"],
                                 "evidence_doc_types": [_doc_type(pr["filename"]), "personnel_file"],
+                                "matched_values": [v for v in (pr["addr"], matched_emp.get("home_address", ""), pr["acct"]) if v],
                             }
                         )
 
@@ -515,6 +522,7 @@ class EvidenceAnalyzer:
                         "filename": pr["filename"],
                         "account": pr["acct"],
                         "evidence_doc_types": [_doc_type(pr["filename"]), "registry_extract"],
+                        "matched_values": [v for v in (pr["addr"], reg_addr, pr["acct"]) if v],
                     }
                     if entered_emp:
                         # The clerk who KEYED the account is recorded as the keyer only. Keying is an execution step
@@ -653,6 +661,238 @@ class EvidenceAnalyzer:
             "red_flags": flags,
             "text_preview": text[:600],
         }
+
+    def compute_document_highlights(
+        self,
+        entry_detail: dict[str, Any],
+        analyzed_docs: list[dict[str, Any]],
+        smoking_guns: list[dict[str, Any]],
+        traps: list[dict[str, Any]],
+        evidence_verdict: dict[str, Any],
+        engine_context: dict[str, Any] | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Compute deterministic, grounded line highlights for every document in a case.
+
+        Returns {document_id: [{match, reason, severity ('fraud'|'caution'|'cleared'), source}]}.
+        Every highlight is verified to actually appear in the target document's text so the viewer
+        only lights up real, relevant lines (both suspicious lines and exculpatory/clearing lines).
+        """
+        severity_rank = {"fraud": 3, "caution": 2, "cleared": 1}
+        generic_stop = {
+            "none",
+            "none recorded",
+            "yes",
+            "no",
+            "true",
+            "false",
+            "n/a",
+            "na",
+            "-",
+            "ok",
+            "usd",
+            "system",
+        }
+
+        def _norm_ws(s: str) -> str:
+            return re.sub(r"\s+", " ", (s or "").strip())
+
+        by_doc: dict[str, dict[str, dict[str, Any]]] = {d["document_id"]: {} for d in analyzed_docs}
+        doc_texts: dict[str, tuple[str, str, str]] = {}
+        for d in analyzed_docs:
+            raw_txt = (d.get("parsed") or {}).get("text", "") or ""
+            doc_texts[d["document_id"]] = (raw_txt, _norm_ws(raw_txt).lower(), d.get("filename", ""))
+
+        def _add(
+            doc_id: str,
+            match_str: str,
+            reason: str,
+            severity: str,
+            source: str,
+            *,
+            allow_none_recorded: bool = False,
+        ) -> None:
+            if doc_id not in by_doc:
+                return
+            m_clean = _norm_ws(match_str)
+            if len(m_clean) < 3 or len(m_clean) > 220:
+                return
+            low = m_clean.lower()
+            if low in generic_stop and not (allow_none_recorded and low == "none recorded"):
+                return
+            _, norm_txt_low, _ = doc_texts[doc_id]
+            if not norm_txt_low or low not in norm_txt_low:
+                return
+            existing = by_doc[doc_id].get(low)
+            if existing and severity_rank.get(existing["severity"], 0) >= severity_rank.get(severity, 0):
+                return
+            by_doc[doc_id][low] = {
+                "match": m_clean,
+                "reason": reason,
+                "severity": severity,
+                "source": source,
+            }
+
+        verdict_is_cleared = evidence_verdict.get("status") == "likely_not_fraud"
+
+        # 1. Per-document red flags (always scoped to the flagged document itself)
+        for d in analyzed_docs:
+            doc_id = d["document_id"]
+            raw_txt, _, fn = doc_texts[doc_id]
+            for rf in d.get("red_flags") or []:
+                code = rf.get("code", "")
+                label = rf.get("label") or code
+                if code == "duplicate_override" and verdict_is_cleared:
+                    sev = "cleared"
+                    reason = "Duplicate check overridden with NO bank diversion (operational keying error, not fraud)"
+                elif rf.get("severity") == "smoking_gun":
+                    sev = "fraud"
+                    reason = rf.get("detail") or label
+                else:
+                    sev = "caution"
+                    reason = label
+
+                for m in rf.get("matches") or []:
+                    m_str = str(m).strip()
+                    if code == "expired_contract":
+                        dm = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", m_str)
+                        if dm:
+                            _add(doc_id, dm.group(1), reason, sev, "red_flag")
+                    else:
+                        _add(doc_id, m_str, reason, sev, "red_flag")
+
+                if rf.get("account"):
+                    _add(doc_id, str(rf["account"]), reason, sev, "red_flag")
+                if rf.get("linked_tx"):
+                    _add(doc_id, str(rf["linked_tx"]), reason, sev, "red_flag")
+                lp = rf.get("linked_person")
+                if isinstance(lp, dict) and lp.get("name"):
+                    _add(doc_id, str(lp["name"]), reason, sev, "red_flag")
+
+                if code == "spoofed_approval_override":
+                    for mo in re.finditer(r"approved as p-\d+|Approval route\s*[,|:]\s*override", raw_txt, re.I):
+                        _add(doc_id, mo.group(0), reason, "fraud", "red_flag")
+                elif code == "manual_payment_account_override":
+                    mo = re.search(r"Beneficiary account keyed manually by\s*[\n:]\s*([^\n]+)", raw_txt, re.I)
+                    if mo:
+                        _add(doc_id, mo.group(1).strip(), reason, "fraud", "red_flag")
+
+        # 2. Case-wide smoking guns propagated across ALL corroborating documents in this case
+        for sg in smoking_guns or []:
+            reason = sg.get("label") or sg.get("detail") or sg.get("code", "Suspicious link")
+            sev = "fraud" if sg.get("severity") == "smoking_gun" else "caution"
+            tokens: list[str] = []
+            if sg.get("account"):
+                tokens.append(str(sg["account"]))
+            if sg.get("linked_tx"):
+                tokens.append(str(sg["linked_tx"]))
+            for mv in sg.get("matched_values") or []:
+                if mv:
+                    tokens.append(str(mv))
+            lp = sg.get("linked_person")
+            lp_tokens: list[str] = []
+            if isinstance(lp, dict):
+                if lp.get("name"):
+                    lp_tokens.append(str(lp["name"]))
+                if lp.get("person_id"):
+                    lp_tokens.append(str(lp["person_id"]))
+            sg_doc_id = sg.get("document_id")
+            for d in analyzed_docs:
+                did = d["document_id"]
+                fn = d.get("filename", "")
+                for tok in tokens:
+                    _add(did, tok, reason, sev, "smoking_gun")
+                # Only highlight the suspect's name/ID in identity/ownership docs or the smoking gun's own doc,
+                # so correspondence headers don't get flooded with 10+ name highlights.
+                if lp_tokens and (
+                    did == sg_doc_id
+                    or fn.startswith(("registry_extract-", "personnel_file-", "payee_setup-", "account_holder-"))
+                ):
+                    for tok in lp_tokens:
+                        _add(did, tok, reason, sev, "smoking_gun")
+
+        # 3. 5-Slot Proof Engine & Knowledge Graph collisions (propagated across case documents)
+        if engine_context and engine_context.get("ready"):
+            for hyp in engine_context.get("hypotheses") or []:
+                if hyp.get("status") == "dropped":
+                    continue
+                slot_details = hyp.get("slot_details") or {}
+                for slot_key, sdet in slot_details.items():
+                    s_label = sdet.get("label") or slot_key
+                    sev = "fraud" if slot_key in ("S3", "S4", "S5") else "caution"
+                    for item in sdet.get("items") or []:
+                        doc_id = item.get("document_id")
+                        fval = str(item.get("field_value") or "").strip()
+                        note = item.get("note") or item.get("field_label") or item.get("kind") or ""
+                        reason = f"{slot_key} ({s_label}): {note}" if note else f"{slot_key} ({s_label})"
+                        if doc_id and fval:
+                            _add(doc_id, fval, reason, sev, "proof_slot")
+                        elif fval and (RE_ACCT.fullmatch(fval) or RE_GJ.fullmatch(fval)):
+                            for d in analyzed_docs:
+                                _add(d["document_id"], fval, reason, sev, "proof_slot")
+
+                for veto in hyp.get("veto_details") or []:
+                    v_doc = veto.get("document_id")
+                    v_note = str(veto.get("note") or "Exculpatory control verified")
+                    if v_doc and v_doc in doc_texts:
+                        raw_txt, _, _ = doc_texts[v_doc]
+                        for pat in (
+                            r"no receipt required",
+                            r"advance[_ ]billing",
+                            r"severance|rehire|leave of absence|resignation[_ ]withdrawn",
+                            r"delegation",
+                        ):
+                            mo = re.search(pat, raw_txt, re.I)
+                            if mo:
+                                _add(v_doc, mo.group(0), f"Cleared (veto): {v_note}", "cleared", "exculpatory")
+
+            for col in engine_context.get("kg_collisions") or []:
+                key_lbl = str((col.get("key") or {}).get("label") or "").strip()
+                summary = str(col.get("summary") or f"Shared entity collision: {key_lbl}")
+                if key_lbl:
+                    for d in analyzed_docs:
+                        _add(d["document_id"], key_lbl, summary, "fraud", "kg_collision")
+
+        # 4. Exculpatory / look-alike clearing lines (emerald)
+        trap_codes = {t.get("code") for t in (traps or [])}
+        for d in analyzed_docs:
+            doc_id = d["document_id"]
+            raw_txt, _, fn = doc_texts[doc_id]
+            if "per_diem_allowance" in trap_codes and fn.startswith("claim_form-"):
+                mo = re.search(r"no receipt required", raw_txt, re.I)
+                if mo:
+                    _add(doc_id, mo.group(0), "Cleared: authorized travel per-diem allowance (no receipt required)", "cleared", "exculpatory")
+            if "stage_billing" in trap_codes and fn.startswith("entry_correspondence-"):
+                for rx in (STAGE_BILLING_RE, STAGE_COMPLETION_RE):
+                    mo = rx.search(raw_txt)
+                    if mo:
+                        _add(doc_id, mo.group(0), "Cleared: internal correspondence confirms legitimate stage billing", "cleared", "exculpatory")
+            if "advance_billing_contract" in trap_codes and fn.startswith("contract_file-"):
+                mo = re.search(r"advance[_ ]billing", raw_txt, re.I)
+                if mo:
+                    _add(doc_id, mo.group(0), "Cleared: signed contract authorizes advance billing", "cleared", "exculpatory")
+            if "legit_hr_action" in trap_codes and (fn.startswith("personnel_file-") or fn.startswith("entry_change_history-")):
+                mo = re.search(r"severance|rehire|leave of absence|resignation[_ ]withdrawn", raw_txt, re.I)
+                if mo:
+                    _add(doc_id, mo.group(0), "Cleared: documented HR action explains payroll activity", "cleared", "exculpatory")
+            if "dup_override_no_diversion" in trap_codes and fn.startswith("vendor_change_history-"):
+                mo = re.search(r"None recorded", raw_txt, re.I)
+                if mo:
+                    _add(
+                        doc_id,
+                        mo.group(0),
+                        "Cleared: no bank detail changes recorded — payment went to legitimate supplier account",
+                        "cleared",
+                        "exculpatory",
+                        allow_none_recorded=True,
+                    )
+
+        # Sort each document's highlights: fraud first, then caution, then cleared, longest match first
+        out: dict[str, list[dict[str, Any]]] = {}
+        for doc_id, m_map in by_doc.items():
+            items = list(m_map.values())
+            items.sort(key=lambda h: (-severity_rank.get(h["severity"], 0), -len(h["match"])))
+            out[doc_id] = items[:20]
+        return out
 
     def evaluate_transaction_traps(self, tx_id: str, tx_docs: list[dict[str, Any]]) -> list[dict[str, str]]:
         """Guilty-vs-Innocent Look-Alike Trap Analyzer: flags mitigating evidence to prevent false accusations!"""

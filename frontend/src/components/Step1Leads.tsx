@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
-  BarChart3,
   ChevronDown,
   ChevronRight,
   RefreshCw,
@@ -44,8 +43,8 @@ interface Props {
   onRefresh: () => void;
   onDataChanged: () => Promise<void> | void;
   onRecordSessionAccusation?: (accusationId?: string) => void;
+  onRecordSessionRequest?: (txIds: string[]) => void;
   onEditProposalInDraft: (proposal: AccusationProposal) => void;
-  onOpenStats: () => void;
   onOpenDossiers: () => void;
 }
 
@@ -99,8 +98,8 @@ export const Step1Leads: React.FC<Props> = ({
   onRefresh,
   onDataChanged,
   onRecordSessionAccusation,
+  onRecordSessionRequest,
   onEditProposalInDraft,
-  onOpenStats,
   onOpenDossiers,
 }) => {
   const [statusTab, setStatusTab] = useState<StatusTab>('review');
@@ -175,19 +174,19 @@ export const Step1Leads: React.FC<Props> = ({
             {overview?.company_name || 'Investigation Queue'}
           </h1>
           <div className="flex items-center gap-2">
-            <button
-              onClick={onOpenStats}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900"
+            <InfoTooltip
+              align="right"
+              position="bottom"
+              content="Re-runs local anomaly detectors and lead rankings against already-held documents, and syncs latest accusations and unit usage (0 metered units spent)."
             >
-              <BarChart3 className="h-3.5 w-3.5" /> Ledger Stats
-            </button>
-            <button
-              onClick={onRefresh}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900 disabled:opacity-40"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
-            </button>
+              <button
+                onClick={onRefresh}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:border-stone-400 hover:text-stone-900 disabled:opacity-40"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+              </button>
+            </InfoTooltip>
           </div>
         </div>
         <p className="text-sm text-stone-500">
@@ -212,6 +211,7 @@ export const Step1Leads: React.FC<Props> = ({
         onOpenSettings={onOpenSettings}
         onDataChanged={onDataChanged}
         onRecordSessionAccusation={onRecordSessionAccusation}
+        onRecordSessionRequest={onRecordSessionRequest}
         onClearLeadSilent={onClearLeadSilent}
         onInspectEntry={onInspectEntry}
         onOpenRequestGate={onSelectLead}

@@ -289,26 +289,35 @@ test.describe('ForensicPulse Golden UI & Navigation Suite', () => {
   });
 });
 
-test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
+test.describe('Developer Option: Hide API Accusations & Units', () => {
   test.beforeEach(async ({ page }) => {
     const res = await page.request.post('/api/auth/dev-skip', {
       data: { name: 'Golden Test Auditor' },
     });
     expect(res.ok()).toBeTruthy();
+    await page.addInitScript(() => {
+      localStorage.setItem('forensicpulse_hide_api_accusations', 'true');
+    });
   });
 
-  test('09 — Hides prior API accusations (confirmed & false) by default, toggleable in ⋮ menu', async ({ page }) => {
+  test('09 — Hides prior API accusations and unit count when enabled, toggleable in ⋮ menu', async ({ page }) => {
     const errors = await attachErrorGuard(page);
 
-    // Fresh load with default localStorage -> Hide API Accusations is ON
+    // Fresh session with Hide API Accusations & Units ON -> 0/6 confirmed & 0 units
     await page.goto('/practice/leads');
     await expect(page.getByRole('heading', { name: /Anron Manufacturing/i })).toBeVisible();
-    await expect(page.getByText('0/6 confirmed', { exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: /0\/6 confirmed · 0 units/i })).toBeVisible();
     await expect(page.getByText(/Goal Complete/i)).toHaveCount(0);
 
     // Fraud Leads tab should NOT show stale API Confirmed badges
     await page.getByRole('button', { name: /Fraud Leads/i }).click();
     await expect(page.getByText(/^Confirmed$/)).toHaveCount(0);
+
+    // Inspecting a lead in this session increments the session unit counter from 0 -> 1 unit
+    const inspectBtn = page.getByRole('button', { name: /^Inspect/i }).first();
+    await expect(inspectBtn).toBeVisible();
+    await inspectBtn.click();
+    await expect(page.getByRole('link', { name: /0\/6 confirmed · 1 unit$/i })).toBeVisible();
 
     // Dossiers page hides prior confirmed + false accusations and shows clean current-session state
     await page.goto('/practice/dossier');
@@ -317,17 +326,17 @@ test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
     await expect(page.getByText(/Showing current session results only/i)).toBeVisible();
     await expect(page.getByRole('heading', { name: /False Accusations/i })).toHaveCount(0);
 
-    // Open ⋮ menu -> verify Hide API Accusations is ON, then toggle OFF
+    // Open ⋮ menu -> verify Hide API Accusations & Units is ON, then toggle OFF
     await page.getByRole('button', { name: /Tools and developer menu/i }).click();
     const hideToggle = page.getByRole('menuitemcheckbox', { name: /Hide API Accusations/i });
     await expect(hideToggle).toBeVisible();
     await expect(hideToggle).toHaveAttribute('aria-checked', 'true');
     await hideToggle.click();
 
-    // Immediately shows all prior API accusations (confirmed + false) everywhere
-    await expect(page.getByText(/6\/6 confirmed/i)).toBeVisible();
+    // Immediately shows all prior API accusations (confirmed + false) and non-zero live API unit count
+    await expect(page.getByRole('link', { name: /6\/6 confirmed · [1-9]\d* units/i })).toBeVisible();
     await expect(page.getByText(/CASE 01/i)).toBeVisible();
-    await expect(page.getByRole('link', { name: /2 false accusations/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /2 false positives/i })).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -360,6 +369,45 @@ test.describe('Developer Option: Hide API Accusations (Default ON)', () => {
     // Toggle back OFF via the header pill so backend state is clean
     await page.getByRole('button', { name: /API Blocked/i }).click();
     await expect(page.getByRole('button', { name: /API Blocked/i })).toHaveCount(0);
+
+    expect(errors).toEqual([]);
+  });
+
+  test('11 — Document Line Highlighting: fraud HTML highlights, ON/OFF toggle & cleared CSV highlights', async ({
+    page,
+  }) => {
+    const errors = await attachErrorGuard(page);
+
+    // 1. Fraud case (Nora Keston / Ostmark) -> HTML document shows rose highlight bar + <mark> inside iframe
+    await page.goto('/practice/inspect/GJ-2025-0010262');
+    await expect(page.getByText(/highlighted line/i).first()).toBeVisible();
+    const toggleBtn = page.getByRole('button', { name: /Highlights ON/i });
+    await expect(toggleBtn).toBeVisible();
+
+    const frame = page.frameLocator('iframe[title]').first();
+    await expect(frame.locator('mark.fp-hl-mark').first()).toBeVisible();
+
+    ensureReviewDir();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(REVIEW_DIR, '11-doc-highlights-fraud-html.png'), fullPage: false });
+
+    // Toggle Highlights OFF -> marks removed cleanly, toggle back ON -> marks restored
+    await toggleBtn.click();
+    await expect(page.getByRole('button', { name: /Highlights OFF/i })).toBeVisible();
+    await expect(frame.locator('mark.fp-hl-mark')).toHaveCount(0);
+    await page.getByRole('button', { name: /Highlights OFF/i }).click();
+    await expect(frame.locator('mark.fp-hl-mark').first()).toBeVisible();
+
+    // 2. Innocent look-alike (Torwick) -> CSV/Text document shows emerald cleared line highlight
+    await page.goto('/practice/inspect/GJ-2025-0032522');
+    await expect(page.getByText(/highlighted line/i).first()).toBeVisible();
+    const csvItem = page.getByText(/entry_change_history-32522\.csv/i).first();
+    if (await csvItem.isVisible()) {
+      await csvItem.click();
+      await expect(page.locator('[data-fp-text-hit-idx="0"]')).toBeVisible();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: path.join(REVIEW_DIR, '11b-doc-highlights-cleared-csv.png'), fullPage: false });
+    }
 
     expect(errors).toEqual([]);
   });

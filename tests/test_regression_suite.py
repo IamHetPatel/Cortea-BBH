@@ -769,6 +769,39 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
         failures = [r for r in results if r[1] != 200]
         self.assertEqual(failures, [], f"Concurrent requests failed (DuckDB lock/cursor regression?): {failures}")
 
+    def test_document_highlights_cover_fraud_and_exculpatory_docs(self) -> None:
+        """Every document with suspicious or exculpatory evidence returns grounded line highlights."""
+        r_fraud = self.http.get("/api/datasets/practice/entries/GJ-2025-0010262")
+        self.assertEqual(r_fraud.status_code, 200)
+        fraud_docs = r_fraud.json()["documents"]
+        if fraud_docs:
+            docs_with_fraud_hl = [
+                d for d in fraud_docs if any(h["severity"] == "fraud" for h in (d.get("highlights") or []))
+            ]
+            self.assertGreaterEqual(
+                len(docs_with_fraud_hl),
+                2,
+                "Expected cross-document fraud highlights across at least 2 corroborating docs in Nora Keston's case",
+            )
+            for d in fraud_docs:
+                txt_low = " ".join(((d.get("parsed") or {}).get("text") or "").lower().split())
+                for h in d.get("highlights") or []:
+                    self.assertIn(h["severity"], ("fraud", "caution", "cleared"))
+                    self.assertIn(" ".join(h["match"].lower().split()), txt_low)
+
+        r_clean = self.http.get("/api/datasets/practice/entries/GJ-2025-0032522")
+        self.assertEqual(r_clean.status_code, 200)
+        clean_docs = r_clean.json()["documents"]
+        if clean_docs:
+            docs_with_cleared_hl = [
+                d for d in clean_docs if any(h["severity"] == "cleared" for h in (d.get("highlights") or []))
+            ]
+            self.assertGreaterEqual(
+                len(docs_with_cleared_hl),
+                1,
+                "Expected emerald exculpatory highlight(s) on Torwick innocent look-alike documents",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

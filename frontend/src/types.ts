@@ -662,6 +662,13 @@ export interface RedFlag {
   matches?: string[];
 }
 
+export interface DocumentHighlight {
+  match: string;
+  reason: string;
+  severity: 'fraud' | 'caution' | 'cleared';
+  source: string;
+}
+
 export interface PBCDocument {
   document_id: string;
   filename: string;
@@ -669,6 +676,7 @@ export interface PBCDocument {
   bytes?: number;
   transaction_ids: string[];
   red_flags: RedFlag[];
+  highlights?: DocumentHighlight[];
   accounts?: string[];
   person_ids?: string[];
   entry_ids?: string[];

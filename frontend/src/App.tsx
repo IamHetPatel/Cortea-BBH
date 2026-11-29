@@ -242,6 +242,45 @@ export const App: React.FC = () => {
     [sessionAccKey],
   );
 
+  const sessionTxKey = `forensicpulse_session_requested_txs_${dataset}`;
+  const [sessionRequestedTxIds, setSessionRequestedTxIds] = useState<string[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(`forensicpulse_session_requested_txs_${dataset}`);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(sessionTxKey);
+      setSessionRequestedTxIds(saved ? JSON.parse(saved) : []);
+    } catch {
+      setSessionRequestedTxIds([]);
+    }
+  }, [sessionTxKey]);
+
+  const recordSessionRequestedTxs = useCallback(
+    (txIds: string[]) => {
+      const cleaned = txIds.map((t) => t.trim()).filter(Boolean);
+      if (cleaned.length === 0) return;
+      setSessionRequestedTxIds((prev) => {
+        const existing = new Set(prev);
+        const added = cleaned.filter((id) => !existing.has(id));
+        if (added.length === 0) return prev;
+        const next = [...prev, ...added];
+        try {
+          sessionStorage.setItem(sessionTxKey, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    },
+    [sessionTxKey],
+  );
+
   useEffect(() => {
     document.documentElement.dataset.present = presentationMode ? 'true' : 'false';
   }, [presentationMode]);
@@ -509,6 +548,9 @@ export const App: React.FC = () => {
     const primary = lead.recommended_pbc_ids[0] || lead.all_transaction_ids[0];
     resetCaseDraft();
     if (primary) {
+      if (hideApiAccusations && dataset === 'practice') {
+        recordSessionRequestedTxs([primary]);
+      }
       setCitedTxIds([primary]);
       navigate(
         makeStepRoute(3, {
@@ -608,6 +650,7 @@ export const App: React.FC = () => {
   // "Hide API Accusations" is a practice-only demo aid. Session ids live in sessionStorage, so on
   // final a closed tab would make already-filed people look "ready to accuse" again. Never hide there.
   const hideApplies = hideApiAccusations && dataset === 'practice';
+  const displayedUnits = hideApplies ? sessionRequestedTxIds.length : meteredUnits;
 
   const effectiveLeads = useMemo<Lead[]>(() => {
     if (!hideApplies) return leads;
@@ -747,7 +790,7 @@ export const App: React.FC = () => {
                 position="bottom"
                 content={
                   hideApplies
-                    ? `Developer Mode: Hide API Accusations is ON — showing only accusations submitted in this session (${dataset === 'practice' ? `${confirmedCount}/${targetCulprits} confirmed` : `${standingCount}/${targetCulprits} filed`}). Metered units (${meteredUnits}) come live from Cortea /usage. Toggle off in ⋮ menu to view prior API runs.`
+                    ? `Developer Mode: Hide API Accusations & Units is ON — showing only this session's progress (${confirmedCount}/${targetCulprits} confirmed · ${displayedUnits} ${displayedUnits === 1 ? 'unit' : 'units'}). Live Cortea /usage total is ${meteredUnits} units. Toggle off in ⋮ menu to view prior API runs.`
                     : dataset === 'practice'
                       ? `Confirmed = Audit Clue API graded correct: true (${confirmedCount} of ${targetCulprits}). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC (shared across your team token, not per document).`
                       : `${standingCount} of ${targetCulprits} standing accusations submitted to Final (ungraded until scoring). Metered units (${meteredUnits}) come live from Cortea /usage: 1 unit per billed transaction ID fetched via PBC.`
@@ -765,7 +808,7 @@ export const App: React.FC = () => {
                   </span>
                   <span className="text-stone-300">·</span>
                   <span className="font-mono tabular-nums text-stone-600">
-                    <OdometerCounter value={meteredUnits} /> {meteredUnits === 1 ? 'unit' : 'units'}
+                    <OdometerCounter value={displayedUnits} /> {displayedUnits === 1 ? 'unit' : 'units'}
                   </span>
                 </a>
               </InfoTooltip>
@@ -912,13 +955,13 @@ export const App: React.FC = () => {
                     <div className="flex items-center gap-2.5">
                       <EyeOff className="h-3.5 w-3.5 text-stone-700" />
                       <div>
-                        <div className="font-medium text-stone-900">Hide API Accusations</div>
+                        <div className="font-medium text-stone-900">Hide API Accusations &amp; Units</div>
                         <div className="text-[11px] text-stone-400">
                           {dataset !== 'practice'
                             ? 'Practice only · final always shows all'
                             : hideApiAccusations
-                              ? 'Current session results only'
-                              : 'Showing all prior API runs'}
+                              ? 'Fresh session: 0 accusations & 0 units'
+                              : 'Showing all prior API runs & units'}
                         </div>
                       </div>
                     </div>
@@ -1219,23 +1262,26 @@ export const App: React.FC = () => {
                 onOpenSettings={() => setSettingsOpen(true)}
                 onSelectLead={handleSelectLead}
                 onInspectCachedLead={handleInspectCachedLead}
-                onInspectEntry={(id, leadId) =>
+                onInspectEntry={(id, leadId) => {
+                  if (hideApiAccusations && dataset === 'practice') {
+                    recordSessionRequestedTxs([id]);
+                  }
                   navigate(
                     makeStepRoute(3, {
                       leadId: leadId ?? null,
                       inspectEntryId: id,
                       docId: null,
                     }),
-                  )
-                }
+                  );
+                }}
                 onClearLead={handleClearLead}
                 onClearLeadSilent={handleClearLeadSilent}
                 onRestoreCleared={handleRestoreCleared}
                 onRefresh={() => loadDataset(dataset, true)}
                 onDataChanged={() => loadDataset(dataset, false)}
                 onRecordSessionAccusation={recordSessionAccusation}
+                onRecordSessionRequest={recordSessionRequestedTxs}
                 onEditProposalInDraft={handleEditProposalInDraft}
-                onOpenStats={() => setStatsOpen(true)}
                 onOpenDossiers={() => navigate(dossiersRoute)}
               />
             )}
@@ -1257,6 +1303,7 @@ export const App: React.FC = () => {
                   );
                 }}
                 onPBCFetched={() => loadDataset(dataset, false)}
+                onRecordSessionRequest={recordSessionRequestedTxs}
                 onOpenRecords={() => setDrawer('records')}
               />
             )}

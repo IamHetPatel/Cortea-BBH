@@ -41,6 +41,7 @@ interface Props {
   onOpenSettings: () => void;
   onDataChanged: () => Promise<void> | void;
   onRecordSessionAccusation?: (accusationId?: string) => void;
+  onRecordSessionRequest?: (txIds: string[]) => void;
   onClearLeadSilent: (leadId: string, note: string) => void;
   onInspectEntry: (entryId: string, leadId?: string | null) => void;
   onOpenRequestGate: (lead: Lead) => void;
@@ -219,6 +220,7 @@ export const AutopilotCard: React.FC<Props> = ({
   onOpenSettings,
   onDataChanged,
   onRecordSessionAccusation,
+  onRecordSessionRequest,
   onClearLeadSilent,
   onInspectEntry,
   onOpenRequestGate,
@@ -317,6 +319,9 @@ export const AutopilotCard: React.FC<Props> = ({
         exclude_lead_ids: clearedLeadIds,
       });
       appendLog(res);
+      if (res.entry_id) {
+        onRecordSessionRequest?.([res.entry_id]);
+      }
       if (res.outcome === 'proposal_ready' && res.proposal) {
         setActiveProposal(res.proposal);
       } else if (res.outcome === 'cleared_innocent' && res.lead_id && settings.autoClearLookalikes) {
@@ -364,6 +369,9 @@ export const AutopilotCard: React.FC<Props> = ({
         spent += res.metered_units_spent || 0;
         setUnitsSpentInRun(spent);
         appendLog(res);
+        if (res.entry_id) {
+          onRecordSessionRequest?.([res.entry_id]);
+        }
 
         if (res.outcome === 'cleared_innocent' && res.lead_id) {
           localCleared.push(res.lead_id);
