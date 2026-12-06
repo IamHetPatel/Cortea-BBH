@@ -68,6 +68,23 @@ filings say "Filed". *Why:* the interface must never claim more certainty than i
 **File search lives in the command palette and never calls an LLM (29 Nov).** *Why:* search is free and instant, and a
 search hit must not look like evidence or send a document to a third party.
 
+## Engineering
+
+**One router per area (6 Dec).** `backend/main.py` had grown to 2,400 lines; it now only assembles the app and each
+area (`backend/api/`) owns its routes. *Why:* reviewable modules, and the accusation gate and autopilot can be read
+and tested in isolation. The route table was checked to be identical before and after.
+
+**pytest as the single runner; private data never required (6 Dec).** Tests that read the practice company skip with
+a reason when it is absent, so a fresh clone and CI run everything else. *Why:* the practice data needs a team token
+and cannot ship with the repository.
+
+**The proof engine's verdict wins on screen (6 Dec).** An entry with a complete five-slot case is never shown as
+"likely not fraud", and the co-pilot never proposes a case the engine vetoed. *Why:* the older document heuristics
+look at one entry's own papers and called a proven ghost-payroll case clean.
+
+**One engine snapshot build at a time (6 Dec).** *Why:* concurrent requests each rebuilt it, and the leads list asked
+for it once per lead, so the leads page on the 1.08M-line company never finished loading.
+
 ## Outcome
 
 On the scored company (20 culprits, 1.08 million ledger lines) we filed 9 accusations with about 103 document
