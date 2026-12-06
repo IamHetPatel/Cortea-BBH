@@ -333,7 +333,7 @@ def case_x():
     c = Case("(x1) person named in a 'Cc' field of correspondence that is usually blank")
     c.disclosure()
     e = c.entry("GJ-1", preparer=A, approver=M)
-    for i in range(5):
+    for _i in range(5):
         c.doc("entry_correspondence", [("From", f"{NAMES[A]} ({A})", 0), ("To", f"{NAMES[M]} ({M})", 0), ("Cc", "-", 0),
                                        ("Body", "status?", 0)])
     c.doc("entry_correspondence", [("From", f"{NAMES[A]} ({A})", 0), ("To", f"{NAMES[M]} ({M})", 0),
@@ -343,7 +343,7 @@ def case_x():
     c = Case("(x2) person id inside the free-text body of a message (body usually has no id)")
     c.disclosure()
     e = c.entry("GJ-1", preparer=A, approver=M)
-    for i in range(5):
+    for _i in range(5):
         c.doc("entry_correspondence", [("From", f"{NAMES[A]} ({A})", 0), ("Body", "please pay", 0)])
     c.doc("entry_correspondence", [("From", f"{NAMES[A]} ({A})", 0),
                                    ("Body", f"I asked {NAMES[B]} ({B}) to check it", 0)], (e,))

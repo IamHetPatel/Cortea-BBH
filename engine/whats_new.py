@@ -23,7 +23,7 @@ import json
 import pathlib
 import sqlite3
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, Optional, Sequence, Set
 
 from engine import acts, db
 from engine.detect_docs import norm

@@ -7,7 +7,6 @@ import re
 import time
 from collections import defaultdict
 from datetime import date, timedelta
-from pathlib import Path
 from typing import Any
 
 from backend.dataset_loader import DatasetStore
@@ -1450,7 +1449,7 @@ class ForensicEngine:
             """
         ).fetchall()
 
-        for emp_no, n_slips, n_m, min_w, max_w, avg_w, sum_w, fdt, ldt, eids, pid, name, title, dept, mgr in anom_rows:
+        for emp_no, n_slips, n_m, min_w, max_w, _avg_w, sum_w, fdt, ldt, eids, pid, name, title, dept, mgr in anom_rows:
             reasons = []
             score = 82
             if n_slips > n_m:
@@ -1653,7 +1652,7 @@ class ForensicEngine:
 
         candidates: list[tuple[int, float, str, dict[str, Any]]] = []
         for (
-            emp_no, prep_name, prep_id, cnt, n_nonround, tot, avg_a, max_a, u60, u500, a500, self_a, dup_a,
+            emp_no, prep_name, prep_id, cnt, n_nonround, tot, _avg_a, _max_a, u60, u500, a500, self_a, dup_a,
             top_eids, thresh_eids, z_role, role_n, staff_pid, s_name, s_title, s_dept, auth_lim
         ) in rows:
             u60, u500, a500, n_nonround = int(u60 or 0), int(u500 or 0), int(a500 or 0), int(n_nonround or 0)
@@ -2355,7 +2354,7 @@ class ForensicEngine:
             eids,
             auth_lim,
             shared_cnt,
-            excl_cnt,
+            _excl_cnt,
         ) in rows:
             apprs_clean = [a for a in (apprs or []) if a]
             is_self = len(apprs_clean) == 1 and apprs_clean[0] == prep
@@ -2503,7 +2502,7 @@ class ForensicEngine:
             LIMIT {top_n}
             """
         ).fetchall()
-        for payee, cnt, amt, in_s, eids, preps, apprs, _first in wire_rows:
+        for payee, cnt, amt, _in_s, eids, preps, apprs, _first in wire_rows:
             if any(k in payee.lower() for k in ("sales tax", "tax authority", "internal revenue", "treasury", "payroll", "dividend")):
                 continue
             leads.append(

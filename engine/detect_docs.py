@@ -1923,7 +1923,7 @@ class Engine:
         if not changes:
             return "n/a", "no S1 act is a bank-detail change", {}
         notes, missing = [], []
-        for entry, owner, account, doc in changes:
+        for entry, owner, account, _doc in changes:
             registers = [d for d in self.docs.values() if self.subject(d) == owner
                          and d.any(cfg_list("change_request_labels")) and d.any(cfg_list("change_new_account_labels"))]
             if not registers:

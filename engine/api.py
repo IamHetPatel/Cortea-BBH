@@ -452,7 +452,7 @@ def graph(s: Settings, con: sqlite3.Connection, query: Dict[str, List[str]]) -> 
         if r["entry_number"] and (r["entry_number"], r["document_id"]) in linked:
             edge(f"entry:{r['entry_number']}", key, "document")
         edge(key, suspect, r["kind"])
-    for number, key in [(n["ref"], k) for k, n in nodes.items() if n["type"] == "entry"]:
+    for _number, key in [(n["ref"], k) for k, n in nodes.items() if n["type"] == "entry"]:
         if not any(x["from"] == key or x["to"] == key for x in edges):
             edge(suspect, key, "cited")           # keep every cited entry attached to the case
     return {"hypothesis": hid, "nodes": list(nodes.values()), "edges": edges}

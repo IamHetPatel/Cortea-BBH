@@ -524,7 +524,7 @@ def detect_splits(ctx: Ctx) -> List[Lead]:
         # per window: entries of the same counterparty inside the window after each entry (any amount)
         after: Dict[Tuple[int, str], int] = {}
         for window in windows:
-            for party, prow in by_party.items():
+            for _party, prow in by_party.items():
                 days = [_day(r["posting_date"]) for r in prow]
                 j = 0
                 for i in range(len(prow)):

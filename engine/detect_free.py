@@ -736,7 +736,7 @@ def detect_payroll(ctx: Ctx) -> List[Lead]:
     if no_peers:
         ctx.warn(name, f"{no_peers} paid people have no title peer group of more than "
                        f"{int(CONFIG['peer_min_size'])}: peer comparison not evaluated for them")
-    for title, members in sorted(by_title.items()):
+    for _title, members in sorted(by_title.items()):
         if len(members) <= CONFIG["peer_min_size"]:
             continue
         for pid in sorted(members):

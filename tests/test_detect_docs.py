@@ -65,7 +65,7 @@ class Case(unittest.TestCase):
 
     def blanks(self, kind: str, label: str, count: int = 5) -> None:
         """Peer documents on other entries where `label` is blank."""
-        for i in range(count):
+        for _i in range(count):
             self.doc(kind, [(label, "None recorded")], entries=())
 
 

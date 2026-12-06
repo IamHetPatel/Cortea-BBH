@@ -23,7 +23,6 @@ from engine import (
     db as engine_db,
     detect_docs as engine_detect_docs,
     detect_free as engine_detect_free,
-    detect_more as engine_detect_more,
     docparse as engine_docparse,
     evidence as engine_ev,
     kg as engine_kg,

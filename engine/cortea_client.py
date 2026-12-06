@@ -53,7 +53,7 @@ def _call(method, path, body=None, headers=None, raw=False):
         req.add_header("Content-Type", "application/json")
     for k, v in (headers or {}).items():
         req.add_header(k, v)
-    for attempt in range(5):
+    for _attempt in range(5):
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = r.read()

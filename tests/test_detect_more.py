@@ -271,7 +271,7 @@ class AssetReliefTests(unittest.TestCase):
                     source="Inventory")
         rng = random.Random(9)
         for q in ("03-31", "06-30", "09-30", "12-31"):      # quarterly counts at five sites, keyed by u-020
-            for site in range(5):
+            for _site in range(5):
                 v = round(rng.lognormvariate(7, 0.6), 2)
                 b.entry("stock_count", v, f"2025-{q}", prep="u-020", appr="u-030", source="Inventory",
                         lines=[(ADJ, v, 0), (INV, 0, v)])

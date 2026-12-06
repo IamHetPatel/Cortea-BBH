@@ -1,5 +1,4 @@
 """CLI runner to execute the full forensic scan on any dataset (0 metered units)."""
-import json
 import sys
 import time
 

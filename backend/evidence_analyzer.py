@@ -160,7 +160,7 @@ def _parse_contract_term_ends(text: str) -> list[str]:
                 start -= 1
             while end + 1 < len(lines) and _is_label(lines[end + 1]):
                 end += 1
-            n, k = end - start + 1, i - start
+            k = i - start
             if end + 1 + k < len(lines) and ISO_DATE_RE.fullmatch(lines[end + 1 + k]):
                 ends.append(lines[end + 1 + k])
     return ends
@@ -944,7 +944,6 @@ class EvidenceAnalyzer:
         detail = self.store.get_entry_detail(tx_id)
         if not detail:
             return traps
-        entry = detail["entry"]
         doa = detail["doa_check"]
 
         if detail["disclosures"]:
@@ -1679,7 +1678,7 @@ class EvidenceAnalyzer:
                         implicate(p, doc_prefix)
 
         # Populate Opportunity from ERP access rights
-        for pid, prec in people.items():
+        for _pid, prec in people.items():
             rights = self._rights_by_title.get(prec["title"].lower(), set())
             if rights and not prec["opportunity"]:
                 relevant = sorted(

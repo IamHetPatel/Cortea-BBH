@@ -212,7 +212,7 @@ class ApprovalTests(unittest.TestCase):
         b.person("u-001", role="clerk"), b.person("u-002", role="boss"), b.person("u-003", role="mid")
         b.con.executemany("INSERT INTO role_limit VALUES (?,?,?,?)",
                           [("clerk", "", 0.0, ""), ("boss", "", None, ""), ("mid", "", 1000.0, "")])
-        for i in range(20):
+        for _i in range(20):
             b.entry("accrual", 100, prep="u-001", appr="u-002", source="General")
         return b
 

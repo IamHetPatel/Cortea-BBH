@@ -955,8 +955,8 @@ def execute(con: sqlite3.Connection, dataset: str, n: int, *, live: bool = False
     if not live:
         p = build(con, budget=budget, max_units_per_hypothesis=max_units_per_hypothesis)
         rows = [r for r in p.rows if r.score >= floor][:n]
-        print(f"REFUSED: --execute needs --live. Nothing was requested. It would request first "
-              f"(then re-plan after each answer):")
+        print("REFUSED: --execute needs --live. Nothing was requested. It would request first "
+              "(then re-plan after each answer):")
         print(format_rows(p, rows[:1]))
         if len(rows) > 1:
             print(f"and, if nothing changed, next: {', '.join(r.entry_number for r in rows[1:])}")
