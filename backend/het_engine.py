@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 _CACHE: dict[str, dict[str, Any]] = {}
+_BUILD_LOCKS: dict[str, threading.Lock] = {}
 
 SLOT_LABELS: dict[str, dict[str, str]] = {
     "S1": {"name": "Acted", "desc": "Documented non-routine action by this person"},
@@ -55,6 +56,14 @@ FINAL_ONLY_DETECTORS: list[dict[str, str]] = [
     {"name": "reciprocal", "label": "Reciprocal Approvals", "desc": "Two staff mutually approving each other far above approval share"},
     {"name": "delegation_scope", "label": "Delegation Out-of-Scope", "desc": "Approvals covered only by a delegation whose scope excludes that family"},
 ]
+
+
+def _build_lock(dataset: str) -> threading.Lock:
+    """One snapshot build per dataset at a time: concurrent requests wait for it instead of each starting a copy."""
+    with _LOCKS_GUARD:
+        if dataset not in _BUILD_LOCKS:
+            _BUILD_LOCKS[dataset] = threading.Lock()
+        return _BUILD_LOCKS[dataset]
 
 
 def _lock(dataset: str) -> threading.RLock:
@@ -221,6 +230,15 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
         if cached and cached.get("mtime") == mtime:
             return cached
 
+    with _build_lock(dataset):
+        with _lock(dataset):   # another request may have finished the build while this one waited
+            cached = _CACHE.get(dataset)
+            if cached and cached.get("mtime") == mtime:
+                return cached
+        return _build_snapshot(dataset, mtime)
+
+
+def _build_snapshot(dataset: str, mtime: float) -> dict[str, Any] | None:
     con = _connect_ro(dataset)
     try:
         entry_count = int(con.execute("SELECT COUNT(*) FROM entry").fetchone()[0])
@@ -351,25 +369,6 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
         kg_counts = g.counts()
         raw_collisions = engine_kg.collisions(g, limit=25, include_inferred=True)
 
-        # Run deterministic planner (top 20)
-        plan_rows = []
-        try:
-            # Only rows the engine's own loop would take (score >= its stop rule); blind one-per-type explorations
-            # score below it and would read as recommendations to spend units on opening balances and the like.
-            raw_plan = engine_planner.plan(con, 20, min_score=float(engine_planner.CONFIG["default_min_score"]))
-            for row in raw_plan:
-                pd = engine_api.jsonable(row)
-                hid = pd.get("hypothesis_id")   # None on rows that test a whole entry rather than one case
-                hyp = by_id.get(int(hid)) if hid is not None else None
-                pd["person"] = hyp["person"] if hyp else None
-                pd["act"] = hyp["act"] if hyp else None
-                pd["party"] = hyp["party"] if hyp else None
-                pd["hypothesis_status"] = hyp["status"] if hyp else None
-                pd["slots_filled"] = hyp["slots_filled"] if hyp else 0
-                plan_rows.append(pd)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("engine.planner.plan failed on %s: %s", dataset, exc)
-
         snap = {
             "mtime": mtime,
             "dataset": dataset,
@@ -381,7 +380,7 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
             "by_party": by_party,
             "kg_counts": kg_counts,
             "kg_collisions": raw_collisions,
-            "plan": plan_rows,
+            "plan": None,   # computed on first use by _plan_rows: only the plan views need it
         }
     finally:
         con.close()
@@ -389,6 +388,37 @@ def _snapshot(dataset: str) -> dict[str, Any] | None:
     with _lock(dataset):
         _CACHE[dataset] = snap
     return snap
+
+
+def _plan_rows(dataset: str, snap: dict[str, Any]) -> list[dict[str, Any]]:
+    """The planner's top requests for this snapshot, computed once on first use (about 1-2 s on a large company)."""
+    if snap.get("plan") is not None:
+        return snap["plan"]
+    with _build_lock(dataset):
+        if snap.get("plan") is not None:
+            return snap["plan"]
+        rows: list[dict[str, Any]] = []
+        con = _connect_ro(dataset)
+        try:
+            # Only rows the engine's own loop would take (score >= its stop rule); blind one-per-type explorations
+            # score below it and would read as recommendations to spend units on opening balances and the like.
+            raw_plan = engine_planner.plan(con, 20, min_score=float(engine_planner.CONFIG["default_min_score"]))
+            for row in raw_plan:
+                pd = engine_api.jsonable(row)
+                hid = pd.get("hypothesis_id")   # None on rows that test a whole entry rather than one case
+                hyp = snap["by_id"].get(int(hid)) if hid is not None else None
+                pd["person"] = hyp["person"] if hyp else None
+                pd["act"] = hyp["act"] if hyp else None
+                pd["party"] = hyp["party"] if hyp else None
+                pd["hypothesis_status"] = hyp["status"] if hyp else None
+                pd["slots_filled"] = hyp["slots_filled"] if hyp else 0
+                rows.append(pd)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("engine.planner.plan failed on %s: %s", dataset, exc)
+        finally:
+            con.close()
+        snap["plan"] = rows
+        return rows
 
 
 # Benefit probes: a case with the act (S1) and the contradiction (S3) on file but no proof that the money reached
@@ -493,6 +523,46 @@ def benefit_probe_candidates(
         con.close()
 
 
+def engine_cases_on_entry(dataset: str, entry_id: str, person_id: str | None = None) -> list[dict[str, Any]]:
+    """Engine cases whose evidence cites this entry (optionally only one person's), from the cached snapshot."""
+    snap = _snapshot(dataset)
+    if not snap:
+        return []
+    cases = snap["by_entry"].get(entry_id, [])
+    if person_id:
+        cases = [h for h in cases if (h.get("person") or {}).get("id") == person_id]
+    return cases
+
+
+def reconcile_verdict(dataset: str, entry_id: str, verdict: dict[str, Any]) -> dict[str, Any]:
+    """The proof engine outranks the document heuristics: an entry that carries a complete engine case is never
+    shown as cleared. (The heuristics look for a personal gain on this entry's own documents; the engine also links
+    documents across entries, for example a ghost employee paid at the address of the person who created the record.)"""
+    if not verdict or verdict.get("status") == "fraud_indicated":
+        return verdict
+    proven = [h for h in engine_cases_on_entry(dataset, entry_id) if h.get("status") in ("accusable", "accused")]
+    if not proven:
+        return verdict
+    case = proven[0]
+    person = case.get("person") or {}
+    who = f"{person.get('name') or person.get('id')} ({person.get('id')})"
+    scheme = (case.get("act") or "") + (f" with {case['party']}" if case.get("party") else "")
+    checks = [
+        {**c, "status": "caution", "label": f"{c.get('label', '')} (this entry's documents only)"}
+        if c.get("status") == "pass" else c
+        for c in verdict.get("checks") or []
+    ]
+    return {
+        **verdict,
+        "checks": checks,
+        "status": "fraud_indicated",
+        "headline": "Fraud indicated: the proof engine has a complete case",
+        "summary": f"All five proof slots are filled for {who}, {scheme}. The checks below look only at this entry's "
+        "own documents; the proof panel shows the documents behind each slot.",
+        "engine_case_id": case.get("id"),
+    }
+
+
 def person_case_ready(dataset: str, person_id: str) -> dict[str, Any] | None:
     """The person's best accusable engine case, or None (read from the cached snapshot)."""
     snap = _snapshot(dataset)
@@ -537,7 +607,7 @@ def get_engine_summary(dataset: str) -> dict[str, Any]:
         "kg_counts": snap["kg_counts"],
         "kg_collisions_count": len(colls),
         "kg_doc_collisions_count": sum(1 for c in colls if c.get("strength") == "doc"),
-        "plan_count": len(snap["plan"]),
+        "plan_count": len(_plan_rows(dataset, snap)),
         "final_only_detectors": FINAL_ONLY_DETECTORS,
         "slot_labels": SLOT_LABELS,
     }
@@ -581,7 +651,7 @@ def get_engine_hypothesis_detail(dataset: str, hypothesis_id: int) -> dict[str, 
     hyp = snap["by_id"].get(hypothesis_id)
     if not hyp:
         return None
-    next_steps = [p for p in snap["plan"] if p.get("hypothesis_id") == hypothesis_id]
+    next_steps = [p for p in _plan_rows(dataset, snap) if p.get("hypothesis_id") == hypothesis_id]
     person_id = (hyp.get("person") or {}).get("id")
     party = (hyp.get("party") or "").lower()
     related_collisions = [
@@ -603,7 +673,7 @@ def get_engine_plan(dataset: str, n: int = 15, cached_tx: set[str] | None = None
         return {"ready": False, "dataset": dataset, "n": n, "plan": []}
     cached = cached_tx or set()
     rows = []
-    for r in snap["plan"][:n]:
+    for r in _plan_rows(dataset, snap)[:n]:
         rows.append({**r, "pbc_cached": r.get("entry_number") in cached})
     return {"ready": True, "dataset": dataset, "n": n, "plan": rows}
 

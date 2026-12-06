@@ -129,7 +129,9 @@ def get_pipeline_trace(dataset: str) -> dict[str, Any]:
         tx_sgs.extend(analyzer._check_payee_address_mismatch(tx_id, tx_docs, home_idx))
         tx_traps = analyzer.evaluate_transaction_traps(tx_id, tx_docs)
         tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
-        verdict_by_tx[tx_id] = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        verdict_by_tx[tx_id] = het_engine.reconcile_verdict(
+            ds, tx_id, analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        )
 
     confirmed_tx_ids: set[str] = set()
     confirmed_person_ids: set[str] = set()
@@ -244,7 +246,9 @@ def list_leads(
         tx_sgs.extend(analyzer._check_payee_address_mismatch(tx_id, tx_docs, home_idx))
         tx_traps = analyzer.evaluate_transaction_traps(tx_id, tx_docs)
         tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
-        verdict_by_tx[tx_id] = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        verdict_by_tx[tx_id] = het_engine.reconcile_verdict(
+            ds, tx_id, analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        )
 
     confirmed_tx_ids: set[str] = set()
     confirmed_person_ids: set[str] = set()

@@ -100,6 +100,7 @@ def get_entry_detail(dataset: str, entry_id: str) -> dict[str, Any]:
     traps = analyzer.evaluate_transaction_traps(entry_id, docs)
     person_attributions = analyzer.compute_person_attribution(detail, docs, smoking_guns)
     evidence_verdict = analyzer.evaluate_evidence_verdict(detail, docs, smoking_guns, traps, person_attributions)
+    evidence_verdict = het_engine.reconcile_verdict(ds, entry_id, evidence_verdict)
 
     for rel in detail["related_entries"]:
         rel["pbc_cached"] = rel["entry_id"] in cached_tx

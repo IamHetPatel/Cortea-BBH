@@ -369,11 +369,19 @@ def get_autopilot_proposal(
         tx_sgs.extend(analyzer._check_payee_address_mismatch(pulled_tx, tx_docs, home_idx))
         tx_traps = analyzer.evaluate_transaction_traps(pulled_tx, tx_docs)
         tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
-        verdict = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        verdict = het_engine.reconcile_verdict(
+            ds, pulled_tx, analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+        )
         prop = _build_accusation_proposal(
             store, client, analyzer, lead, pulled_tx, det, tx_docs, tx_sgs, tx_attrs, verdict
         )
         if prop:
+            # Never propose a filing the proof engine has vetoed on this entry (an innocent explanation was found).
+            cases = het_engine.engine_cases_on_entry(ds, pulled_tx, prop["suspect"].get("person_id"))
+            if any(c.get("status") == "vetoed" for c in cases) and not any(
+                c.get("status") in ("accusable", "accused") for c in cases
+            ):
+                continue
             s_pid = str(prop["suspect"].get("person_id") or "").strip().lower()
             s_emp = str(prop["suspect"].get("employee_no") or "").strip().lower()
             s_name = str(prop["suspect"].get("name") or "").strip().lower()
@@ -556,7 +564,9 @@ def run_autopilot_step(dataset: str, body: AutopilotStepBody) -> dict[str, Any]:
     tx_sgs.extend(analyzer._check_payee_address_mismatch(target_entry_id, tx_docs, home_idx))
     tx_traps = analyzer.evaluate_transaction_traps(target_entry_id, tx_docs)
     tx_attrs = analyzer.compute_person_attribution(det, tx_docs, tx_sgs)
-    verdict = analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+    verdict = het_engine.reconcile_verdict(
+        ds, target_entry_id, analyzer.evaluate_evidence_verdict(det, tx_docs, tx_sgs, tx_traps, tx_attrs)
+    )
 
     entity_name = _extract_entity_label(target_lead) if target_lead else det["entry"]["memo"]
     units_spent = int(pbc_res.get("metered_units_spent_now") or 0)
