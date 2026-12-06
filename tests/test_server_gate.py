@@ -18,6 +18,8 @@ import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import main  # noqa: E402
+from backend.api import autopilot  # noqa: E402
+from backend.pbc_client import AuditClueClient  # noqa: E402
 from backend.config import settings  # noqa: E402
 
 OUTBOUND: list[str] = []
@@ -83,7 +85,7 @@ class ServerGateTest(unittest.TestCase):
 
     def test_duplicate_accusation_is_refused_without_override(self) -> None:
         prior = [{"accusation_id": "acc-1", "name": "Any Body", "employee_id": "p-1", "created_at": "2026-11-29T08"}]
-        with mock.patch.object(main.AuditClueClient, "prior_accusations", return_value=prior):
+        with mock.patch.object(AuditClueClient, "prior_accusations", return_value=prior):
             r = self.accuse(name="Any Body", employee_id="p-1", transaction_ids=["T"], document_ids=["d"])
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json()["detail"]["code"], "already_accused")
@@ -136,16 +138,16 @@ class AutopilotAccusedFilterTest(unittest.TestCase):
                     {"name": "Taken Back", "employee_id": "p-3", "transaction_ids": ["T3"], "withdrawn": True},
                 ]}
 
-        every, standing, txs = main._accused_index(Client())
+        every, standing, txs = autopilot._accused_index(Client())
         self.assertIn("p-1", every)                  # never proposed for a second accusation
         self.assertNotIn("p-1", standing)
         self.assertEqual(txs, {"T2"})
         self.assertNotIn("p-3", every)
         # The real culprit behind the wrong guess's entries is still investigated...
-        self.assertFalse(main._lead_targets_accused({"involved_entities": {"person_id": "p-9"},
+        self.assertFalse(autopilot._lead_targets_accused({"involved_entities": {"person_id": "p-9"},
                                                       "all_transaction_ids": ["T1"]}, standing, txs))
         # ...while a lead about a standing accusation is skipped.
-        self.assertTrue(main._lead_targets_accused({"involved_entities": {"name": "Right Call"}}, standing, txs))
+        self.assertTrue(autopilot._lead_targets_accused({"involved_entities": {"name": "Right Call"}}, standing, txs))
 
     def test_a_proven_case_needs_no_more_units_but_a_second_person_stays_open(self) -> None:
         from backend.voi_ranker import _proof_complete
@@ -193,8 +195,8 @@ class AutopilotNeverFilesTest(unittest.TestCase):
 
     @unittest.skipUnless(PRACTICE_READY, "practice data not loaded")
     def test_full_autopilot_stops_before_filing(self) -> None:
-        self.assertFalse(main.AUTOPILOT_MAY_FILE)
-        with mock.patch.object(main.AuditClueClient, "accuse", side_effect=AssertionError("autopilot tried to file")):
+        self.assertFalse(autopilot.AUTOPILOT_MAY_FILE)
+        with mock.patch.object(AuditClueClient, "accuse", side_effect=AssertionError("autopilot tried to file")):
             # an entry of a proven practice culprit whose documents are held (cache only, no unit)
             r = self.http.post("/api/datasets/practice/autopilot/step",
                                json={"mode": "autonomous", "entry_id": "GJ-2025-0010262", "auto_submit_accusation": True})

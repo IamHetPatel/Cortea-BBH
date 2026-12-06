@@ -406,7 +406,8 @@ def test_9_preflight_safety_gate_and_collusion_convergence():
         assert "collusion_shared_instigator" in codes, "Failed to detect shared-instigator management override"
 
         # 9d. Smoke-test run_autopilot_step on already-cached Torwick entry (0 metered units!)
-        from backend.main import AutopilotStepBody, run_autopilot_step
+        from backend.api.autopilot import run_autopilot_step
+        from backend.api.schemas import AutopilotStepBody
         DatasetStore._instances["practice"] = store
         if client.get_documents_for_transactions(["GJ-2025-0032522"]):
             step_res = run_autopilot_step(

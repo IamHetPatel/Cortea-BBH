@@ -25,6 +25,8 @@ from fastapi.testclient import TestClient
 from backend.dataset_loader import DatasetStore
 from backend.evidence_analyzer import EvidenceAnalyzer, score_address_match
 from tests.practice_data import requires_documents
+
+from backend.api import common
 from backend.forensic_engine import ForensicEngine
 from backend.llm_extractor import ground_ai_analysis
 from backend.pbc_client import AuditClueClient
@@ -667,7 +669,7 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
         cls.main_mod = main_mod
         cls._prev_store = DatasetStore._instances.get("practice")
         DatasetStore._instances["practice"] = cls.store
-        main_mod._LEADS_CACHE.pop("practice", None)
+        common.LEADS_CACHE.pop("practice", None)
 
         # Patch remote API methods so tests make ZERO network calls & spend ZERO metered units
         cls._p_acc = patch.object(AuditClueClient, "list_accusations", return_value=MOCK_API_ACCUSATIONS)
@@ -741,7 +743,7 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
             "/api/datasets/practice/autopilot/step",
             json={"mode": "assisted", "entry_id": "GJ-2025-0032522", "auto_submit_accusation": False},
         )
-        if self.main_mod._get_client("practice").get_documents_for_transactions(["GJ-2025-0032522"]):
+        if common.get_client("practice").get_documents_for_transactions(["GJ-2025-0032522"]):
             self.assertEqual(step.status_code, 200)
             self.assertEqual(step.json()["outcome"], "cleared_innocent")
             self.assertEqual(step.json()["metered_units_spent"], 0)
@@ -750,7 +752,7 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
 
     def test_concurrent_duckdb_requests_have_zero_resource_in_use_errors(self) -> None:
         # Clear cache so /leads & /pipeline genuinely execute concurrent DuckDB SQL queries
-        self.main_mod._LEADS_CACHE.pop("practice", None)
+        common.LEADS_CACHE.pop("practice", None)
         urls = [
             "/api/datasets/practice/overview",
             "/api/datasets/practice/leads?refresh=true",

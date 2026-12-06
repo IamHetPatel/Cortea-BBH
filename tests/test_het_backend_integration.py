@@ -47,11 +47,12 @@ class TestHetEngineFastAPIIntegration(unittest.TestCase):
         cls.store.db_path = snap
 
         import backend.main as main_mod
+        from backend.api import common
 
         cls.main_mod = main_mod
         cls._prev_store = DatasetStore._instances.get("practice")
         DatasetStore._instances["practice"] = cls.store
-        main_mod._LEADS_CACHE.pop("practice", None)
+        common.LEADS_CACHE.pop("practice", None)
 
         cls._p_acc = patch.object(AuditClueClient, "list_accusations", return_value=MOCK_ACCUSATIONS)
         cls._p_use = patch.object(AuditClueClient, "get_usage", return_value=MOCK_USAGE)

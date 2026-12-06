@@ -25,6 +25,7 @@ import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import het_engine, main  # noqa: E402
+from backend.api import common  # noqa: E402
 from tests.practice_data import requires_ledger_db  # noqa: E402
 from backend.config import settings  # noqa: E402
 from backend.dataset_loader import DatasetStore  # noqa: E402
@@ -39,7 +40,7 @@ class PracticeCleanSlateTest(unittest.TestCase):
         self.orig_block_api = settings.block_api_requests
         self.orig_token = settings.audit_clue_token
         self._saved_stores = dict(DatasetStore._instances)
-        self._saved_clients = dict(main._CLIENTS)
+        self._saved_clients = dict(common.CLIENTS)
         self.addCleanup(self._restore_state)
 
         settings.data_dir = self.tmp
@@ -104,8 +105,8 @@ class PracticeCleanSlateTest(unittest.TestCase):
             )
 
         DatasetStore._instances.clear()
-        main._CLIENTS.clear()
-        main._LEADS_CACHE.clear()
+        common.CLIENTS.clear()
+        common.LEADS_CACHE.clear()
 
     def _restore_state(self) -> None:
         for st in DatasetStore._instances.values():
@@ -116,9 +117,9 @@ class PracticeCleanSlateTest(unittest.TestCase):
                 pass
         DatasetStore._instances.clear()
         DatasetStore._instances.update(self._saved_stores)
-        main._CLIENTS.clear()
-        main._CLIENTS.update(self._saved_clients)
-        main._LEADS_CACHE.clear()
+        common.CLIENTS.clear()
+        common.CLIENTS.update(self._saved_clients)
+        common.LEADS_CACHE.clear()
         het_engine.invalidate_cache("practice")
         het_engine.invalidate_cache("final")
 
@@ -164,7 +165,7 @@ class PracticeCleanSlateTest(unittest.TestCase):
                     "_request_with_retry",
                     side_effect=AssertionError("Practice clean-slate must not leak remote usage/accusations"),
                 ):
-                    p_client = main._get_client("practice")
+                    p_client = common.get_client("practice")
                     self.assertEqual(p_client.get_cached_tx_ids(), set())
                     self.assertEqual(p_client.get_all_cached_documents(), [])
                     self.assertEqual(p_client.list_accusations(), {"accusations": []})
@@ -190,7 +191,7 @@ class PracticeCleanSlateTest(unittest.TestCase):
     def test_practice_accuse_falls_back_cleanly_on_remote_409_and_clears_on_restart(self) -> None:
         with mock.patch.object(het_engine, "ensure_engine_db", return_value=True):
             with TestClient(main.app):
-                client = main._get_client("practice")
+                client = common.get_client("practice")
                 resp_409 = httpx.Response(
                     409,
                     json={"error": "ALL_CULPRITS_FOUND", "message": "Practice: every culprit is already found"},
@@ -212,7 +213,7 @@ class PracticeCleanSlateTest(unittest.TestCase):
         # Next server restart wipes that accusation completely
         with mock.patch.object(het_engine, "ensure_engine_db", return_value=True):
             with TestClient(main.app):
-                client2 = main._get_client("practice")
+                client2 = common.get_client("practice")
                 self.assertEqual(client2.list_accusations(), {"accusations": []})
 
 
