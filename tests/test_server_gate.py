@@ -12,12 +12,16 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-os.environ["BLOCK_API_REQUESTS"] = "true"
 os.environ.setdefault("AUTH_SANDBOX_MODE", "true")
 
 import httpx  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from backend import main  # noqa: E402
+from backend.config import settings  # noqa: E402
 
 OUTBOUND: list[str] = []
+_SAVED: dict = {}
 
 
 def _trap_httpx(self, request, *args, **kwargs):  # type: ignore[no-untyped-def]
@@ -30,13 +34,31 @@ def _trap_urllib(*args, **kwargs):  # type: ignore[no-untyped-def]
     raise RuntimeError("test trap: outbound urllib call")
 
 
-httpx.HTTPTransport.handle_request = _trap_httpx  # TestClient uses its own transport, so it still works
-urllib.request.urlopen = _trap_urllib
+def setUpModule() -> None:
+    """Block every outbound transport and turn the kill switch on, for this module only."""
+    _SAVED.update(
+        handle_request=httpx.HTTPTransport.handle_request,
+        urlopen=urllib.request.urlopen,
+        env=os.environ.get("BLOCK_API_REQUESTS"),
+        blocked=settings.block_api_requests,
+        forced=settings.block_api_forced_by_env,
+    )
+    httpx.HTTPTransport.handle_request = _trap_httpx  # TestClient uses its own transport, so it still works
+    urllib.request.urlopen = _trap_urllib
+    os.environ["BLOCK_API_REQUESTS"] = "true"
+    settings.block_api_requests = True
+    settings.block_api_forced_by_env = True
 
-from fastapi.testclient import TestClient  # noqa: E402
 
-from backend import main  # noqa: E402
-from backend.config import settings  # noqa: E402
+def tearDownModule() -> None:
+    httpx.HTTPTransport.handle_request = _SAVED["handle_request"]
+    urllib.request.urlopen = _SAVED["urlopen"]
+    if _SAVED["env"] is None:
+        os.environ.pop("BLOCK_API_REQUESTS", None)
+    else:
+        os.environ["BLOCK_API_REQUESTS"] = _SAVED["env"]
+    settings.block_api_requests = _SAVED["blocked"]
+    settings.block_api_forced_by_env = _SAVED["forced"]
 
 PRACTICE_READY = (settings.data_dir / "practice" / "engine.sqlite").exists() and (
     settings.data_dir / "practice" / "ledger.duckdb").exists()

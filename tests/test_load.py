@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.practice_data import requires_ledger
+
 from engine import db, load
 
 
@@ -21,6 +23,7 @@ def fresh_db(path: Path) -> sqlite3.Connection:
     return con
 
 
+@requires_ledger
 class PracticeLoadTest(unittest.TestCase):
     """Loads practice once into a temporary database."""
 

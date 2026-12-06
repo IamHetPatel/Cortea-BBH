@@ -12,7 +12,6 @@ Verifies that:
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -26,6 +25,7 @@ import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import het_engine, main  # noqa: E402
+from tests.practice_data import requires_ledger_db  # noqa: E402
 from backend.config import settings  # noqa: E402
 from backend.dataset_loader import DatasetStore  # noqa: E402
 from backend.pbc_client import AuditClueClient  # noqa: E402
@@ -128,6 +128,7 @@ class PracticeCleanSlateTest(unittest.TestCase):
         settings.audit_clue_token = self.orig_token
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @requires_ledger_db
     def test_restart_wipes_practice_api_state_and_preserves_base_and_final(self) -> None:
         # Entering TestClient triggers FastAPI lifespan startup!
         with mock.patch.object(het_engine, "ensure_engine_db", return_value=True):

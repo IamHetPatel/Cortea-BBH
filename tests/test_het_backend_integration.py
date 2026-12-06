@@ -8,7 +8,6 @@ Properties:
 """
 from __future__ import annotations
 
-import json
 import shutil
 import tempfile
 import unittest
@@ -17,6 +16,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+
+from tests.practice_data import HAS_DOCUMENTS
 
 from backend import het_engine
 from backend.dataset_loader import DatasetStore
@@ -36,8 +37,8 @@ MOCK_USAGE = {
 class TestHetEngineFastAPIIntegration(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        if not Path("data/practice/engine.sqlite").exists() or not Path("data/practice/ledger.duckdb").exists():
-            raise unittest.SkipTest("Practice databases not present")
+        if not HAS_DOCUMENTS:
+            raise unittest.SkipTest("practice documents not cached (downloaded with an Audit Clue team token)")
 
         cls.tmp_dir = Path(tempfile.mkdtemp(prefix="het_fp_int_"))
         snap = cls.tmp_dir / "ledger.duckdb"

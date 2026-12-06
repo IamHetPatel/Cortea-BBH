@@ -26,20 +26,47 @@ CHECKS = [
     ("unit tests (incl. no practice strings in engine/)", [sys.executable, "-m", "unittest", "-q", *ENGINE_TESTS],
      HERE.parent),
     ("planted innocents (synthetic, no practice data)", [sys.executable, str(HERE / "planted_innocents.py")], HERE),
-    ("practice scoreboard", [sys.executable, str(HERE / "check_practice.py")], HERE),
-    ("label wording robustness", [sys.executable, str(HERE / "check_labels.py")], HERE),
+    ("practice scoreboard", [sys.executable, str(HERE / "check_practice.py")], HERE),   # needs practice data
+    ("label wording robustness", [sys.executable, str(HERE / "check_labels.py")], HERE),  # needs practice data
     ("backend safety rules (accusation gate, 3-entry cap, kill switch; needs .venv)",
      [sys.executable, "-m", "unittest", "-q", "tests.test_server_gate"], HERE.parent),
 ]
 
 
+NEEDS_PRACTICE = {"practice scoreboard", "label wording robustness"}
+
+
+def practice_ready() -> bool:
+    """The practice checks need data/practice/engine.sqlite built with the cached practice documents.
+
+    That data comes from the Audit Clue API with a team token, so a fresh clone (and CI) skips these two checks.
+    """
+    import sqlite3
+    db = HERE.parent / "data" / "practice" / "engine.sqlite"
+    if not db.is_file():
+        return False
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        return con.execute("SELECT COUNT(*) FROM document").fetchone()[0] > 0
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+
+
 def main() -> int:
-    failed = []
+    failed, skipped = [], []
+    have_practice = practice_ready()
     for title, cmd, cwd in CHECKS:
         print(f"\n=== {title}")
+        if title in NEEDS_PRACTICE and not have_practice:
+            print("skipped: no practice documents on this machine")
+            skipped.append(title)
+            continue
         if subprocess.run(cmd, cwd=cwd).returncode != 0:
             failed.append(title)
-    print("\n" + ("FAILED: " + "; ".join(failed) if failed else "ALL CHECKS PASSED"))
+    note = f" ({len(skipped)} skipped: no practice data)" if skipped else ""
+    print("\n" + ("FAILED: " + "; ".join(failed) if failed else "ALL CHECKS PASSED") + note)
     return 1 if failed else 0
 
 

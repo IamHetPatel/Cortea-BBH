@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,6 +24,7 @@ from fastapi.testclient import TestClient
 
 from backend.dataset_loader import DatasetStore
 from backend.evidence_analyzer import EvidenceAnalyzer, score_address_match
+from tests.practice_data import requires_documents
 from backend.forensic_engine import ForensicEngine
 from backend.llm_extractor import ground_ai_analysis
 from backend.pbc_client import AuditClueClient
@@ -690,6 +690,7 @@ class TestAPIEndpointsAndConcurrency(unittest.TestCase):
             cls.store._con.close()
         shutil.rmtree(cls.tmp_dir, ignore_errors=True)
 
+    @requires_documents
     def test_core_endpoints_contract(self) -> None:
         self.assertEqual(self.http.get("/api/health").status_code, 200)
 

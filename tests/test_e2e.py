@@ -6,8 +6,8 @@ import duckdb
 from fastapi.testclient import TestClient
 
 from backend.dataset_loader import DatasetStore
-from backend.forensic_engine import ForensicEngine
 from backend.main import app
+from tests.practice_data import requires_documents, requires_ledger_db
 
 client = TestClient(app)
 
@@ -25,6 +25,7 @@ def _authenticate_auditor() -> None:
 _authenticate_auditor()
 
 
+@requires_ledger_db
 def test_health_and_status() -> None:
     r = client.get("/api/health")
     assert r.status_code == 200
@@ -37,6 +38,7 @@ def test_health_and_status() -> None:
     assert data["datasets"]["practice"]["ready"] is True
 
 
+@requires_documents
 def test_overview_and_leads_rank_all_confirmed_culprits() -> None:
     ov = client.get("/api/datasets/practice/overview")
     assert ov.status_code == 200
@@ -62,6 +64,7 @@ def test_overview_and_leads_rank_all_confirmed_culprits() -> None:
         assert marker in top15_text, f"Expected '{marker}' in top 15 zero-cost leads!"
 
 
+@requires_documents
 def test_pbc_cache_deduplication_zero_extra_units() -> None:
     # Preview cost: GJ-2025-0010262 is cached (0u), GJ-2025-0000001 is uncached (1u)
     prev = client.post(
@@ -86,6 +89,7 @@ def test_pbc_cache_deduplication_zero_extra_units() -> None:
     assert any(sg["code"] == "employee_home_address_match" for sg in body["smoking_guns"])
 
 
+@requires_documents
 def test_workbench_ledger_records_graph_documents_accusations() -> None:
     # Ledger search
     led = client.get("/api/datasets/practice/ledger?q=Ostmark&limit=10")
@@ -146,6 +150,7 @@ def test_workbench_ledger_records_graph_documents_accusations() -> None:
     assert all("correct" in a and "name" in a for a in accs)
 
 
+@requires_ledger_db
 def test_one_million_row_duckdb_scale_benchmark() -> None:
     """Proves Final-dataset readiness (~1.08M ledger lines) runs fast in DuckDB."""
     store = DatasetStore.get("practice")

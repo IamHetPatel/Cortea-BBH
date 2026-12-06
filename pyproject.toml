@@ -1,7 +1,8 @@
 [project]
-name = "hackathon-berlin-2026"
-version = "0.1.0"
-description = "Add your description here"
+name = "vouch"
+version = "1.0.0"
+description = "Forensic audit workbench: finds who committed fraud in a general ledger, proves it from source documents, and requests as few metered documents as possible."
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",
@@ -21,3 +22,30 @@ dependencies = [
 [project.optional-dependencies]
 # Aikido Zen in-app firewall for `python3 -m engine.secure` (AGPL-3.0-or-later, not vendored).
 security = ["aikido_zen>=1.2.38"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["frontend", "data"]
+
+[tool.ruff.lint]
+# Correctness rules only. The engine keeps `typing.Dict`-style annotations on purpose (it is stdlib-only and
+# also runs on Python 3.11), so the pyupgrade style rules are not enabled.
+select = ["E9", "F", "B"]
+ignore = [
+    "B008",  # FastAPI's Depends()/Query() in argument defaults is the framework's idiom
+    "B023",  # loop-local helpers are called inside the same iteration (sort keys, filters)
+    "B905",  # zip() over sequences built side by side; a length mismatch is not a failure mode here
+]

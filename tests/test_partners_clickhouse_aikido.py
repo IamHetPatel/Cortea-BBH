@@ -8,8 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from backend import clickhouse_analytics, security_zen
-from backend.auth import auth_service
+from backend import security_zen
 from backend.dataset_loader import DatasetStore
 
 

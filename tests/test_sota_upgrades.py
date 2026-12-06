@@ -12,6 +12,7 @@ from backend.forensic_engine import ForensicEngine
 from backend.llm_extractor import ground_ai_analysis
 from backend.pbc_client import AuditClueClient
 from backend.voi_ranker import apply_adaptive_voi_ranking
+from tests.practice_data import requires_documents, requires_ledger_db
 
 
 def _make_snapshot_store() -> tuple[DatasetStore, Path]:
@@ -23,6 +24,7 @@ def _make_snapshot_store() -> tuple[DatasetStore, Path]:
     return store, tmp
 
 
+@requires_documents
 def test_1_per_person_attribution_separates_instigators_from_keyers() -> None:
     store, tmp = _make_snapshot_store()
     try:
@@ -117,6 +119,7 @@ def test_3_weighted_fuzzy_address_matching_survives_ocr_noise() -> None:
     assert diff_match["is_match"] is False and diff_match["weight"] < 0
 
 
+@requires_ledger_db
 def test_4_mdl_lite_catches_unknown_fraud_typology() -> None:
     print("\n=== TEST 4: MDL-LITE SURPRISE ON INJECTED UNKNOWN FRAUD ===")
     store, tmp = _make_snapshot_store()
@@ -141,6 +144,7 @@ def test_4_mdl_lite_catches_unknown_fraud_typology() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@requires_ledger_db
 def test_5_covenant_distance_and_dynamic_policy_thresholds() -> None:
     print("\n=== TEST 5: COVENANT DISTANCE DETECTOR + DYNAMIC POLICY PARSER ===")
     store, tmp = _make_snapshot_store()
@@ -177,6 +181,7 @@ def test_5_covenant_distance_and_dynamic_policy_thresholds() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@requires_ledger_db
 def test_6_full_practice_regression_and_voi_picker() -> None:
     print("\n=== TEST 6: FULL 20-DETECTOR PRACTICE REGRESSION & VOI PICKER (6/6 CULPRITS!) ===")
     store, tmp = _make_snapshot_store()
@@ -203,6 +208,7 @@ def test_6_full_practice_regression_and_voi_picker() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@requires_ledger_db
 def test_7_evidence_verdict_explains_innocent_vs_fraud() -> None:
     print("\n=== TEST 7: GLASS-BOX EVIDENCE VERDICT (7 INNOCENT LOOK-ALIKES vs 6 TRUE FRAUDS) ===")
     store, tmp = _make_snapshot_store()
@@ -251,6 +257,7 @@ def test_7_evidence_verdict_explains_innocent_vs_fraud() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@requires_ledger_db
 def test_8_voi_ranker_minimizes_pbc_requests() -> None:
     import copy
 
@@ -346,6 +353,7 @@ def test_8_voi_ranker_minimizes_pbc_requests() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@requires_documents
 def test_9_preflight_safety_gate_and_collusion_convergence():
     """Verify false accusations (Leslie & Mei) are hard-blocked while all 6 true culprits & department-wide collusion pass."""
     print("\n=== TEST 9: PRE-SUBMISSION SAFETY GATE (BLOCKS FALSE ACCUSATIONS, COLLUSION-SAFE) ===")
