@@ -10,6 +10,8 @@ full general ledger and free company records. The documents behind each ledger e
 details, personnel files) had to be requested through a metered API, one billed unit per entry. Teams were scored on
 culprits found, wrong accusations and units spent.
 
+**[Watch the demo video](https://drive.google.com/file/d/12ipMDtBmUPgNSpOWZhM0lf3oaE8-8IGQ/view?usp=sharing)**
+
 ![Leads: 460,795 journal entries screened into 576 leads at zero cost; the co-pilot proposes the next step and holds back a case that is one proof short](docs/images/leads.png)
 
 ## Results
@@ -74,6 +76,8 @@ flowchart LR
   enforces it), and every rule ships with an innocent twin in `eval/planted_innocents.py` that must stay clear.
 
 ## Try it
+
+To see it without installing anything, watch the [demo video](https://drive.google.com/file/d/12ipMDtBmUPgNSpOWZhM0lf3oaE8-8IGQ/view?usp=sharing).
 
 Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 20+.
 
