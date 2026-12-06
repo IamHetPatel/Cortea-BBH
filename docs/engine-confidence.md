@@ -77,7 +77,7 @@ After any rule change, rebuild derived evidence: `python3 -m engine.evidence <da
 
 ### 5b. Recall rules (28 Nov night), validated on the practice answers
 
-[Fact] Teammates' practice accusations confirmed five culprits. A sixth (impersonated approvals) and two false accusations (Hartson, Dunman) are in `FORENSIC_PLAYBOOK.md` on the `dominik` branch. With the rules below and 9 practice requests, exactly those six are accusable, and the planted-innocent harness stays at zero.
+[Fact] Teammates' practice accusations confirmed five culprits. A sixth (impersonated approvals) and two false accusations (Hartson, Dunman) are in `docs/forensic-playbook.md` on the `dominik` branch. With the rules below and 9 practice requests, exactly those six are accusable, and the planted-innocent harness stays at zero.
 
 | Rule | Slots | Practice case it proves | Innocent twin it leaves alone |
 |---|---|---|---|
@@ -187,8 +187,8 @@ The LLM never sets a weight, fills a slot, or spends a unit. **LangGraph is not 
 ## 10. Calibrating on practice, and open decisions
 
 - Tune weights only so that the six practice culprits rise into the top of the queue. Do not tune the slots.
-- A generic rule to test tonight on the 161 cached documents, at zero units: "a field that reads `None recorded` in most documents of its kind but names a person here". If it holds, it is the part most likely to survive Sunday's "different problem".
-- **Open, needs Het's call:** may we accuse on repeated control bypass with no benefit link (the Hartson case)? Practice can answer it with one accusation, but wrong practice accusations are counted and we don't yet know if that matters (mentor question 7).
+- A generic rule to test on cached documents, at zero units: "a field that reads `None recorded` in most documents of its kind but names a person here". If it holds, it is the part most likely to carry over to a company with a different fraud mix.
+- **Open decision:** may we accuse on repeated control bypass with no benefit link (the Hartson case)? Practice can answer it with one accusation, but wrong practice accusations are counted and we don't yet know if that matters (mentor question 7).
 - Missed by every design reviewed: culprits acting through a relative (only an address or emergency-contact match shows it), and collusion between two people.
 
 ## 11. Build order (about 8 hours)

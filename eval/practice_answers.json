@@ -1,5 +1,5 @@
 {
-  "_read_me": "Validation only. The engine must never read this file, and no name, id or counterparty below may appear in engine/ (tests/test_no_practice_strings.py fails if one does). Source: Cortea practice feedback on teammates' accusations (five confirmed culprits, two false accusations) and FORENSIC_PLAYBOOK.md on the dominik branch (the sixth culprit).",
+  "_read_me": "Validation only. The engine must never read this file, and no name, id or counterparty below may appear in engine/ (tests/test_no_practice_strings.py fails if one does). Source: Cortea practice feedback on teammates' accusations (five confirmed culprits, two false accusations) and docs/forensic-playbook.md on the dominik branch (the sixth culprit).",
   "dataset": "practice",
   "culprits": {
     "p-00293": {"name": "Clara N. Merwell", "scheme": "wires to a payee whose account was first used for her own payroll", "counterparty": "Lorford Counsel"},

@@ -5,7 +5,7 @@ Run from the repo root:  python3 -m engine.detect_free <dataset> [--dry-run] [--
 Reads only the free tables (entry, line, invoice_payment, person, supplier, customer,
 role_limit, access_right, delegation, disclosure) and writes hypotheses and evidence through
 engine.evidence. Every row is source='free', slot='none': free data ranks the queue, it never
-fills a proof slot and never accuses anyone (docs/33_engine_confidence.md).
+fills a proof slot and never accuses anyone (docs/engine-confidence.md).
 
 How a lead becomes rows
 - One PATTERN is one evidence row. Its group_key names the pattern, its note holds the counts

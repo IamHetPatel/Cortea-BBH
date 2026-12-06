@@ -1,7 +1,7 @@
 """Practice scoreboard: exactly the known culprits are accusable, no decoy is, and where free data ranks them.
 
 Run:  python3 eval/check_practice.py            exit 1 on any miss or false accusable
-Needs data/practice/engine.sqlite built with the cached practice documents (see ENGINE.md).
+Needs data/practice/engine.sqlite built with the cached practice documents (see docs/engine.md).
 
 Use the result to find causes, never to add a rule that names a practice person, supplier or amount
 (tests/test_no_practice_strings.py enforces that). A culprit that is not accusable means a mechanism

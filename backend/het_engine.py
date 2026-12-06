@@ -1,6 +1,6 @@
 """In-process library bridge connecting Dominik's FastAPI backend to Het's deterministic engine (`engine/`).
 
-Follows ENGINE.md Option B (single-process library integration):
+Follows docs/engine.md Option B (single-process library integration):
 - Zero modifications to `engine/` (keeps `engine/` stdlib-only and 100% overfitting-guarded).
 - Thread-safe per-dataset caching + read-only SQLite reads (`?mode=ro`) for concurrent FastAPI traffic.
 - Supports automatic rebuild on dataset sync and incremental refresh after PBC fetches (`docparse` + Gemini for PDFs/images + `detect_docs` + `kg`).

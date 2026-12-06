@@ -177,7 +177,7 @@ class TestHetEngineFastAPIIntegration(unittest.TestCase):
                 c.db_path = tmp / "pbc_cache.db"
                 c._init_db()
 
-                # Mirror from Dominik -> ENGINE.md layout
+                # Mirror from Dominik -> docs/engine.md layout
                 sample_resp = {
                     "request_id": "req-1",
                     "documents": [
@@ -194,7 +194,7 @@ class TestHetEngineFastAPIIntegration(unittest.TestCase):
                 self.assertTrue((c.engine_pbc_dir / "GJ-2025-9990001.json").exists())
                 self.assertTrue((c.engine_docs_dir / "doc-abc123__memo-1.html").exists())
 
-                # Hydrate back from ENGINE.md layout -> pbc_cache.db (0 API calls)
+                # Hydrate back from docs/engine.md layout -> pbc_cache.db (0 API calls)
                 imported = c.hydrate_from_engine_pbc()
                 self.assertEqual(imported, 1)
                 self.assertIn("GJ-2025-9990001", c.get_cached_tx_ids())

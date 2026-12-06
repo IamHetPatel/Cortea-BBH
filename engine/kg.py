@@ -1,4 +1,4 @@
-"""Knowledge graph over the engine tables: fills kg_node and kg_edge (docs/34_kg_contract.md).
+"""Knowledge graph over the engine tables: fills kg_node and kg_edge (docs/knowledge-graph.md).
 
 A view and a lead source. It never writes evidence and never fills a proof slot: that stays in
 engine/detect_docs.py. Standard library only, no network, no LLM.

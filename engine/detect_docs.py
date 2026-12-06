@@ -1,6 +1,6 @@
 """Document rules: read parsed documents, write evidence, slot claims, vetoes and role records.
 
-Implements docs/33_engine_confidence.md sections 4 and 5 on the `doc_field` table.
+Implements docs/engine-confidence.md sections 4 and 5 on the `doc_field` table.
 Run: python3 -m engine.detect_docs <dataset>      (idempotent, no network, stdlib only)
 Run it after the free-data detectors and again after every new batch of documents.
 

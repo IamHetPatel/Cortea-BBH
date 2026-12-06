@@ -1,7 +1,7 @@
 """SQLite store for the engine. One database per dataset: data/<dataset>/engine.sqlite.
 
 Standard library only. Scores and proof slots are never stored: they are recomputed
-by replaying the append-only `evidence` table (see docs/33_engine_confidence.md).
+by replaying the append-only `evidence` table (see docs/engine-confidence.md).
 """
 import pathlib
 import sqlite3

@@ -1,6 +1,6 @@
 # Knowledge graph contract (engine ↔ KG)
 
-Who: the KG is built by Dominik, the engine by Het. This page is the agreement between them. Keep it short; change it together.
+This page is the contract between the knowledge graph (`engine/kg.py`) and the proof engine that reads it. Change both sides together.
 
 ## 1. The split
 
@@ -60,4 +60,4 @@ kg_edge  src TEXT, dst TEXT, type TEXT,
 
 ## 5. What the engine gives back
 
-`GET /api/hypotheses/{id}` and `GET /api/graph?hypothesis={id}` (see `45_engine_api.md`) return the evidence rows and node ids to highlight, so the graph view can colour the path from a person to the money.
+`GET /api/hypotheses/{id}` and `GET /api/graph?hypothesis={id}` (see `engine-api.md`) return the evidence rows and node ids to highlight, so the graph view can colour the path from a person to the money.

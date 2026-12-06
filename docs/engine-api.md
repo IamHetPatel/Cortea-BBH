@@ -73,7 +73,7 @@ Exposure (severity) of a case = sum of `entry.amount` over the distinct entries 
 
 ## Example responses
 
-Captured from the running server on the practice data, lists trimmed to 2 items. Practice has no hypotheses until the detectors run, so the hypothesis and graph examples come from a scratch copy of the database seeded with the worked example of `33_engine_confidence.md` section 7 (real document fields). Ids and scores will differ on the real run.
+Captured from the running server on the practice data, lists trimmed to 2 items. Practice has no hypotheses until the detectors run, so the hypothesis and graph examples come from a scratch copy of the database seeded with the worked example of `engine-confidence.md` section 7 (real document fields). Ids and scores will differ on the real run.
 
 ### `GET /api/health`
 

@@ -7,7 +7,7 @@ No endpoint calls the Cortea API or spends a unit, and this module never imports
 The UI contract under /engine/ is served by engine.ui_api; its two POSTs reach Cortea only under --live.
 
 Run:   python3 -m engine.api <dataset> [--port 8800] [--host 127.0.0.1] [--check] [--live]
-Docs:  docs/45_engine_api.md
+Docs:  docs/engine-api.md
 """
 from __future__ import annotations
 

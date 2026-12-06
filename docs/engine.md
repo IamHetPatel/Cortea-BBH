@@ -1,6 +1,6 @@
-# ENGINE.md: using the engine from another backend, without overfitting
+# docs/engine.md: using the engine from another backend, without overfitting
 
-For anyone, human or coding agent, who brings `engine/` into another app (for example the FastAPI `backend/` on the `dominik` branch). Read this, then `docs/33_engine_confidence.md` for the reasoning behind each rule.
+For anyone, human or coding agent, who embeds `engine/` in another application (the FastAPI `backend/` does this through `backend/het_engine.py`). Read this, then `docs/engine-confidence.md` for the reasoning behind each rule.
 
 ## What to take
 
@@ -9,7 +9,7 @@ For anyone, human or coding agent, who brings `engine/` into another app (for ex
 | `engine/` | The whole engine. Python 3.11+, standard library only (no pip installs). |
 | `tests/` | 427 unit tests, including the guard that fails when a practice name enters `engine/`. |
 | `eval/` | The overfitting and false-accusation checks (`python3 eval/run_all.py`). |
-| `ENGINE.md`, `SECURITY.md`, `docs/33_engine_confidence.md`, `docs/34_kg_contract.md`, `docs/45_engine_api.md` | How it decides, the knowledge-graph contract, the JSON API. |
+| `docs/engine.md`, `SECURITY.md`, `docs/engine-confidence.md`, `docs/knowledge-graph.md`, `docs/engine-api.md` | How it decides, the knowledge-graph contract, the JSON API. |
 | `pyproject.toml` | Declares "no dependencies", plus the optional Aikido Zen extra. |
 
 `web/` is optional; nothing in `engine/` imports it.
@@ -63,7 +63,7 @@ If another client fetches documents, write the same two things. Then run `docpar
 - `/api/kg?hypothesis={id}`
 - `POST /api/hypotheses/{id}/reasoning`
 
-Everything is in `docs/45_engine_api.md`. Hypothesis ids change after `--reset`; look them up, don't store them.
+Everything is in `docs/engine-api.md`. Hypothesis ids change after `--reset`; look them up, don't store them.
 
 **B. Library (one process):**
 
@@ -122,4 +122,3 @@ Practice has 6 known culprits; the Final has 20 unknown ones in about 10 times t
 | Two-piece threshold splits, unit-price drift, cut-off other than year end | Chance pairs already occur in practice; no unit prices; no service dates in free data. |
 | A culprit with only one weak free signal | Practice found Keston through one "paid faster than usual" signal and a 1-unit discovery request. On the Final, the discovery window grows with the culprit count; nothing can rank such a case high from free data alone. |
 
-The Sunday runbook (checks before the first request, unit discipline) is in `docs/11_handoff.md`.

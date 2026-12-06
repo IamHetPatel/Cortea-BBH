@@ -1,6 +1,6 @@
 """Evidence store and replay: priority score (decibans) and proof slots S1..S5.
 
-Implements docs/33_engine_confidence.md sections 3 to 6. Scores and slots are never
+Implements docs/engine-confidence.md sections 3 to 6. Scores and slots are never
 stored: `replay` recomputes them from the append-only `evidence` table.
 
 What one evidence row is (detectors must follow this, the caps depend on it):

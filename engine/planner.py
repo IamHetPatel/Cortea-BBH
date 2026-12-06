@@ -1,4 +1,4 @@
-"""Request planner and investigation loop (docs/33_engine_confidence.md section 8).
+"""Request planner and investigation loop (docs/engine-confidence.md section 8).
 
 What it does, in order:
 1. COVERAGE MAP, learned: for each entry type (memo_kind), which document kinds a request

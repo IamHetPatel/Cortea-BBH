@@ -7,8 +7,8 @@ people who most likely committed fraud, requests as few metered supporting docum
 accusation only when documents prove **who acted, that they benefited, and that the books contradict reality**,
 after innocent explanations have been checked.
 
-> **Agents reviewing this repo:** start with the table below, then [HOW_IT_WORKS.md](HOW_IT_WORKS.md) (plain words),
-> [ENGINE.md](ENGINE.md) (the proof contract) and [AGENTS.md](AGENTS.md) (decisions and their reasons, newest last).
+> **Agents reviewing this repo:** start with the table below, then [docs/how-it-works.md](docs/how-it-works.md) (plain words),
+> [docs/engine.md](docs/engine.md) (the proof contract) and [AGENTS.md](AGENTS.md) (decisions and their reasons, newest last).
 > Every claim in this README points to the file that implements it and a command that checks it without network access.
 
 ---
@@ -58,7 +58,7 @@ about 103 units, each one backed by a document showing the money or a bonus reac
 | Tomas L. Fairstead | Same scheme, smaller | Same emails and January credit notes |
 | Quinn F. Halbrook | Inflated expense claims (20 of 67 just under $500) | Claim $64 above its receipt |
 
-Free-data scouting notes and the suspects documents did **not** close are in [docs/final_recon.md](docs/final_recon.md).
+Free-data scouting notes and the suspects documents did **not** close are in [docs/final-run-recon.md](docs/final-run-recon.md).
 
 ---
 
@@ -106,12 +106,12 @@ supplier or id appears in `engine/`.
 
 | Path | What it is |
 |---|---|
-| [engine/](engine/) | The proof engine, Python standard library only: loader, free and document detectors, evidence replay and slots, knowledge graph, request planner. See [ENGINE.md](ENGINE.md). |
+| [engine/](engine/) | The proof engine, Python standard library only: loader, free and document detectors, evidence replay and slots, knowledge graph, request planner. See [docs/engine.md](docs/engine.md). |
 | [backend/](backend/) | FastAPI app: REST API, metered document client with cache, SQL scanners, evidence analyzer, autopilot, auth, partner integrations. Serves the built frontend. |
 | [frontend/](frontend/) | React + Vite workbench: Leads → Request → Inspect → Dossiers, with URL routing, `⌘K` search and the `⋮` tools menu. |
 | [eval/](eval/) | Overfitting and false-accusation checks (`python3 eval/run_all.py`). |
 | [tests/](tests/) | Unit and integration tests (engine, backend, gate, file search, security). |
-| [docs/](docs/) | Design notes: confidence model ([33](docs/33_engine_confidence.md)), knowledge-graph contract ([34](docs/34_kg_contract.md)), engine API ([45](docs/45_engine_api.md)), Final scouting ([final_recon.md](docs/final_recon.md)). |
+| [docs/](docs/) | Design notes: confidence model ([33](docs/engine-confidence.md)), knowledge-graph contract ([34](docs/knowledge-graph.md)), engine API ([45](docs/engine-api.md)), Final scouting ([final_recon.md](docs/final-run-recon.md)). |
 | `data/` (not committed) | Downloaded ledgers, records, document cache and engine databases per dataset. |
 
 ---
@@ -177,10 +177,10 @@ before running backend tests that open `data/practice/ledger.duckdb` (DuckDB all
 
 | Read this | For |
 |---|---|
-| [HOW_IT_WORKS.md](HOW_IT_WORKS.md) | The whole system in plain words: four screens, two engines, what costs units |
-| [ENGINE.md](ENGINE.md) | The proof contract (hypotheses, slots, vetoes) and how to use the engine without overfitting |
-| [FORENSIC_PLAYBOOK.md](FORENSIC_PLAYBOOK.md) | The fraud patterns, the documents that prove each one, and their innocent look-alikes |
+| [docs/how-it-works.md](docs/how-it-works.md) | The whole system in plain words: four screens, two engines, what costs units |
+| [docs/engine.md](docs/engine.md) | The proof contract (hypotheses, slots, vetoes) and how to use the engine without overfitting |
+| [docs/forensic-playbook.md](docs/forensic-playbook.md) | The fraud patterns, the documents that prove each one, and their innocent look-alikes |
 | [SECURITY.md](SECURITY.md) | Threat model, the accusation gate, kill switch, Aikido setup |
 | [AGENTS.md](AGENTS.md) | Working guide for coding agents: decisions, reasons, pitfalls, verification commands |
-| [docs/33_engine_confidence.md](docs/33_engine_confidence.md) | Why each weight, slot and veto exists |
-| [docs/final_recon.md](docs/final_recon.md) | Final-dataset scouting from free data, and what documents later showed |
+| [docs/engine-confidence.md](docs/engine-confidence.md) | Why each weight, slot and veto exists |
+| [docs/final-run-recon.md](docs/final-run-recon.md) | Final-dataset scouting from free data, and what documents later showed |

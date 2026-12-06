@@ -2,7 +2,7 @@
 
 Registered in engine.detect_free.run_detectors, so `python3 -m engine.detect_free <dataset>` runs them with the
 others, stores their leads the same way (one evidence row per pattern, source='free', slot='none') and feeds
-them to the cross detector. Leads only rank the queue; they never fill a proof slot (docs/33_engine_confidence.md).
+them to the cross detector. Leads only rank the queue; they never fill a proof slot (docs/engine-confidence.md).
 
     splits            purchases split under an approval limit (authority matrix, policy amounts, cliffs)
     price_drift       one counterparty's amounts trend up against its peers, approved by one person

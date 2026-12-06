@@ -27,8 +27,8 @@ The **⋮ menu** (top right) holds the expert tools: ledger explorer, company re
 
 ## Two engines, two jobs
 
-1. **The scanner** (`backend/forensic_engine.py`, Dominik): reads the books only. It is fast and free, and it is allowed to be suspicious: its job is to rank who to look at, never to decide guilt.
-2. **The proof checker** (`engine/`, Het): reads the books *and* the documents. It decides when a case is proven. It never guesses: a person becomes accusable only when all five boxes below are ticked and nothing excuses them.
+1. **The scanner** (`backend/forensic_engine.py`): reads the books only. It is fast and free, and it is allowed to be suspicious: its job is to rank who to look at, never to decide guilt.
+2. **The proof checker** (`engine/`): reads the books *and* the documents. It decides when a case is proven. It never guesses: a person becomes accusable only when all five boxes below are ticked and nothing excuses them.
 
 A lead from the scanner is a **question**. A ticked proof checker case is an **answer**.
 
@@ -72,11 +72,11 @@ Safety switches, from strongest to weakest:
 
 ---
 
-## Final morning, step by step (opens Sunday 09:00)
+## Investigating a new company, step by step
 
-About 15 minutes in total. Nothing below spends a unit until step 7.
+About 15 minutes in total. Nothing below spends a unit until step 7. The steps use the Final company; practice works the same way.
 
-1. **Check the code is sound** (1 minute): `.venv/bin/python eval/run_all.py`. Expect `ALL CHECKS PASSED`.
+1. **Check the code is sound** (1 minute): `make eval`. Expect `ALL CHECKS PASSED`.
 2. **Download the Final** (free, no token needed):
    ```bash
    mkdir -p data/final/raw
@@ -92,8 +92,7 @@ About 15 minutes in total. Nothing below spends a unit until step 7.
    ```
 4. **Start the app**:
    ```bash
-   (cd frontend && npm run build)      # only after pulling new code; the server shows frontend/dist
-   .venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000
+   make run      # builds frontend/dist, then serves API and UI on :8000
    ```
    Open http://127.0.0.1:8000 and switch to **Final**. Without Vonage keys in `.env`, a browser on this machine is signed in automatically as "Local Auditor"; anyone reaching the app over the network still has to sign in.
 5. **Build everything** (about 70 s for 1 million lines): press Sync, or run `POST /api/datasets/final/sync`. Then check:
@@ -102,7 +101,7 @@ About 15 minutes in total. Nothing below spends a unit until step 7.
    - the staff and supplier counts are above 0;
    - the engine summary says `ready`.
 6. **See what is new** (0 units, 5 seconds): `.venv/bin/python -m engine.whats_new final`. It lists record types, entry types and (after the first fetches) document kinds and fields that practice never had. Anything listed there is a scheme our rules may not know yet: look at it first, and run it again after the first few requests.
-7. **Investigate**: request one entry at a time, starting from the top of the plan. File an accusation only when the server gate accepts it. An override needs a written reason, and on the Final a wrong accusation counts against us until it is withdrawn.
+7. **Investigate**: request one entry at a time, starting from the top of the plan. File an accusation only when the server gate accepts it. An override needs a written reason, and a wrong accusation counts against the team until it is withdrawn.
 
 Things that would break, and how they show up:
 - the folder must be named `final`;
@@ -133,7 +132,7 @@ Things that would break, and how they show up:
 | Folder or file | What it is |
 |---|---|
 | `frontend/` | The four-screen web app (React) |
-| `backend/main.py` | The web server: every button calls one of its endpoints |
+| `backend/main.py`, `backend/api/` | The web server: `main.py` assembles the app, `api/` holds one router per area (leads, documents, accusations, autopilot, ...) |
 | `backend/forensic_engine.py` | The scanner: 20 checks on the books |
 | `backend/het_engine.py` | The bridge from the web server to the proof checker |
 | `engine/` | The proof checker: loads data, reads documents, ticks boxes, plans requests |

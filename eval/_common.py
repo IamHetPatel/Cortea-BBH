@@ -26,7 +26,7 @@ def require_dataset(dataset: str) -> pathlib.Path:
     path = ROOT / "data" / dataset / "engine.sqlite"
     if not path.is_file():
         sys.exit(f"no {path}: build it first (python3 -m engine.load {dataset}, docparse, llm --extract, "
-                 f"detect_free, detect_docs; see ENGINE.md)")
+                 f"detect_free, detect_docs; see docs/engine.md)")
     return path
 
 
