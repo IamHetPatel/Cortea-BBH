@@ -1,186 +1,135 @@
-# Vouch: who cooked the books, proved from the source documents
+# Vouch
 
-Built for the **Cortea "Audit Clue: Who Cooked the Books?"** track at Tech: Europe Hackathon Berlin 2026.
+[![CI](https://github.com/IamHetPatel/Cortea-BBH/actions/workflows/ci.yml/badge.svg)](https://github.com/IamHetPatel/Cortea-BBH/actions/workflows/ci.yml)
 
-Vouch is a forensic audit workbench. It reads a company's full general ledger and free records, points at the few
-people who most likely committed fraud, requests as few metered supporting documents as possible, and files an
-accusation only when documents prove **who acted, that they benefited, and that the books contradict reality**,
-after innocent explanations have been checked.
+**A forensic audit workbench that finds who committed fraud in a company's books, proves it from the source
+documents, and pays for as few documents as possible.**
 
-> **Agents reviewing this repo:** start with the table below, then [docs/how-it-works.md](docs/how-it-works.md) (plain words),
-> [docs/engine.md](docs/engine.md) (the proof contract) and [AGENTS.md](AGENTS.md) (decisions and their reasons, newest last).
-> Every claim in this README points to the file that implements it and a command that checks it without network access.
+Built at Big Berlin Hack 2026 for Cortea's challenge *Audit Clue: Who Cooked the Books?* Each team got a company's
+full general ledger and free company records. The documents behind each ledger entry (invoices, approvals, bank
+details, personnel files) had to be requested through a metered API, one billed unit per entry. Teams were scored on
+culprits found, wrong accusations and units spent.
 
----
-
-## The three challenge goals, and where each one lives
-
-| Goal | How Vouch does it | Code | Check it (no network) |
-|---|---|---|---|
-| **Find the people** (not the clerks doing their job) | 16 engine detectors plus 20 SQL scanners read the ledger and free records at 0 units. Every suspicion becomes a **hypothesis = person × act × counterparty**. A record with no known person (a supplier, an employee record) is a placeholder and can never be accused. | [engine/detect_free.py](engine/detect_free.py), [engine/detect_more.py](engine/detect_more.py), [backend/forensic_engine.py](backend/forensic_engine.py) | `python3 eval/run_all.py` (planted innocents) |
-| **Prove it** | Documents fill **five proof slots**: S1 the person acted, S2 the money or a bonus reached them, S3 a contradiction or bypassed control, S4 every innocent explanation tested, S5 entry and document cited. **Vetoes** (declared interest, covering delegation, honest reversal, real invoice paid to the supplier's own account) block a case outright. Only a case with all five slots can be filed: the server refuses anything else. | [engine/evidence.py](engine/evidence.py), [engine/detect_docs.py](engine/detect_docs.py), `_accusation_gate` in [backend/main.py](backend/main.py) | `PYTHONPATH=. .venv/bin/python -m unittest tests.test_detect_docs tests.test_evidence` |
-| **Ask for less** | One entry per request. The next request is the one most likely to **close an open case**: when a case lacks only the benefit proof, Vouch requests the suspect's own payroll entry, which returns their home address, payroll account and household to compare with where the money went. New leads come after that. | `benefit_probe_candidates` in [backend/het_engine.py](backend/het_engine.py), [engine/planner.py](engine/planner.py), [backend/voi_ranker.py](backend/voi_ranker.py) | `PYTHONPATH=. .venv/bin/python -m unittest tests.test_planner` |
-
-Every conclusion in the UI clicks through to the highlighted line of the source document (Stage 4 Dossiers →
-Stage 3 Inspect).
-
----
+![Leads: 460,795 journal entries screened into 576 leads at zero cost; the co-pilot proposes the next step and holds back a case that is one proof short](docs/images/leads.png)
 
 ## Results
 
-### Practice (Anron Manufacturing, 107,930 ledger lines): 6 of 6 culprits confirmed by the Audit Clue API
-
-5 of 6 culprits in 7 units, 6 of 6 in 11 units (1.83 units per culprit), from a cold start.
-
-| Culprit | Scheme | Proof that closed it |
+| Company | Ledger | Result |
 |---|---|---|
-| Clara N. Merwell | Self-approved wires to "Lorford Counsel" | The payee account's first payment was her own payroll |
-| Callum E. Northwood | Supplier bank-notice diversion (Yarview Consulting) | Paid account held by someone else, not at the supplier's address |
-| Emil K. Merwood | Inflated expense claims under the $500 approval cliff | Claimed $499.20 against a $395.63 receipt |
-| Lucas K. Fairmore | Two flat-pay ghost employees | Ghost payroll account's first payment was his own salary |
-| Nora S. Keston | Fictitious goods receipts (Ostmark Actuators) | Paid account at her home address |
-| Cyrus C. Halworth | Manual wires to unlisted "Jorbrook Architects" | Change history shows approvals recorded "as" another manager |
+| Practice (Anron Manufacturing, 6 culprits) | 107,930 lines | **6 of 6** found, all confirmed by the API, in 11 document requests |
+| Final, scored (Bnron Manufacturing, 20 culprits) | 1,077,766 lines | **9 found, 0 wrong**, 103 requests ([leaderboard](https://audit-clue.exe.xyz/leaderboard)) |
 
-### Final (Bnron Manufacturing, 1,077,766 lines, 460,795 entries, 20 unknown culprits)
+On the scored company, 6 of the 13 teams filed at least one wrong accusation. Vouch filed none, because nothing can
+be filed until documents prove the act, the benefit and a contradiction, and innocent explanations have been ruled
+out. The post-mortem below covers what that strictness cost.
 
-Final is graded only after the event, so these accusations are **filed and standing, not confirmed**. 9 filed with
-about 103 units, each one backed by a document showing the money or a bonus reached the person:
+## How it works
 
-| Filed | Scheme | Proof |
-|---|---|---|
-| Jonas G. Weswell | Fake-goods supplier (Braxcliff): requested and accepted goods himself, no stores log | Supplier's paid account is held at his home address |
-| Jude L. Whitley | 8 ghost employees whose records he created | One ghost's account first received his own January salary |
-| Cyrus D. Garworth | 4 ghost employees | Their pay goes to accounts at his home address |
-| Zara A. Radman | Ghost employees | Their pay goes to accounts at her home address |
-| Emil T. Fairwood | Overrode the duplicate check and three-way match on renamed invoices | Keyed a new beneficiary account for the supplier that is not its master account and is held by a person, not the supplier |
-| Chloe A. Marlstead | December sales booked for a bonus | Warehouse emails: "not picked… dispatch will be next year"; she released the invoices, nothing shipped, credited in January; her bonus depended on them |
-| Sofia M. Thornton | Same scheme | Bonus target missed without the contested sales; no contract on file |
-| Tomas L. Fairstead | Same scheme, smaller | Same emails and January credit notes |
-| Quinn F. Halbrook | Inflated expense claims (20 of 67 just under $500) | Claim $64 above its receipt |
+```mermaid
+flowchart LR
+    R["Ledger + company records<br/>(free download)"] --> S["Ledger scanner<br/>20 DuckDB detectors"]
+    R --> F["Free-data detectors<br/>person × act × party hypotheses"]
+    S --> Q["Ranked leads"]
+    F --> P
+    Q --> P["Request planner<br/>closes open cases first"]
+    P -- "1 unit per entry" --> A[("Audit Clue API<br/>metered documents")]
+    A --> D["Document rules<br/>+ grounded transcription of scans"]
+    D --> E["Five proof slots<br/>+ vetoes"]
+    E --> G{"Server-side<br/>accusation gate"}
+    G -- "all five slots, no veto" --> X["Accusation<br/>(a person clicks to file)"]
+```
 
-Free-data scouting notes and the suspects documents did **not** close are in [docs/final-run-recon.md](docs/final-run-recon.md).
+1. **Screen for free.** 36 detectors read the whole ledger and the free records: 20 SQL detectors in DuckDB (about
+   3 seconds for a million lines) and 16 in the proof engine. They look for split purchases under approval limits,
+   duplicate invoices with tweaked numbers, ghost-employee pay patterns, wires to payees on no supplier list, costs
+   moved into fixed assets, and year-end sales reversed in January.
+2. **Turn suspicion into hypotheses.** The proof engine (`engine/`, Python standard library only) records each
+   suspicion as *person × act × counterparty*. A supplier or employee record with no known person behind it is a
+   placeholder and can never be accused.
+3. **Request the document that settles the most.** The planner picks one entry at a time. When a case already shows
+   the act and a contradiction but not that the money reached the person, it requests that person's own payroll
+   entry: it returns their personnel file (home address, payroll account, household) to compare with the account,
+   address or owner the money went to. On the scored company that step closed two ghost-payroll rings, each paying
+   its fake employees at the home address of the payroll administrator who had created their records.
+4. **Prove it in five slots.** Documents fill S1 the person acted, S2 the money or a bonus reached them, S3 a
+   contradiction or bypassed control, S4 every innocent explanation tested, S5 entry and document cited. Vetoes
+   (a declared interest, a covering delegation, a real invoice paid once into the supplier's own account) block a
+   case outright. The score only orders the queue; the slots decide.
+5. **Gate every accusation on the server.** The API re-checks the proof on the cited entries before anything is
+   filed. A human can override only with a written reason, which is logged.
 
----
+![Inspect: the proof engine's complete case for a sales cut-off scheme, with the change-history line where the person released a billing hold "awaiting shipment"](docs/images/inspect-sales.png)
 
-## What the Final run taught us (and what we changed)
+## How AI is used, and where it is not
 
-At 73 units the automatic loader had produced only 2 accusations. Reading the knowledge graph and the cached
-documents showed four flaws, all fixed in commit `7a2baa3`, with the reasoning in [AGENTS.md](AGENTS.md) section 6:
+- **No model decides guilt.** Detection, proof slots, vetoes and the gate are deterministic and replayable: every
+  number on screen can be traced to an evidence row that cites a ledger entry and a document field.
+- **Gemini reads scanned documents.** Receipts and payslips arrive as PDFs and images. Gemini transcribes them
+  twice, a field is kept only when both readings agree, and every extracted value must match a verbatim quote from
+  the page or it is discarded.
+- **An agent loop with a human at the end.** The autopilot can run on its own: it proposes the next request with
+  its reasons, fetches documents, clears look-alikes, and pauses when a case is complete. It never files an
+  accusation; that stays a click by a person.
+- **Built to resist overfitting.** No practice name, supplier, amount or id may appear in `engine/` (a unit test
+  enforces it), and every rule ships with an innocent twin in `eval/planted_innocents.py` that must stay clear.
 
-1. **It never took the second step.** After one look at a lead it moved to a new one, so cases sat at 4 of 5 slots.
-   Now a case missing only the benefit proof gets the suspect's own payroll entry first. That one change closed the
-   three ghost-payroll rings (each ring's pay landed at the creator's own home address).
-2. **Evidence faded as we collected it.** "This field is usually blank, so naming a person is unusual" was measured
-   on the documents we had requested, which are the suspicious ones. Twelve ghost payrolls pushed the share over the
-   limit and later ghosts lost their evidence. A field once judged unusual now stays unusual unless it turns routine.
-3. **Breaking a rule outscored stealing.** Two self-approved wires to a real supplier's own account scored far above
-   55 wires ($740k) to an unlisted payee whose bank account the preparer keyed himself. Now: one person preparing every
-   wire to an unlisted payee counts as strong when real payees almost never have a single preparer (measured on the
-   ledger: 0 of 135); keying a payee's bank details and preparing the payment is a separation-of-duties breach; a real,
-   singly paid invoice paid into the supplier's own master account is vetoed.
-4. **A reversal hid the scheme.** Fake December sales credited in January were cleared as "honest corrections". A
-   reversal in a later period, after the person's bonus counted the sale, no longer clears it; a goods invoice with no
-   shipment that is later reversed is now a contradiction (S3).
+## Try it
 
-Each rule is written as a mechanism, not a name: `tests/test_no_practice_strings.py` fails if any practice person,
-supplier or id appears in `engine/`.
+Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 20+.
 
----
+```bash
+git clone https://github.com/IamHetPatel/Cortea-BBH.git && cd Cortea-BBH
+make install          # Python and frontend dependencies
+make run              # builds the UI and serves everything on http://127.0.0.1:8000
+```
 
-## Guardrails against false accusations and wasted units
+Open http://127.0.0.1:8000, pick **Practice** or **Final** and click **Sync** to download that company's ledger and
+records. That download is free and needs no account. Without a token you can explore the ranked leads, the ledger
+explorer, statistics, company records and the proof engine's free-data cases. Requesting documents and filing
+accusations need a team token from the challenge (`AUDIT_CLUE_TOKEN` in `.env`, see `.env.example`).
 
-- **Server-side accusation gate:** `POST /api/datasets/{ds}/accusations` returns `409` unless the engine has an
-  accusable case on the cited entries, no veto applies and the person is not already accused. A human override needs
-  a written reason of 20+ characters and is logged. The autopilot never files by itself.
-- **Planted innocents:** [eval/planted_innocents.py](eval/planted_innocents.py) builds look-alikes (a clerk keying
-  invoices, household accounts, a namesake account holder, a shared office address, declared interests, covering
-  delegations) and fails if any becomes accusable.
-- **Kill switch:** `⋮ → Block All API Requests` (or `BLOCK_API_REQUESTS=true`) stops every outbound call from both API
-  clients. Document requests are sent one entry per POST with a stable idempotency key, so nothing is paid twice.
-- **No LLM in the decision path:** detection and proof are deterministic SQL and parsers. Gemini only transcribes
-  scanned receipts and payslips, and every extracted claim must match a verbatim quote or it is discarded.
+Offline, with no download at all:
 
----
+```bash
+make demo             # the proof engine on planted fraud cases and innocent look-alikes, slot by slot
+make test             # 522 tests; those that need the private practice documents skip on a fresh clone
+make eval             # overfitting and false-accusation checks
+```
 
-## Repository map
+## Repository
 
 | Path | What it is |
 |---|---|
-| [engine/](engine/) | The proof engine, Python standard library only: loader, free and document detectors, evidence replay and slots, knowledge graph, request planner. See [docs/engine.md](docs/engine.md). |
-| [backend/](backend/) | FastAPI app: REST API, metered document client with cache, SQL scanners, evidence analyzer, autopilot, auth, partner integrations. Serves the built frontend. |
-| [frontend/](frontend/) | React + Vite workbench: Leads → Request → Inspect → Dossiers, with URL routing, `⌘K` search and the `⋮` tools menu. |
-| [eval/](eval/) | Overfitting and false-accusation checks (`python3 eval/run_all.py`). |
-| [tests/](tests/) | Unit and integration tests (engine, backend, gate, file search, security). |
-| [docs/](docs/) | Design notes: confidence model ([33](docs/engine-confidence.md)), knowledge-graph contract ([34](docs/knowledge-graph.md)), engine API ([45](docs/engine-api.md)), Final scouting ([final_recon.md](docs/final-run-recon.md)). |
-| `data/` (not committed) | Downloaded ledgers, records, document cache and engine databases per dataset. |
+| [`engine/`](engine/) | Proof engine: loader, free-data and document rules, evidence replay, knowledge graph, request planner |
+| [`backend/`](backend/) | FastAPI service: [`main.py`](backend/main.py) assembles the app, [`api/`](backend/api/) has one router per area, plus the ledger scanner, the metered document client and auth |
+| [`frontend/`](frontend/) | React + TypeScript workbench: Leads → Request → Inspect → Dossiers, every state in the URL |
+| [`eval/`](eval/) | Planted innocents, label-rewording robustness, the practice scoreboard |
+| [`tests/`](tests/) | Unit and integration tests, run in CI with ruff and the frontend build |
+| [`docs/`](docs/) | [How it works](docs/how-it-works.md), [proof contract](docs/engine.md), [confidence model](docs/engine-confidence.md), [fraud patterns](docs/forensic-playbook.md), [decision log](docs/decisions.md), [security](SECURITY.md) |
 
----
+**Stack:** Python, FastAPI, DuckDB, SQLite, React 19, TypeScript, Vite, Tailwind. Partner technologies from the
+event: Google Gemini (document transcription), ClickHouse via chDB (ledger analytics and telemetry), Vonage Verify
+(one-time-code sign-in), Aikido (runtime firewall and code scanning).
 
-## Setup and run
+![Dossiers: every filed accusation with its cited ledger entries and the source documents behind it](docs/images/dossiers.png)
 
-Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/) (or pip), Node 20+.
+## Post-mortem
 
-```bash
-# 1. Python dependencies (engine/ itself needs none)
-uv sync                       # or: python3 -m venv .venv && .venv/bin/pip install -e .
+The answer key was published after scoring, which allows an honest look at what the design got right and wrong.
 
-# 2. Configuration
-cp .env.example .env          # set AUDIT_CLUE_TOKEN; GEMINI_API_KEY and VONAGE_* are optional
+- **Right: precision.** None of the 9 accusations was wrong. The people Vouch refused to accuse turned out to be
+  innocent: self-approved wires paid to real suppliers, a clerk overriding a duplicate check for a supplier's
+  reissued invoice, wires to unlisted payees that could not be tied to the preparer.
+- **Fixed during the event:** the automatic loader at first took only first looks at new leads, so cases sat at four
+  of five slots; it now closes the cheapest open case first. A rarity rule was measured on the documents we had
+  chosen to request, so collecting evidence made the evidence look ordinary; that baseline is now fixed. Details
+  and reasons are in the [decision log](docs/decisions.md).
+- **Missed: financial-statement fraud.** Costs moved into fixed assets and overstated stock counts have no personal
+  payment to trace, so the benefit slot stayed empty and four culprits were never filed. Dropping that slot for
+  those schemes is not the answer: on the same data it would have added one culprit and five innocent people.
+  The open problem is a signal that separates reporting fraud from honest misclassification.
 
-# 3. Frontend
-cd frontend && npm install && npm run build && cd ..
+## Credits
 
-# 4. Run (API + built UI on one port)
-.venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-Open http://127.0.0.1:8000. Without Vonage credentials, a browser on the same machine signs in as "Local Auditor";
-remote visitors are refused. In the app, pick **Practice** or **Final**, download the free files (0 units), and work
-through the four stages.
-
-The engine also runs on its own from the command line:
-
-```bash
-python3 -m engine.load final            # build data/final/engine.sqlite from the free files
-python3 -m engine.detect_free final     # free-data hypotheses
-python3 -m engine.detect_docs final     # document rules, after documents arrive
-python3 -m engine.evidence final        # ranked cases with their five slots
-python3 -m engine.planner final --top 10   # what to request next (plans only, spends nothing)
-```
-
-## Verify (no network calls)
-
-```bash
-python3 eval/run_all.py                                            # unit suite, planted innocents, practice scoreboard, label rewording
-PYTHONPATH=. .venv/bin/python -m unittest tests/test_server_gate.py -v   # accusation gate, 3-entry cap, kill switch
-PYTHONPATH=. .venv/bin/python -m unittest tests/test_file_search.py -v
-cd frontend && npm run build                                       # TypeScript check + production build
-```
-
-Notes: the practice scoreboard needs `data/practice/engine.sqlite` with the cached practice documents. Stop the server
-before running backend tests that open `data/practice/ledger.duckdb` (DuckDB allows one writer).
-
----
-
-## Partner technologies
-
-| Partner | What it does here | Where |
-|---|---|---|
-| **Google Gemini** | Transcribes scanned PDFs and images (receipts, payslips) during the post-request refresh; every extracted claim must match a verbatim quote. Optional reasoning polish limited to cited evidence. | [backend/llm_extractor.py](backend/llm_extractor.py), [engine/llm.py](engine/llm.py) |
-| **Vonage Verify v2** | OAuth 2.0 + PKCE sign-in for auditors with a one-time code by SMS, voice, WhatsApp or email; protects every `/api/*` route. | [backend/auth.py](backend/auth.py), [backend/vonage_client.py](backend/vonage_client.py) |
-| **ClickHouse** | Embedded chDB (or ClickHouse Cloud) for ledger quantiles, Benford analysis, agent telemetry and a sandboxed read-only SQL explorer. | [backend/clickhouse_analytics.py](backend/clickhouse_analytics.py) |
-| **Aikido Security** | Zen runtime firewall bound to the signed-in auditor, plus SAST/SCA autofixes merged (path checks on every file name built from API data). | [backend/security_zen.py](backend/security_zen.py), [engine/secure.py](engine/secure.py), [SECURITY.md](SECURITY.md) |
-
----
-
-## Documentation index
-
-| Read this | For |
-|---|---|
-| [docs/how-it-works.md](docs/how-it-works.md) | The whole system in plain words: four screens, two engines, what costs units |
-| [docs/engine.md](docs/engine.md) | The proof contract (hypotheses, slots, vetoes) and how to use the engine without overfitting |
-| [docs/forensic-playbook.md](docs/forensic-playbook.md) | The fraud patterns, the documents that prove each one, and their innocent look-alikes |
-| [SECURITY.md](SECURITY.md) | Threat model, the accusation gate, kill switch, Aikido setup |
-| [AGENTS.md](AGENTS.md) | Working guide for coding agents: decisions, reasons, pitfalls, verification commands |
-| [docs/engine-confidence.md](docs/engine-confidence.md) | Why each weight, slot and veto exists |
-| [docs/final-run-recon.md](docs/final-run-recon.md) | Final-dataset scouting from free data, and what documents later showed |
+A team project from Big Berlin Hack 2026; see the [contributors](https://github.com/IamHetPatel/Cortea-BBH/graphs/contributors).
+The challenge, datasets and scoring API are by [Cortea](https://audit-clue.exe.xyz).

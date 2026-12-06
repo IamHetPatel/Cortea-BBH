@@ -27,8 +27,8 @@ a human override needs a written reason. *Why:* the UI and the autopilot are cli
 **Benefit check before new leads (29 Nov).** When a case has the act and the contradiction but no proof that the
 money reached the person, the next request is that person's own payroll entry: it returns their home address,
 payroll account and household, to compare with where the money went. *Why:* on the Final the loader kept taking first
-looks at new leads, so 73 units produced cases stuck at four of five slots. This step closed three ghost-payroll
-rings, each paying into the organiser's home address.
+looks at new leads, so 73 units produced cases stuck at four of five slots. This step closed two ghost-payroll
+rings, each paying its fake employees at the home address of the administrator who created their records.
 
 **"Unusual" is judged on a fixed baseline (29 Nov).** A document field once judged rare (usually blank, names a person
 here) stays rare unless it turns routine. *Why:* the documents we hold are the ones we chose to request, so they
@@ -73,7 +73,8 @@ search hit must not look like evidence or send a document to a third party.
 On the scored company (20 culprits, 1.08 million ledger lines) we filed 9 accusations with about 103 document
 requests: 9 correct, 0 wrong. The answer key showed what the five-slot rule missed: for financial-statement fraud
 (costs moved into fixed assets, overstated stock counts) the act and the contradiction are the proof, and requiring a
-personal benefit link held back about five correct accusations. Simply dropping the benefit slot for those acts is not
-the fix: on the same data it would also have made four innocent look-alikes accusable against two culprits. The open
+personal benefit link held back four correct accusations. Simply dropping the benefit slot for those acts is not the
+fix: among the capitalisation cases waiting at four of five slots, it would have added one culprit and five innocent
+people. The open
 problem is a signal that separates reporting fraud from honest misclassification, for example who changed the counted
 quantities or whether a capital request exists for the asset.
