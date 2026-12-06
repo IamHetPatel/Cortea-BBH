@@ -249,7 +249,7 @@ def apply_adaptive_voi_ranking(
             # Neutral p_c=0.5 -> multiplier 1.00; bounded adjustment (±15%) preserves base detector calibration
             # while smoothly throttling noisy categories and rewarding productive ones.
             eb_mult = 0.85 + 0.30 * p_c
-            # Untested-category exploration bonus sweeps the #1 Critical lead of EVERY distinct fraud category first!
+            # Untested-category exploration bonus sweeps the #1 Critical lead of EVERY distinct fraud category first.
             first_of_cat = explore_pick.get(cat) == lead["lead_id"]
             explore_bonus = (5.0 if base >= 90 else 2.0 if base >= 85 else 0.0) if (pulls_c == 0 and first_of_cat) else 0.0
             voi = round(base * eb_mult + explore_bonus, 2)

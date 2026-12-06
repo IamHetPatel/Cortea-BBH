@@ -276,7 +276,7 @@ class EvidenceAnalyzer:
         return addr_map
 
     def _check_payee_setup_payroll_link(self, text: str) -> list[dict[str, Any]]:
-        """Smoking gun #1: Check if payee_setup 'First payment: GJ-...' is another employee's Payroll entry!"""
+        """Smoking gun #1: Check if payee_setup 'First payment: GJ-...' is another employee's Payroll entry."""
         findings = []
         m_acct = re.search(r"Account\s*\n\s*(ACCT-\d+)", text)
         m_payee = re.search(r"Payee name as keyed\s*\n\s*([^\n]+)", text)
@@ -300,7 +300,7 @@ class EvidenceAnalyzer:
                             "label": f"BANK ACCOUNT MATCHES EMPLOYEE PAYROLL: {acct} -> {emp['name']} ({emp['person_id']}, #{emp['employee_no']})",
                             "detail": (
                                 f"Payee setup for '{payee}' ({acct}) cites First payment {first_tx} ({row[1]}), "
-                                f"which in the general ledger is {emp['name']}'s Payroll entry ({row[3]})!"
+                                f"which in the general ledger is {emp['name']}'s Payroll entry ({row[3]})."
                             ),
                             "linked_person": emp,
                             "linked_tx": first_tx,
@@ -359,7 +359,7 @@ class EvidenceAnalyzer:
         return candidate if any(abs(candidate - t) <= 0.01 for t in second) else None
 
     def _check_expense_receipt_delta(self, tx_id: str, docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Smoking gun #2: Compare claim_form Total claimed (net of no-receipt allowances) vs expense_receipt Totals!"""
+        """Smoking gun #2: Compare claim_form Total claimed (net of no-receipt allowances) vs expense_receipt Totals."""
         claim_total = None
         no_receipt_allowance = 0.0
         receipt_files = 0
@@ -439,7 +439,7 @@ class EvidenceAnalyzer:
         return []
 
     def _check_registry_staff_match(self, text: str) -> list[dict[str, Any]]:
-        """Smoking gun #3: Check if company registry shareholder/member/director is a company employee!"""
+        """Smoking gun #3: Check if company registry shareholder/member/director is a company employee."""
         findings = []
         for s in self._staff_by_pid.values():
             if s["name"] and s["name"] in text:
@@ -448,7 +448,7 @@ class EvidenceAnalyzer:
                         "code": "employee_owns_entity",
                         "severity": "smoking_gun",
                         "label": f"EMPLOYEE NAMED IN REGISTRY EXTRACT: {s['name']} ({s['person_id']}, {s['title']})",
-                        "detail": f"Employee {s['name']} ({s['person_id']}) appears directly in the company registry extract!",
+                        "detail": f"Employee {s['name']} ({s['person_id']}) appears directly in the company registry extract.",
                         "linked_person": s,
                     }
                 )
@@ -460,7 +460,7 @@ class EvidenceAnalyzer:
         docs: list[dict[str, Any]],
         home_addr_index: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Smoking gun #4: Detect supplier bank account address != corporate registered address or == employee home address!"""
+        """Smoking gun #4: Detect supplier bank account address != corporate registered address or == employee home address."""
         findings = []
         reg_entity = ""
         reg_addr = ""
@@ -547,7 +547,7 @@ class EvidenceAnalyzer:
                             }
                         )
 
-            # 4b. Check if payee bank account address disagrees with its corporate registry_extract address!
+            # 4b. Check if payee bank account address disagrees with its corporate registry_extract address.
             if reg_norm and not score_address_match(pr["addr"], reg_addr)["is_match"]:
                 key = ("addr_mismatch", pr["acct"])
                 if key not in seen_keys:
@@ -622,7 +622,7 @@ class EvidenceAnalyzer:
         return findings
 
     def _check_manual_payment_account_override(self, text: str) -> list[dict[str, Any]]:
-        """Smoking gun #5: Detect manually keyed beneficiary account on a payment run instruction!"""
+        """Smoking gun #5: Detect manually keyed beneficiary account on a payment run instruction."""
         m = re.search(r"Beneficiary account keyed manually by\s*\n\s*([^\n]+)", text)
         if m and "none recorded" not in m.group(1).lower():
             who = m.group(1).strip()
@@ -939,7 +939,7 @@ class EvidenceAnalyzer:
         return out
 
     def evaluate_transaction_traps(self, tx_id: str, tx_docs: list[dict[str, Any]]) -> list[dict[str, str]]:
-        """Guilty-vs-Innocent Look-Alike Trap Analyzer: flags mitigating evidence to prevent false accusations!"""
+        """Guilty-vs-Innocent Look-Alike Trap Analyzer: flags mitigating evidence to prevent false accusations."""
         traps: list[dict[str, str]] = []
         detail = self.store.get_entry_detail(tx_id)
         if not detail:
@@ -963,7 +963,7 @@ class EvidenceAnalyzer:
                     "type": "lookalike_warning",
                     "code": "valid_delegation_active",
                     "label": f"Covered by active written delegation ({dl['valid_from']} to {dl['valid_to']})",
-                    "detail": f"Approver held written delegation from {dl['from']} ({dl['scope']}). Self-approval alone is NOT proof of fraud without personal financial gain!",
+                    "detail": f"Approver held written delegation from {dl['from']} ({dl['scope']}). Self-approval alone is NOT proof of fraud without personal financial gain.",
                 }
             )
 

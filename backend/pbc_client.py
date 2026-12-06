@@ -71,7 +71,7 @@ class AuditClueClient:
         self.ds_dir = settings.dataset_dir(dataset)
         self.docs_dir = self.ds_dir / "pbc_docs"
         self.docs_dir.mkdir(parents=True, exist_ok=True)
-        # Shared ENGINE.md layout (`data/<ds>/pbc/<entry>.json` + `data/<ds>/pbc/docs/<doc_id>__<filename>`)
+        # Shared docs/engine.md layout (`data/<ds>/pbc/<entry>.json` + `data/<ds>/pbc/docs/<doc_id>__<filename>`)
         self.engine_pbc_dir = self.ds_dir / "pbc"
         self.engine_docs_dir = self.engine_pbc_dir / "docs"
         self.db_path = self.ds_dir / "pbc_cache.db"
@@ -226,7 +226,7 @@ class AuditClueClient:
         download_docs: bool = True,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        """Request PBC documents for transaction_ids, serving already-cached IDs at ZERO metered cost!"""
+        """Request PBC documents for transaction_ids, serving already-cached IDs at ZERO metered cost."""
         cleaned = list(dict.fromkeys(tx.strip() for tx in transaction_ids if tx.strip()))
         if not cleaned:
             raise ValueError("No transaction_ids provided")
@@ -349,7 +349,7 @@ class AuditClueClient:
                 self._fetch_batch_recursive(batch[mid:], out)
                 return
             if reason == "no_evidence":
-                # Free rejection! Record so we don't ask again.
+                # Free rejection. Record so we don't ask again.
                 out.append({"status": "no_evidence", "transaction_ids": batch, "payload": payload})
                 with self._conn() as c:
                     for tx in batch:
@@ -727,10 +727,10 @@ class AuditClueClient:
         return resp.json()
 
     # ------------------------------------------------------------------
-    # Shared ENGINE.md PBC Cache Sync (zero extra Cortea API units)
+    # Shared docs/engine.md PBC Cache Sync (zero extra Cortea API units)
     # ------------------------------------------------------------------
     def _mirror_response_to_engine(self, batch: list[str], data: dict[str, Any]) -> None:
-        """Write PBC JSON to `data/<ds>/pbc/<entry>.json` per ENGINE.md layout."""
+        """Write PBC JSON to `data/<ds>/pbc/<entry>.json` per docs/engine.md layout."""
         try:
             self.engine_pbc_dir.mkdir(parents=True, exist_ok=True)
             for tx in batch:

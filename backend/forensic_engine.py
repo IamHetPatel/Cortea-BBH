@@ -144,7 +144,7 @@ class ForensicEngine:
             if "default" not in (self.threshold_source["expense_second_approval"], self.threshold_source["expense_receipt_limit"]):
                 break
 
-        # Empirically infer the ERP's exact goods 3-way auto-match ceiling directly from auto-matched AP entries!
+        # Empirically infer the ERP's exact goods 3-way auto-match ceiling directly from auto-matched AP entries.
         auto_max = self.con.execute(
             """
             SELECT MAX(e.total_debit)
@@ -652,14 +652,14 @@ class ForensicEngine:
                     if is_non_round and sec_low <= amt_f < sec_lim:
                         s += 6.0
                         if line_cnt == 2:
-                            s += 2.0  # single-line claim = clearest 1-to-1 receipt comparison!
+                            s += 2.0  # single-line claim = clearest 1-to-1 receipt comparison.
                     elif is_non_round and rec_low <= amt_f < rec_lim:
                         s += 4.0
                     # Do NOT break ties by largest amount on expense structuring (would pick >$500 flights!)
                     return (s, -abs(sec_lim - amt_f))
 
                 if doc_num and doc_num in paid_docs:
-                    s += 3.0  # linked invoice + disbursement resolves payment trail in 1 pull!
+                    s += 3.0  # linked invoice + disbursement resolves payment trail in 1 pull.
                 if pid and pid == aid:
                     s += 3.0  # self-approval override
                 if doc_num and any(doc_num.endswith(suf) for suf in ("R", "-1", "-A", "/2")):
@@ -671,7 +671,7 @@ class ForensicEngine:
                 return (s, amt_f)
 
             ranked = sorted(cands, key=voi_score, reverse=True)
-            # Enforce the 1-Unit Probe Rule: always recommend the single highest-VoI entry first!
+            # Enforce the 1-Unit Probe Rule: always recommend the single highest-VoI entry first.
             lead["recommended_pbc_ids"] = ranked[:1]
 
     # ------------------------------------------------------------------
@@ -766,7 +766,7 @@ class ForensicEngine:
                     "description": (
                         f"Goods supplier '{supp}' had {cnt} invoice(s) under ${limit:,.0f} that failed automated 3-way match "
                         f"(requiring manual approval by {', '.join(apprs)}) AND were rushed to payment in an average of {avg_lag} days "
-                        f"(min {min_lag}d; total ${tot:,.2f}). Classic fictitious goods receipt / missing stores log + hijacked payee bank account signal!"
+                        f"(min {min_lag}d; total ${tot:,.2f}). Classic fictitious goods receipt / missing stores log + hijacked payee bank account signal."
                     ),
                     "involved_entities": {"supplier": supp, "approvers": apprs},
                     "declared_disclosure": disc,
@@ -845,7 +845,7 @@ class ForensicEngine:
                         f"{name} ({pid}, #{emp_no}, {title}, {dept}) received flat gross pay of ${med_g:,.2f} "
                         f"({n_dist} distinct amount(s) across {n_slips} monthly runs, {fdt}–{ldt}, total ${tot_g:,.2f}), "
                         f"whereas {peer_pct}% of peers with title '{title}' have variable monthly pay. "
-                        f"Extremely high-precision ghost employee signal! Check entry_change_history (who created {pid}) and payee_setup (First payment link)."
+                        f"Extremely high-precision ghost employee signal. Check entry_change_history (who created {pid}) and payee_setup (First payment link)."
                     ),
                     "involved_entities": {"person_id": pid, "employee_no": emp_no, "name": name, "title": title, "department": dept},
                     "declared_disclosure": self._disclosures_by_person.get(pid),
@@ -1023,7 +1023,7 @@ class ForensicEngine:
                 }
             )
 
-        # 2b. Same supplier + exact same amount within 21 days with DIFFERENT/tweaked invoice numbers, EXCLUDING voided entries!
+        # 2b. Same supplier + exact same amount within 21 days with DIFFERENT/tweaked invoice numbers, EXCLUDING voided entries.
         rows_amt = self.con.execute(
             f"""
             WITH ap AS (
@@ -1341,7 +1341,7 @@ class ForensicEngine:
                     "materiality": float(amt or 0),
                     "description": (
                         f"Supplier '{supp}' appears in {cnt} AP entries (${amt:,.2f}, {fdt} to {ldt}) "
-                        f"but is NOT in company/supplier-list.csv! Strong phantom/unvetted vendor signal."
+                        f"but is NOT in company/supplier-list.csv. Strong phantom/unvetted vendor signal."
                     ),
                     "involved_entities": {"supplier": supp},
                     "declared_disclosure": self._disclosures_by_supplier.get(supp.lower()),
@@ -1357,7 +1357,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_ghost_or_anomalous_payroll(self) -> list[dict[str, Any]]:
         leads = []
-        # 6a. Payroll employee numbers NOT in staff-directory.csv!
+        # 6a. Payroll employee numbers NOT in staff-directory.csv.
         ghost_rows = self.con.execute(
             """
             WITH pay AS (
@@ -1397,7 +1397,7 @@ class ForensicEngine:
                     "materiality": float(tot or 0),
                     "description": (
                         f"Employee number {emp_no} received {cnt} payroll runs totaling ${tot:,.2f} ({fp} to {lp}) "
-                        f"yet does NOT exist in company/staff-directory.csv! Could be a ghost employee, terminated worker kept on payroll, or leaver."
+                        f"yet does NOT exist in company/staff-directory.csv. Could be a ghost employee, terminated worker kept on payroll, or leaver."
                     ),
                     "involved_entities": {"employee_no": emp_no},
                     "declared_disclosure": None,
@@ -1704,7 +1704,7 @@ class ForensicEngine:
             if not reasons:
                 reasons.append(f"elevated expense claims ({cnt} claims, ${tot:,.2f})")
 
-            # 1-Unit Probe Rule: pick the SINGLE clearest structured non-round claim first!
+            # 1-Unit Probe Rule: pick the SINGLE clearest structured non-round claim first.
             rec = [thresh_eids[0]] if (sec_flag or rec_flag) else [top_eids[0]]
             lead = (
                 {
@@ -2011,7 +2011,7 @@ class ForensicEngine:
                         "materiality": abs(float(r[4])),
                         "description": (
                             f"Stock count adjustment {r[2]} on {r[1]} recorded a {direction} of ${abs(r[4]):,.2f} "
-                            f"(vs median site adjustment ${median:,.2f}). Check signed stock count sheets vs warehouse movement records!"
+                            f"(vs median site adjustment ${median:,.2f}). Check signed stock count sheets vs warehouse movement records."
                         ),
                         "involved_entities": {"doc_num": r[2], "preparer": r[5], "approver": r[6]},
                         "declared_disclosure": None,
@@ -2065,7 +2065,7 @@ class ForensicEngine:
     # ------------------------------------------------------------------
     def _detect_doa_and_delegation_violations(self) -> list[dict[str, Any]]:
         leads = []
-        # 12a. Self-approval: preparer_id == approver_id (non-empty), split by OUTSIDE vs INSIDE active delegation!
+        # 12a. Self-approval: preparer_id == approver_id (non-empty), split by OUTSIDE vs INSIDE active delegation.
         self_rows = self.con.execute(
             """
             WITH execs AS (
@@ -2110,7 +2110,7 @@ class ForensicEngine:
                         "materiality": float(tot or 0),
                         "description": (
                             f"{prep} ({pid}) both prepared and approved {cnt} ledger entries ({wire_cnt} direct wire(s)) totaling ${tot:,.2f} "
-                            f"WITH NO active delegation in delegations/all.csv on those posting dates! "
+                            f"WITH NO active delegation in delegations/all.csv on those posting dates. "
                             f"High-priority workflow override / wire diversion lead — inspect entry_change_history & payee_setup First payment."
                         ),
                         "involved_entities": {"person_id": pid, "name": prep, "outside_delegation": True},
@@ -2131,7 +2131,7 @@ class ForensicEngine:
                         "materiality": float(tot or 0),
                         "description": (
                             f"{prep} ({pid}) self-approved {cnt} entries (${tot:,.2f}) while holding an active written delegation in delegations/all.csv. "
-                            f"LOOK-ALIKE WARNING: Verify whether payments went to third-party LLCs vs personal accounts before accusing!"
+                            f"LOOK-ALIKE WARNING: Verify whether payments went to third-party LLCs vs personal accounts before accusing."
                         ),
                         "involved_entities": {"person_id": pid, "name": prep, "outside_delegation": False},
                         "declared_disclosure": self._disclosures_by_person.get(pid),
